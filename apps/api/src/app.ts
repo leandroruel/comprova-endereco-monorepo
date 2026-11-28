@@ -66,6 +66,7 @@ import { registerValidationRoutes } from './modules/validations/validations.rout
 import { registerDocumentRoutes } from './modules/documents/documents.routes.js'
 import { registerWebhookRoutes } from './modules/webhooks/webhooks.routes.js'
 import { registerBillingRoutes } from './modules/billing/billing.routes.js'
+import { registerBillingPlanRoutes } from './modules/billing/billing-plan.routes.js'
 import { registerDebugNf3eQrCodeRoute } from './modules/debug/nf3e-qrcode.js'
 import { registerMeRoute } from './modules/me/me.route.js'
 import { registerOrganizationsRoutes } from './modules/organizations/organizations.routes.js'
@@ -505,6 +506,7 @@ export const buildApp = async (deps: AppDeps): Promise<FastifyInstance> => {
       registerWebhookRoutes(v1, { db: deps.db, pepper: deps.config.API_KEY_PEPPER })
       if (deps.providerRegistry) {
         registerBillingRoutes(v1, { db: deps.db, providerRegistry: deps.providerRegistry })
+        registerBillingPlanRoutes(v1, { db: deps.db, providerRegistry: deps.providerRegistry })
       }
       registerBatchRoutes(v1, { db: deps.db })
       registerStatsRoutes(v1, { db: deps.db })

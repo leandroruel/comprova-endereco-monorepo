@@ -543,3 +543,74 @@ export async function createOrganization(input: CreateOrganizationInput): Promis
   }
   return (await res.json()) as OrganizationDto
 }
+
+/**
+ * GET /v1/plans — lista todos os planos de billing (admin).
+ */
+export interface PlanDto {
+  readonly id: string
+  readonly name: string
+  readonly slug: string
+  readonly description?: string | null
+  readonly billingModel: string
+  readonly currency: string
+  readonly monthlyPriceMicros: number
+  readonly includedValidations: number
+  readonly includedCredentials: number
+  readonly pricePerValidationMicros: number
+  readonly pricePerCredentialMicros: number
+  readonly maxValidationsPerMonth?: number | null
+  readonly maxCredentialsPerMonth?: number | null
+  readonly maxApiKeys?: number | null
+  readonly maxWebhooks?: number | null
+  readonly features: Record<string, unknown>
+  readonly status: string
+  readonly metadata: Record<string, unknown>
+  readonly createdAt: string
+  readonly updatedAt: string
+  readonly providerName: string
+  readonly providerProductId?: string | null
+  readonly providerPriceId?: string | null
+  readonly interval: string
+  readonly intervalCount: number
+  readonly trialPeriodDays?: number | null
+  readonly isActive: boolean
+  readonly createdByAdminId?: string | null
+}
+
+export interface CreatePlanInput {
+  readonly name: string
+  readonly description?: string
+  readonly providerName: string
+  readonly monthlyPriceMicros: number
+  readonly interval?: 'month' | 'year'
+  readonly intervalCount?: number
+  readonly trialPeriodDays?: number
+  readonly features?: Record<string, unknown>
+}
+
+export async function getPlans(): Promise<{ plans: PlanDto[] }> {
+  const res = await fetch(`${API_BASE}/v1/plans`, {
+    credentials: 'include',
+    headers: { Authorization: `Bearer ${API_KEY}` },
+  })
+  if (!res.ok) throw new Error(`HTTP ${res.status}`)
+  return (await res.json()) as { plans: PlanDto[] }
+}
+
+export async function createPlan(input: CreatePlanInput): Promise<{ plan: PlanDto }> {
+  const res = await fetch(`${API_BASE}/v1/plans`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: {
+      Authorization: `Bearer ${API_KEY}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(input),
+  })
+  if (!res.ok) {
+    const problem = (await res.json().catch(() => ({}))) as { code?: string; title?: string }
+    throw new Error(problem.title ?? problem.code ?? `HTTP ${res.status}`)
+  }
+  return (await res.json()) as { plan: PlanDto }
+}

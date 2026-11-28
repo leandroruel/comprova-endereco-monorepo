@@ -2,7 +2,14 @@ import { type ReactNode, useMemo } from 'react'
 import { DashboardSidebar } from '@/components/application/dashboard/dashboard-sidebar'
 import type { DashboardNavItem } from '@/components/application/dashboard/dashboard-sidebar'
 import { Alerts } from '@/components/base/alert/alert'
-import { RiBuildingLine, RiChatAiLine, RiFileSearchLine, RiHomeLine, RiQrCodeLine } from '@remixicon/react'
+import {
+  RiBuildingLine,
+  RiChatAiLine,
+  RiCreditCardLine,
+  RiFileSearchLine,
+  RiHomeLine,
+  RiQrCodeLine,
+} from '@remixicon/react'
 
 /** Itens de navegação da SPA. */
 const baseNavItems: readonly DashboardNavItem[] = [
@@ -13,6 +20,7 @@ const baseNavItems: readonly DashboardNavItem[] = [
 ]
 
 const adminNavItems: readonly DashboardNavItem[] = [
+  { key: 'plans', label: 'Planos de billing', icon: RiCreditCardLine },
   { key: 'debug-nf3e-qrcode', label: 'QRCode NF3e debugger', icon: RiQrCodeLine },
 ]
 
