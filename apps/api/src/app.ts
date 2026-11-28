@@ -27,6 +27,7 @@ import cookie from '@fastify/cookie'
 import cors from '@fastify/cors'
 import helmet from '@fastify/helmet'
 import multipart from '@fastify/multipart'
+import fastifyRawBody from 'fastify-raw-body'
 import swagger from '@fastify/swagger'
 import {
   jsonSchemaTransform,
@@ -228,9 +229,10 @@ export const buildApp = async (deps: AppDeps): Promise<FastifyInstance> => {
     secret: deps.config.API_KEY_PEPPER,
   })
 
-  // fastify-raw-body: needed for Stripe webhook signature verification
-  // (requires raw body before JSON parsing)
-  await app.register((await import('fastify-raw-body')).default)
+  // fastify-raw-body: captura o corpo raw para verificação de assinatura do
+  // webhook Stripe. `global: false` = apenas rotas com config rawBody: true
+  // (hook preParsing não roda nas demais rotas).
+  await app.register(fastifyRawBody, { global: false })
 
   // Fallback de CORS no onResponse: garante que os cabeçalhos CORS estejam
   // sempre presentes, mesmo quando o plugin @fastify/cors não os aplica (ex.:

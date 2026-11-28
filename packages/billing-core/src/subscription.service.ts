@@ -431,14 +431,15 @@ export class SubscriptionService {
   /**
    * Processa evento de webhook normalizado de forma persistente e idempotente.
    *
-   * O evento é identificado por (provider, providerEventId). O processamento
-   * dos efeitos de negócio e a marcação de conclusão acontecem na mesma
-   * transação; falhas ficam registradas em `provider_webhook_event` para
-   * diagnóstico e reprocessamento em uma entrega posterior.
+   * O evento é identificado por (provider, providerEventId). A reserva (claim)
+   * usa INSERT ... ON CONFLICT DO NOTHING sobre a unique
+   * (provider_name, provider_event_id) — é o gate de concorrência — e acontece
+   * DENTRO da transação: se o processamento falhar, o rollback remove o claim,
+   * então nunca fica um evento "claimed" mas não aplicado.
    *
-   * A reserva (claim) e o processamento ocorrem na MESMA transação para
-   * evitar que um evento fique "claimed" mas não processado em caso de crash.
-   * Usa SELECT FOR UPDATE SKIP LOCKED no claim para evitar race conditions.
+   * A falha é registrada via upsert em `provider_webhook_event` (na conexão
+   * base, fora da transação revertida) para diagnóstico; a entrega seguinte
+   * encontra `processing_error` e retoma o processamento com retry_count+1.
    */
   async handleWebhookEvent(event: NormalizedWebhookEvent, tx?: DbTx): Promise<void> {
     const process = async (db: Db | DbTx): Promise<void> => {
@@ -458,8 +459,8 @@ export class SubscriptionService {
         await this.db.transaction(process)
       }
     } catch (error) {
-      // Persist the failure on the base connection so a rollback of the
-      // business transaction does not erase the retry marker.
+      // Persist the failure on the base connection: the transaction rollback
+      // removed the claim, so the upsert re-creates the diagnostic record.
       await this.markWebhookFailed(this.db, event, error)
       throw error
     }
@@ -564,10 +565,24 @@ export class SubscriptionService {
     error: unknown,
   ): Promise<void> {
     const message = error instanceof Error ? error.message : String(error)
+    // Upsert: o rollback da transação de negócio pode ter removido o claim,
+    // então recriamos o registro de diagnóstico. Nunca sobrescreve um evento
+    // já concluído.
     await db
-      .update(t.providerWebhookEvent)
-      .set({ processingError: message.slice(0, 4_000), claimedAt: null })
-      .where(and(this.webhookEventWhere(event), isNull(t.providerWebhookEvent.processedAt)))
+      .insert(t.providerWebhookEvent)
+      .values({
+        providerName: event.providerName,
+        providerEventId: event.providerEventId,
+        eventType: event.type,
+        payload: event.payload ?? {},
+        processingError: message.slice(0, 4_000),
+        claimedAt: null,
+      })
+      .onConflictDoUpdate({
+        target: [t.providerWebhookEvent.providerName, t.providerWebhookEvent.providerEventId],
+        set: { processingError: message.slice(0, 4_000), claimedAt: null },
+        where: isNull(t.providerWebhookEvent.processedAt),
+      })
   }
 
   /**

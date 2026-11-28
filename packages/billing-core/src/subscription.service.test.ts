@@ -388,20 +388,21 @@ describe('persistência e idempotência de webhooks', () => {
     expect(row?.processedAt).not.toBeNull()
   })
 
-  it('falha durante o processamento não deixa row órfão (rollback do claim)', async () => {
+  it('falha durante o processamento registra o erro e não marca como concluído', async () => {
     provider.subscriptionError = new Error('provider unavailable')
 
     await expect(handleSubscriptionEvent('evt_failed')).rejects.toThrow('provider unavailable')
 
-    // Com claim dentro da transação, o rollback remove o claim completamente.
-    // Não fica row órfão com processedAt: null.
+    // O rollback remove o claim, mas o upsert de falha recria o registro
+    // para diagnóstico — a entrega seguinte retoma o processamento.
     const row = await getWebhookRow('evt_failed')
-    expect(row).toBeUndefined()
+    expect(row?.processedAt).toBeNull()
+    expect(row?.processingError).toContain('provider unavailable')
     // A transação de negócio foi revertida.
     expect((await getLocalSubscription()).trialStart).toBeNull()
   })
 
-  it('reprocessa um evento que falhou anteriormente (nova entrega cria novo claim)', async () => {
+  it('reprocessa um evento que falhou anteriormente', async () => {
     provider.subscriptionError = new Error('provider unavailable')
     await expect(handleSubscriptionEvent('evt_retry')).rejects.toThrow('provider unavailable')
 
@@ -414,8 +415,7 @@ describe('persistência e idempotência de webhooks', () => {
     const row = await getWebhookRow('evt_retry')
     expect(row?.processedAt).not.toBeNull()
     expect(row?.processingError).toBeNull()
-    // Nova entrega cria claim fresco, retryCount = 0
-    expect(row?.retryCount).toBe(0)
+    expect(row?.retryCount).toBe(1)
     expect((await getLocalSubscription()).trialStart).toEqual(new Date('2026-01-02T00:00:00Z'))
   })
 

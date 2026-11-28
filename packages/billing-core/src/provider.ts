@@ -439,6 +439,6 @@ export interface BillingProvider {
   // ---------------------------------------------------------------------------
   // Webhooks
   // ---------------------------------------------------------------------------
-  constructEvent(payload: string, signature: string): ProviderWebhookEvent
+  constructEvent(payload: string | Buffer, signature: string): ProviderWebhookEvent
   parseWebhookEvent(event: ProviderWebhookEvent): NormalizedWebhookEvent
 }

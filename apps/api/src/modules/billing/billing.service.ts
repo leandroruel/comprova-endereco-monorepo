@@ -1,20 +1,44 @@
 import type { ProviderRegistry } from '@comprova/billing-core'
-import type { Db } from '@comprova/db'
 import type { NormalizedWebhookEvent } from '@comprova/billing-core'
+import type { Db } from '@comprova/db'
+import { BillingPlanService } from '@comprova/billing-core'
 import { CustomerService } from '@comprova/billing-core'
 import { InvoiceService } from '@comprova/billing-core'
 import { SubscriptionService } from '@comprova/billing-core'
-import { BillingPlanService } from '@comprova/billing-core'
 
 export interface BillingServiceDeps {
   readonly db: Db
   readonly providerRegistry: ProviderRegistry
 }
 
+/** Erro de verificação de assinatura Stripe — HTTP 400, sem retry do Stripe. */
+export class StripeWebhookSignatureError extends Error {
+  constructor(detail: string) {
+    super(detail)
+    this.name = 'StripeWebhookSignatureError'
+  }
+}
+
+/**
+ * Verifica a assinatura Stripe sobre o payload RAW, normaliza o evento e
+ * delega o processamento idempotente ao SubscriptionService.
+ */
 export const processStripeWebhook = async (
   deps: BillingServiceDeps,
-  normalizedEvent: NormalizedWebhookEvent,
+  rawBody: string | Buffer,
+  signature: string,
 ): Promise<void> => {
+  const stripeProvider = deps.providerRegistry.get('stripe')
+
+  let normalizedEvent: NormalizedWebhookEvent
+  try {
+    // constructEvent exige os bytes raw exatos enviados pelo Stripe.
+    const providerEvent = stripeProvider.constructEvent(rawBody, signature)
+    normalizedEvent = stripeProvider.parseWebhookEvent(providerEvent)
+  } catch (error) {
+    throw new StripeWebhookSignatureError(error instanceof Error ? error.message : String(error))
+  }
+
   const customerService = new CustomerService(deps.db, deps.providerRegistry)
   const invoiceService = new InvoiceService(deps.db, deps.providerRegistry, customerService)
   const planService = new BillingPlanService(deps.db, deps.providerRegistry)

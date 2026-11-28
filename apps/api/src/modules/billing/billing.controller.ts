@@ -1,45 +1,51 @@
-import { PROBLEM_CONTENT_TYPE, problems } from '@comprova/contracts'
+import { PROBLEM_CONTENT_TYPE, problem } from '@comprova/contracts'
 import type { FastifyReply } from 'fastify'
-import { processStripeWebhook, type BillingServiceDeps } from './billing.service.js'
+import {
+  processStripeWebhook,
+  StripeWebhookSignatureError,
+  type BillingServiceDeps,
+} from './billing.service.js'
 
 export interface BillingController {
   readonly handleStripeWebhook: (
-    rawBody: string,
+    rawBody: string | Buffer | undefined,
     stripeSignature: string | undefined,
     reply: FastifyReply,
   ) => Promise<FastifyReply | { received: boolean }>
 }
 
-export const makeBillingController = (deps: BillingServiceDeps) => ({
-  handleStripeWebhook: async (rawBody: string, stripeSignature: string | undefined, reply: FastifyReply) => {
-    if (!stripeSignature) {
-      return reply
-        .code(400)
-        .type(PROBLEM_CONTENT_TYPE)
-        .send(problems.unauthorized('Missing stripe-signature header'))
+const badRequest = (reply: FastifyReply, code: string, title: string, detail?: string): FastifyReply =>
+  reply
+    .code(400)
+    .type(PROBLEM_CONTENT_TYPE)
+    .send(problem(400, code, title, detail))
+
+export const makeBillingController = (deps: BillingServiceDeps): BillingController => ({
+  handleStripeWebhook: async (rawBody, stripeSignature, reply) => {
+    if (rawBody === undefined) {
+      return badRequest(reply, 'BILLING_PAYLOAD_MISSING', 'Request body is required')
+    }
+    if (stripeSignature === undefined) {
+      return badRequest(reply, 'STRIPE_SIGNATURE_MISSING', 'Missing stripe-signature header')
     }
 
-    const stripeProvider = deps.providerRegistry.get('stripe')
-
     try {
-      // 1. Constrói o evento validando a assinatura
-      const providerEvent = stripeProvider.constructEvent(rawBody, stripeSignature)
-
-      // 2. Normaliza para o formato interno
-      const normalizedEvent = stripeProvider.parseWebhookEvent(providerEvent)
-
-      // 3. Processa via SubscriptionService (idempotente, com tenant resolution)
-      await processStripeWebhook(deps, normalizedEvent)
-
-      return reply.code(200).send({ received: true })
+      await processStripeWebhook(deps, rawBody, stripeSignature)
+      return reply.send({ received: true })
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
-      // Stripe recomenda não expor detalhes internos no erro do webhook
       reply.log.warn({ err: message }, 'Stripe webhook processing failed')
+
+      // Assinatura inválida → 400 (Stripe não deve repetir a entrega).
+      if (error instanceof StripeWebhookSignatureError) {
+        return badRequest(reply, 'STRIPE_SIGNATURE_INVALID', 'Stripe signature verification failed', message)
+      }
+      // Falha de processamento → 500 (Stripe repete; o claim idempotente
+      // garante que a repetição não duplique efeitos).
       return reply
-        .code(400)
+        .code(500)
         .type(PROBLEM_CONTENT_TYPE)
-        .send(problems.unauthorized('Webhook processing failed'))
+        .send(problem(500, 'BILLING_WEBHOOK_FAILED', 'Webhook processing failed'))
     }
   },
 })
