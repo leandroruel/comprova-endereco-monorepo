@@ -433,7 +433,7 @@ export class StripeProvider implements BillingProvider {
   // Webhooks
   // ============================================================================
 
-  constructEvent(payload: string, signature: string): ProviderWebhookEvent {
+  constructEvent(payload: string | Buffer, signature: string): ProviderWebhookEvent {
     const event = this.stripe.webhooks.constructEvent(payload, signature, this.webhookSecret)
     return {
       id: event.id,

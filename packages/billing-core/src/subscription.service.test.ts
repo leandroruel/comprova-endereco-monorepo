@@ -393,6 +393,8 @@ describe('persistência e idempotência de webhooks', () => {
 
     await expect(handleSubscriptionEvent('evt_failed')).rejects.toThrow('provider unavailable')
 
+    // O rollback remove o claim, mas o upsert de falha recria o registro
+    // para diagnóstico — a entrega seguinte retoma o processamento.
     const row = await getWebhookRow('evt_failed')
     expect(row?.processedAt).toBeNull()
     expect(row?.processingError).toContain('provider unavailable')
@@ -415,6 +417,20 @@ describe('persistência e idempotência de webhooks', () => {
     expect(row?.processingError).toBeNull()
     expect(row?.retryCount).toBe(1)
     expect((await getLocalSubscription()).trialStart).toEqual(new Date('2026-01-02T00:00:00Z'))
+  })
+
+  it('falhas repetidas preservam o retryCount', async () => {
+    provider.subscriptionError = new Error('provider unavailable')
+
+    await expect(handleSubscriptionEvent('evt_failed_twice')).rejects.toThrow('provider unavailable')
+    await expect(handleSubscriptionEvent('evt_failed_twice')).rejects.toThrow('provider unavailable')
+
+    const row = await getWebhookRow('evt_failed_twice')
+    expect(row?.processedAt).toBeNull()
+    expect(row?.processingError).toContain('provider unavailable')
+    // 1ª entrega = claim inicial (0); 2ª = retry (1). O incremento do claim
+    // foi revertido, então o upsert de falha precisa repô-lo.
+    expect(row?.retryCount).toBe(1)
   })
 
   it('eventos diferentes para a mesma subscription são processados', async () => {
