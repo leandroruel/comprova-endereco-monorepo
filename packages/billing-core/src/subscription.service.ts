@@ -440,8 +440,12 @@ export class SubscriptionService {
    * A falha é registrada via upsert em `provider_webhook_event` (na conexão
    * base, fora da transação revertida) para diagnóstico; a entrega seguinte
    * encontra `processing_error` e retoma o processamento com retry_count+1.
+   *
+   * A transação é sempre aberta aqui (não aceita `tx` de fora): se o caller
+   * passasse a própria transação, o registro de falha na conexão base
+   * esperaria o lock da row mantido por essa transação — deadlock.
    */
-  async handleWebhookEvent(event: NormalizedWebhookEvent, tx?: DbTx): Promise<void> {
+  async handleWebhookEvent(event: NormalizedWebhookEvent): Promise<void> {
     const process = async (db: Db | DbTx): Promise<void> => {
       // Claim inside the transaction to ensure atomicity with processing
       const claimed = await this.claimWebhookEvent(db, event)
@@ -453,11 +457,7 @@ export class SubscriptionService {
     }
 
     try {
-      if (tx) {
-        await process(tx)
-      } else {
-        await this.db.transaction(process)
-      }
+      await this.db.transaction(process)
     } catch (error) {
       // Persist the failure on the base connection: the transaction rollback
       // removed the claim, so the upsert re-creates the diagnostic record.
