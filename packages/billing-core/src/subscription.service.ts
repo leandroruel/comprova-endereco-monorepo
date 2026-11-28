@@ -580,7 +580,13 @@ export class SubscriptionService {
       })
       .onConflictDoUpdate({
         target: [t.providerWebhookEvent.providerName, t.providerWebhookEvent.providerEventId],
-        set: { processingError: message.slice(0, 4_000), claimedAt: null },
+        set: {
+          processingError: message.slice(0, 4_000),
+          claimedAt: null,
+          // O incremento feito pelo claim foi revertido com a transação;
+          // repõe a contagem para que falhas repetidas não voltem a zero.
+          retryCount: sql`${t.providerWebhookEvent.retryCount} + 1`,
+        },
         where: isNull(t.providerWebhookEvent.processedAt),
       })
   }

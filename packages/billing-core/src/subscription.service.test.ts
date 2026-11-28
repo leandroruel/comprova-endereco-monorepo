@@ -419,6 +419,20 @@ describe('persistência e idempotência de webhooks', () => {
     expect((await getLocalSubscription()).trialStart).toEqual(new Date('2026-01-02T00:00:00Z'))
   })
 
+  it('falhas repetidas preservam o retryCount', async () => {
+    provider.subscriptionError = new Error('provider unavailable')
+
+    await expect(handleSubscriptionEvent('evt_failed_twice')).rejects.toThrow('provider unavailable')
+    await expect(handleSubscriptionEvent('evt_failed_twice')).rejects.toThrow('provider unavailable')
+
+    const row = await getWebhookRow('evt_failed_twice')
+    expect(row?.processedAt).toBeNull()
+    expect(row?.processingError).toContain('provider unavailable')
+    // 1ª entrega = claim inicial (0); 2ª = retry (1). O incremento do claim
+    // foi revertido, então o upsert de falha precisa repô-lo.
+    expect(row?.retryCount).toBe(1)
+  })
+
   it('eventos diferentes para a mesma subscription são processados', async () => {
     await handleSubscriptionEvent('evt_same_sub_1')
     await handleSubscriptionEvent('evt_same_sub_2')
