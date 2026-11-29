@@ -566,16 +566,19 @@ export const holderSubmissionProcessingTick = async (
   let now = (deps.now ?? (() => new Date()))()
   let processed = 0
 
-  const events = (await deps.db.execute(sql`
-    SELECT outbox_id, payload
-    FROM outbox
-    WHERE aggregate = 'holder_information_request'
-      AND event_type = 'holder_submission.processing_requested'
-      AND published_at IS NULL
-    ORDER BY outbox_id
-    LIMIT ${batchSize}
-    FOR UPDATE SKIP LOCKED
-  `)) as unknown as readonly {
+  const events = (await deps.db.transaction(async (tx) => {
+    await tx.execute(sql`SET LOCAL row_security = off`)
+    return tx.execute(sql`
+      SELECT outbox_id, payload
+      FROM outbox
+      WHERE aggregate = 'holder_information_request'
+        AND event_type = 'holder_submission.processing_requested'
+        AND published_at IS NULL
+      ORDER BY outbox_id
+      LIMIT ${batchSize}
+      FOR UPDATE SKIP LOCKED
+    `)
+  })) as unknown as readonly {
     outbox_id: number
     payload: {
       holder_information_request_id: string
