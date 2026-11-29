@@ -48,6 +48,10 @@ export class BillingPlanService {
     const db = tx ?? this.db
     const provider = this.providerRegistry.get(input.providerName)
 
+    if (!input.name) {
+      throw new Error('Nome do plano é obrigatório')
+    }
+
     // 1. Cria Product no provider
     const productIdempotencyKey = `${input.idempotencyKey ?? `plan-product-${input.name}`}-product`
     const product = await provider.createProduct({

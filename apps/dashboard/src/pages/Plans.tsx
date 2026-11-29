@@ -18,7 +18,7 @@ interface PlansPageProps {
 }
 
 export default function PlansPage({ user }: PlansPageProps) {
-  const { setAlert } = useAlerts()
+  const { add } = useAlerts()
   const [createOpen, setCreateOpen] = useState(false)
   const [form, setForm] = useState<CreatePlanInput>({
     name: '',
@@ -29,6 +29,7 @@ export default function PlansPage({ user }: PlansPageProps) {
     intervalCount: 1,
     trialPeriodDays: 0,
   })
+  const [priceReais, setPriceReais] = useState(0)
   const [isCreating, setIsCreating] = useState(false)
 
   const query = useQuery({
@@ -52,12 +53,14 @@ export default function PlansPage({ user }: PlansPageProps) {
         intervalCount: 1,
         trialPeriodDays: 0,
       })
+      setPriceReais(0)
       query.refetch()
-      setAlert({ type: 'success', title: 'Plano criado', message: 'O plano foi cadastrado com sucesso.' })
+      add({ variant: 'info', title: 'Plano criado', message: 'O plano foi cadastrado com sucesso.' })
     },
     onError: (error: Error) => {
       setIsCreating(false)
-      setAlert({ type: 'error', title: 'Erro ao criar plano', message: error.message })
+      setCreateOpen(false)
+      add({ variant: 'error', title: 'Erro ao criar plano', message: error.message })
     },
   })
 
@@ -65,13 +68,20 @@ export default function PlansPage({ user }: PlansPageProps) {
     setForm((prev) => ({ ...prev, [key]: value }))
   }, [])
 
+  const handlePriceChange = useCallback((value: string) => {
+    setPriceReais(Number(value) || 0)
+  }, [])
+
   const handleSubmit = useCallback(
     (event: React.FormEvent) => {
       event.preventDefault()
       setIsCreating(true)
-      createMutation.mutate({ ...form } as CreatePlanInput)
+      createMutation.mutate({
+        ...form,
+        monthlyPriceMicros: Math.round(priceReais * 1_000_000),
+      } as CreatePlanInput)
     },
-    [form, createMutation],
+    [form, priceReais, createMutation],
   )
 
   const columns: DataGridColumn<PlanDto>[] = [
@@ -106,14 +116,14 @@ export default function PlansPage({ user }: PlansPageProps) {
             Cadastre e gerencie os planos de assinatura do serviço de comprovação de endereço.
           </p>
         </div>
-        <Button onClick={() => setCreateOpen(true)} leadingIcon={<Plus size={16} />}>
-          Novo plano
+        <Button onClick={() => setCreateOpen(true)}>
+          <Plus size={16} /> Novo plano
         </Button>
       </div>
 
       <Card>
         <CardContent className="p-4">
-          <DataGrid<PlanDto> columns={columns} rows={plans} />
+          <DataGrid<PlanDto> data={plans} columns={columns} getRowId={(row) => row.id} />
         </CardContent>
       </Card>
 
@@ -162,10 +172,10 @@ export default function PlansPage({ user }: PlansPageProps) {
                   name="monthlyPriceMicros"
                   type="number"
                   min="0"
-                  step="10000"
-                  value={String(form.monthlyPriceMicros)}
-                  onChange={(e) => handleChange('monthlyPriceMicros', Number(e.target.value))}
-                  placeholder="ex: 4990"
+                  step="any"
+                  value={String(priceReais)}
+                  onChange={(e) => handlePriceChange(e.target.value)}
+                  placeholder="ex: 149,99"
                   required
                 />
               </div>
@@ -212,11 +222,8 @@ export default function PlansPage({ user }: PlansPageProps) {
               <Button type="button" variant="outline" onClick={() => setCreateOpen(false)}>
                 Cancelar
               </Button>
-              <Button
-                type="submit"
-                disabled={isCreating}
-                leadingIcon={<RefreshCw className="animate-spin" size={14} />}
-              >
+              <Button type="submit" disabled={isCreating}>
+                {isCreating ? <RefreshCw className="animate-spin mr-2" size={14} /> : null}
                 Criar plano
               </Button>
             </ModalFooter>

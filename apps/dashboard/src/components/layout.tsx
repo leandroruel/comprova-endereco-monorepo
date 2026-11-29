@@ -3,9 +3,9 @@ import { DashboardSidebar } from '@/components/application/dashboard/dashboard-s
 import type { DashboardNavItem } from '@/components/application/dashboard/dashboard-sidebar'
 import { Alerts } from '@/components/base/alert/alert'
 import {
+  RiBankCardLine,
   RiBuildingLine,
   RiChatAiLine,
-  RiCreditCardLine,
   RiFileSearchLine,
   RiHomeLine,
   RiQrCodeLine,
@@ -20,7 +20,7 @@ const baseNavItems: readonly DashboardNavItem[] = [
 ]
 
 const adminNavItems: readonly DashboardNavItem[] = [
-  { key: 'plans', label: 'Planos de billing', icon: RiCreditCardLine },
+  { key: 'plans', label: 'Planos de billing', icon: RiBankCardLine },
   { key: 'debug-nf3e-qrcode', label: 'QRCode NF3e debugger', icon: RiQrCodeLine },
 ]
 

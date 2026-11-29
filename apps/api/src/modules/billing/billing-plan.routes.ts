@@ -16,6 +16,7 @@ const CreatePlanBody = z.object({
   intervalCount: z.number().int().positive().optional(),
   trialPeriodDays: z.number().int().nonnegative().optional(),
   features: z.record(z.string(), z.unknown()).optional(),
+  idempotencyKey: z.string().optional(),
 })
 
 const PlanResponse = z.object({
