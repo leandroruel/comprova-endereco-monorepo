@@ -95,6 +95,49 @@ export const claimOutboxEvents = async (
   `)) as unknown as ReadonlyArray<OutboxClaim>
 }
 
+/**
+ * Renova o claim do evento antes de processá-lo. Retorna `false` quando o
+ * evento foi re-claimado por outro worker (claim expirado) ou já publicado —
+ * nesse caso o caller deve pular o evento, evitando dupla execução.
+ */
+export const renewOutboxClaim = async (db: Db, outboxId: number, workerId: string): Promise<boolean> => {
+  // RETURNING 1: postgres-js retorna [] para UPDATE sem RETURNING — a contagem
+  // de linhas afetadas precisa vir do RETURNING.
+  const result = await db.execute(sql`
+    UPDATE outbox
+    SET claimed_at = clock_timestamp()
+    WHERE outbox_id = ${outboxId}
+      AND claimed_by = ${workerId}
+      AND published_at IS NULL
+    RETURNING 1 AS renewed
+  `)
+  const count = (result as unknown as { length?: number }).length ?? 0
+  return count > 0
+}
+
+/**
+ * Marca o evento como publicado **somente se este worker ainda detém o
+ * claim**. Retorna `false` quando o evento foi re-claimado por outro worker
+ * durante o processamento — o caller não deve considerar o evento concluído
+ * por ele (o detentor atual do claim publicará).
+ */
+export const publishOutboxEvent = async (
+  db: Db | DbTx,
+  outboxId: number,
+  workerId: string,
+): Promise<boolean> => {
+  const result = await db.execute(sql`
+    UPDATE outbox
+    SET published_at = clock_timestamp()
+    WHERE outbox_id = ${outboxId}
+      AND claimed_by = ${workerId}
+      AND published_at IS NULL
+    RETURNING 1 AS published
+  `)
+  const count = (result as unknown as { length?: number }).length ?? 0
+  return count > 0
+}
+
 interface StoredDocumentRow {
   readonly documentId: string
   readonly storageKey: string
@@ -621,6 +664,7 @@ const ensureArtifact = async (
 export const holderSubmissionProcessingTick = async (
   deps: HolderSubmissionProcessingWorkerDeps,
 ): Promise<number> => {
+  const workerId = deps.workerId ?? WORKER_ID
   // Relógio do tick. O lock da validation pode esperar: ele é relido com o
   // relógio injetável imediatamente depois de adquirido (ver abaixo), antes
   // de qualquer comparação de expiração.
@@ -630,7 +674,7 @@ export const holderSubmissionProcessingTick = async (
   const events = await claimOutboxEvents(deps.db, {
     batchSize: deps.batchSize,
     claimStaleMs: deps.claimStaleMs,
-    workerId: deps.workerId,
+    workerId,
   })
 
   for (const event of events) {
@@ -638,6 +682,14 @@ export const holderSubmissionProcessingTick = async (
     const { holder_information_request_id: requestId, tenant_id: tenantId } = event.payload
 
     try {
+      // Renova o claim antes de processar: se outro worker re-claimou o
+      // evento (expiração) ou o publicou, este worker pula — evita dupla
+      // execução do mesmo evento por workers concorrentes.
+      const renewed = await renewOutboxClaim(deps.db, Number(outboxId), workerId)
+      if (!renewed) {
+        continue
+      }
+
       await withTenant(deps.db, tenantId, async (tx) => {
         // Verifica se o registro de processamento já existe e está em estado
         // terminal. Se sim, marca o outbox como publicado e segue.
@@ -657,10 +709,7 @@ export const holderSubmissionProcessingTick = async (
         if (row) {
           const state = row.state as 'awaiting' | 'processing' | 'processed' | 'partial' | 'failed'
           if (state === 'processed' || state === 'failed') {
-            await tx
-              .update(t.outbox)
-              .set({ publishedAt: sql`clock_timestamp()` })
-              .where(eq(t.outbox.outboxId, outboxId))
+            await publishOutboxEvent(tx, outboxId, workerId)
             return
           }
         }
@@ -708,10 +757,7 @@ export const holderSubmissionProcessingTick = async (
               processedAt: sql`clock_timestamp()`,
             })
             .onConflictDoNothing()
-          await tx
-            .update(t.outbox)
-            .set({ publishedAt: sql`clock_timestamp()` })
-            .where(eq(t.outbox.outboxId, outboxId))
+          await publishOutboxEvent(tx, outboxId, workerId)
           return
         }
 
@@ -939,11 +985,9 @@ export const holderSubmissionProcessingTick = async (
             },
           })
 
-        // Marca o outbox como publicado.
-        await tx
-          .update(t.outbox)
-          .set({ publishedAt: sql`clock_timestamp()` })
-          .where(eq(t.outbox.outboxId, outboxId))
+        // Marca o outbox como publicado — apenas se este worker ainda detém
+        // o claim (outro worker pode ter re-claimado após expiração).
+        await publishOutboxEvent(tx, outboxId, workerId)
       })
 
       processed += 1

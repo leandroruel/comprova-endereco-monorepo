@@ -3,7 +3,11 @@ import * as t from '@comprova/db'
 import { randomUUID } from 'node:crypto'
 import { afterAll, describe, expect, it } from 'vitest'
 import { startTestDb, TEST_APP_DB_PASSWORD, createTenant } from '@comprova/testing'
-import { claimOutboxEvents } from './holder-submission-processing.service.js'
+import {
+  claimOutboxEvents,
+  publishOutboxEvent,
+  renewOutboxClaim,
+} from './holder-submission-processing.service.js'
 
 const db = await startTestDb()
 await runMigrations({ adminUrl: db.adminUrl, rolePassword: TEST_APP_DB_PASSWORD })
@@ -106,6 +110,48 @@ describe('claim atômico e durável da outbox (0096)', () => {
     for (let i = 0; i < 3; i += 1) await insertEvent(`batch-${i}`)
     const claimed = await claimOutboxEvents(workerA.db, { batchSize: 2, workerId: 'worker-a' })
     expect(claimed.length).toBeLessThanOrEqual(2)
+  })
+
+  it('renovação só succeede para o worker detentor do claim', async () => {
+    const id = await insertEvent('renew')
+    await claimOutboxEvents(workerA.db, { workerId: 'worker-a' })
+
+    // Detentor renova com sucesso.
+    expect(await renewOutboxClaim(workerA.db, Number(id), 'worker-a')).toBe(true)
+
+    // Outro worker não renova (não detém o claim).
+    expect(await renewOutboxClaim(workerB.db, Number(id), 'worker-b')).toBe(false)
+  })
+
+  it('publicação é condicional ao claim: worker antigo não publica evento re-claimado', async () => {
+    const id = await insertEvent('publish-guard')
+    const staleAt = new Date(Date.now() - 10 * 60_000)
+
+    // worker-a claima e deixa o claim expirar (não renova).
+    await claimOutboxEvents(workerA.db, { workerId: 'worker-a', batchSize: 1 })
+    await workerA.db.execute(sql`
+      UPDATE outbox SET claimed_at = ${staleAt.toISOString()} WHERE outbox_id = ${Number(id)}
+    `)
+
+    // worker-b re-claima (expiração).
+    const [reclaimed] = await claimOutboxEvents(workerB.db, { workerId: 'worker-b' })
+    expect(Number(reclaimed?.outbox_id)).toBe(Number(id))
+
+    // worker-a (atrasado) tenta publicar: negado — não detém mais o claim.
+    expect(await publishOutboxEvent(workerA.db, Number(id), 'worker-a')).toBe(false)
+    let [row] = await workerA.db
+      .select({ publishedAt: t.outbox.publishedAt })
+      .from(t.outbox)
+      .where(sql`${t.outbox.outboxId} = ${Number(id)}`)
+    expect(row?.publishedAt).toBeNull()
+
+    // worker-b (detentor) publica com sucesso.
+    expect(await publishOutboxEvent(workerB.db, Number(id), 'worker-b')).toBe(true)
+    ;[row] = await workerA.db
+      .select({ publishedAt: t.outbox.publishedAt })
+      .from(t.outbox)
+      .where(sql`${t.outbox.outboxId} = ${Number(id)}`)
+    expect(row?.publishedAt).not.toBeNull()
   })
 })
 

@@ -99,6 +99,15 @@ export class BillingPlanService {
     const name = normalizePlanName(input.name)
     const monthlyPriceMicros = normalizePlanPriceMicros(input.monthlyPriceMicros)
     const description = input.description?.trim() || undefined
+    // Slug calculado e validado ANTES de criar recursos no provider: um nome
+    // sem caracteres de slug não deve deixar Product/Price órfãos no Stripe.
+    const slug = name
+      .toLowerCase()
+      .replace(/\s+/g, '-')
+      .replace(/[^a-z0-9-]/g, '')
+    if (slug === '') {
+      throw new Error('Plan name does not produce a valid slug')
+    }
 
     // 1. Cria Product no provider
     const productIdempotencyKey = `${input.idempotencyKey ?? `plan-product-${name}`}-product`
@@ -124,13 +133,6 @@ export class BillingPlanService {
 
     // 3. Salva plano local com IDs do provider
     const planId = randomUUID()
-    const slug = name
-      .toLowerCase()
-      .replace(/\s+/g, '-')
-      .replace(/[^a-z0-9-]/g, '')
-    if (slug === '') {
-      throw new Error('Plan name does not produce a valid slug')
-    }
     const [plan] = await db
       .insert(t.billingPlan)
       .values({

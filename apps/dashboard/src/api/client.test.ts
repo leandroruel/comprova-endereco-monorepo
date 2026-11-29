@@ -52,6 +52,12 @@ describe('normalizeApiBase', () => {
   it('não corrompe URL absoluta em path (bug /https://...)', () => {
     expect(normalizeApiBase('https://api.example.com')).not.toMatch(/^\//)
   })
+
+  it('base vazia ou raiz → mesma origem (nunca //v1/plans)', () => {
+    expect(normalizeApiBase('')).toBe('')
+    expect(normalizeApiBase('/')).toBe('')
+    expect(`${normalizeApiBase('')}/v1/plans`).toBe('/v1/plans')
+  })
 })
 
 describe('createValidation — payload', () => {
