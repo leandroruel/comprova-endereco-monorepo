@@ -11,6 +11,10 @@ export const outbox = pgTable('outbox', {
   payload: jsonb('payload').$type<Record<string, unknown>>().notNull(),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   publishedAt: timestamp('published_at', { withTimezone: true }),
+  /** Claim durável do consumidor interno (0096): expira para recuperação. */
+  claimedAt: timestamp('claimed_at', { withTimezone: true }),
+  /** Identificação do worker que reivindicou (diagnóstico). */
+  claimedBy: text('claimed_by'),
 })
 
 export const webhookEndpoint = pgTable('webhook_endpoint', {

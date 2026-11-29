@@ -98,21 +98,23 @@ const findNext = async (
           [...excluded].map((analysisId) => sql`${analysisId}`),
           sql`, `,
         )})`
-  const rows = (await deps.db.transaction(async (tx) => {
-    await tx.execute(sql`SET LOCAL row_security = off`)
-    return tx.execute(sql`
-      SELECT ea.analysis_id,
-             ea.tenant_id,
-             ea.artifact_id,
-             ea.analyzer,
-             ea.analyzer_version,
-             ea.contract_version,
-             ea.result,
-             ea.analyzed_at,
-             c.claim_id,
-             ce.claim_evidence_id,
-             art.content_type,
-             art.sha256
+  // Scan global (atravessa tenants): exige o pool de manutenção
+  // (DATABASE_ADMIN_URL). `app_user` não é aceito aqui — as policies RLS das
+  // tabelas envolvidas filtrariam (ou, com row_security = off, rejeitariam) as
+  // linhas. O processamento individual do candidato usa `withTenant`.
+  const rows = (await deps.db.execute(sql`
+    SELECT ea.analysis_id,
+           ea.tenant_id,
+           ea.artifact_id,
+           ea.analyzer,
+           ea.analyzer_version,
+           ea.contract_version,
+           ea.result,
+           ea.analyzed_at,
+           c.claim_id,
+           ce.claim_evidence_id,
+           art.content_type,
+           art.sha256
       FROM evidence_analysis ea
       JOIN evidence_artifact art
         ON art.artifact_id = ea.artifact_id
@@ -152,8 +154,7 @@ const findNext = async (
         ${excludedClause}
       ORDER BY ea.analyzed_at, ea.analysis_id
       LIMIT 1
-    `)
-  })) as unknown as readonly {
+  `)) as unknown as readonly {
     analysis_id: string
     tenant_id: string
     artifact_id: string

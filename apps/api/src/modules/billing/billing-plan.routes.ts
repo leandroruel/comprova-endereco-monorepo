@@ -1,31 +1,11 @@
 import type { ZodTypeProvider } from '@fastify/type-provider-zod'
 import { ProblemSchema, problem } from '@comprova/contracts'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
-import { z } from 'zod'
 import { makeBillingPlanController } from './billing-plan.controller.js'
 import type { BillingServiceDeps } from './billing.service.js'
+import { CreatePlanBody, PlanResponse, PlansResponse } from './billing-plan.schema.js'
 
 export type BillingPlanRoutesDeps = BillingServiceDeps
-
-const CreatePlanBody = z.object({
-  name: z.string().min(1).max(100),
-  description: z.string().optional(),
-  providerName: z.string().min(1),
-  monthlyPriceMicros: z.number().int().nonnegative(),
-  interval: z.enum(['month', 'year']).optional(),
-  intervalCount: z.number().int().positive().optional(),
-  trialPeriodDays: z.number().int().nonnegative().optional(),
-  features: z.record(z.string(), z.unknown()).optional(),
-  idempotencyKey: z.string().optional(),
-})
-
-const PlanResponse = z.object({
-  plan: z.unknown(),
-})
-
-const PlansResponse = z.object({
-  plans: z.array(z.unknown()),
-})
 
 const requireAdmin = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
   if (request.sessionUser?.role !== 'admin' && request.sessionUser?.role !== 'superadmin') {
@@ -61,7 +41,7 @@ export const registerBillingPlanRoutes = (instance: FastifyInstance, deps: Billi
       },
     },
     async (request, reply) => {
-      await controller.createPlan(request.body as never, request.sessionUser!.id, reply)
+      await controller.createPlan(request.body, request.sessionUser!.id, reply)
     },
   )
 }

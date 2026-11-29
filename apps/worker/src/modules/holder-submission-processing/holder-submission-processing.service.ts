@@ -18,6 +18,8 @@ import {
 } from '@comprova/db'
 import * as t from '@comprova/db'
 import { randomUUID } from 'node:crypto'
+import { hostname as osHostname } from 'node:os'
+import { pid as osPid } from 'node:process'
 import type { Logger } from '@comprova/observability'
 import type { ObjectStoreReader } from '@comprova/providers'
 
@@ -29,9 +31,69 @@ export interface HolderSubmissionProcessingWorkerDeps {
   readonly logger: Logger
   readonly batchSize?: number
   readonly now?: () => Date
+  /** Expiração do claim durável (0096): eventos abandonados tornam-se re-claimáveis. */
+  readonly claimStaleMs?: number
+  /** Identificação do worker para diagnóstico do claim. */
+  readonly workerId?: string
 }
 
 const DEFAULT_BATCH_SIZE = 10
+/** 5 min: processamento de um evento é curto (storage já materializado). */
+const DEFAULT_CLAIM_STALE_MS = 5 * 60_000
+const WORKER_ID = `${osHostname()}:${osPid}`
+
+export interface OutboxClaim {
+  readonly outbox_id: number
+  readonly payload: {
+    holder_information_request_id: string
+    tenant_id: string
+  }
+}
+
+export interface OutboxClaimOptions {
+  readonly batchSize?: number
+  readonly claimStaleMs?: number
+  readonly workerId?: string
+}
+
+/**
+ * Claim atômico e durável (0096): o UPDATE ... WHERE ... IN (SELECT ...
+ * FOR UPDATE SKIP LOCKED) reivindica os eventos em uma única transação
+ * curta — sem locks abertos durante o processamento. Eventos com claim
+ * expirado (processo caiu antes de concluir) tornam-se re-claimáveis.
+ *
+ * A tabela `outbox` não tem RLS; o pool do caller deve ser o de manutenção
+ * (DATABASE_ADMIN_URL). Executar com `app_user` faria as policies — caso a
+ * tabela venha a tê-las — filtrarem as linhas, e `row_security = off` não é
+ * solução (erro para roles sem BYPASSRLS).
+ */
+export const claimOutboxEvents = async (
+  db: Db,
+  options: OutboxClaimOptions = {},
+): Promise<ReadonlyArray<OutboxClaim>> => {
+  const batchSize = options.batchSize ?? DEFAULT_BATCH_SIZE
+  const claimStaleMs = options.claimStaleMs ?? DEFAULT_CLAIM_STALE_MS
+  const workerId = options.workerId ?? WORKER_ID
+  const staleSeconds = Math.floor(claimStaleMs / 1_000)
+
+  return (await db.execute(sql`
+    UPDATE outbox
+    SET claimed_at = clock_timestamp(),
+        claimed_by = ${workerId}
+    WHERE outbox_id IN (
+      SELECT outbox_id
+      FROM outbox
+      WHERE aggregate = 'holder_information_request'
+        AND event_type = 'holder_submission.processing_requested'
+        AND published_at IS NULL
+        AND (claimed_at IS NULL OR claimed_at < now() - make_interval(secs => ${staleSeconds}))
+      ORDER BY outbox_id
+      LIMIT ${batchSize}
+      FOR UPDATE SKIP LOCKED
+    )
+    RETURNING outbox_id, payload
+  `)) as unknown as ReadonlyArray<OutboxClaim>
+}
 
 interface StoredDocumentRow {
   readonly documentId: string
@@ -559,32 +621,17 @@ const ensureArtifact = async (
 export const holderSubmissionProcessingTick = async (
   deps: HolderSubmissionProcessingWorkerDeps,
 ): Promise<number> => {
-  const batchSize = deps.batchSize ?? DEFAULT_BATCH_SIZE
   // Relógio do tick. O lock da validation pode esperar: ele é relido com o
   // relógio injetável imediatamente depois de adquirido (ver abaixo), antes
   // de qualquer comparação de expiração.
   let now = (deps.now ?? (() => new Date()))()
   let processed = 0
 
-  const events = (await deps.db.transaction(async (tx) => {
-    await tx.execute(sql`SET LOCAL row_security = off`)
-    return tx.execute(sql`
-      SELECT outbox_id, payload
-      FROM outbox
-      WHERE aggregate = 'holder_information_request'
-        AND event_type = 'holder_submission.processing_requested'
-        AND published_at IS NULL
-      ORDER BY outbox_id
-      LIMIT ${batchSize}
-      FOR UPDATE SKIP LOCKED
-    `)
-  })) as unknown as readonly {
-    outbox_id: number
-    payload: {
-      holder_information_request_id: string
-      tenant_id: string
-    }
-  }[]
+  const events = await claimOutboxEvents(deps.db, {
+    batchSize: deps.batchSize,
+    claimStaleMs: deps.claimStaleMs,
+    workerId: deps.workerId,
+  })
 
   for (const event of events) {
     const { outbox_id: outboxId } = event
