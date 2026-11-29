@@ -35,6 +35,51 @@ export interface UpdatePlanInput {
   readonly idempotencyKey?: string
 }
 
+/**
+ * Micros por centavo: 1 centavo = 10_000 micros. Preços monetários do projeto
+ * são inteiros de centavos; frações inferiores a um centavo não são cobráveis
+ * pelo Stripe e criam divergência entre valor persistido e cobrado.
+ */
+const MICROS_PER_CENTAVO = 10_000
+
+/**
+ * Normaliza e valida um preço em micros para centavos inteiros.
+ *
+ * Compartilhada entre createPlan e updatePlan: valida antes de qualquer
+ * chamada ao provider e garante que o valor persistido é exatamente o valor
+ * enviado ao provider (sem arredondamento implícito em uma das pontas).
+ *
+ * Lança erro quando o valor não é um número finito não negativo ou não
+ * corresponde a um número inteiro de centavos.
+ */
+export const normalizePlanPriceMicros = (micros: number): number => {
+  if (!Number.isFinite(micros) || !Number.isInteger(micros)) {
+    throw new Error(`Plan price must be an integer number of micros. Got ${String(micros)}`)
+  }
+  if (micros < 0) {
+    throw new Error(`Plan price must not be negative. Got ${micros}`)
+  }
+  if (micros % MICROS_PER_CENTAVO !== 0) {
+    const nearest = Math.round(micros / MICROS_PER_CENTAVO) * MICROS_PER_CENTAVO
+    throw new Error(
+      `Plan price must be in centavos precision (multiple of ${MICROS_PER_CENTAVO} micros). Got ${micros}, nearest is ${nearest}`,
+    )
+  }
+  return micros
+}
+
+/**
+ * Normaliza o nome do plano: trim e rejeição de vazio após normalização.
+ * Strings compostas apenas por espaços gerariam slugs vazios.
+ */
+const normalizePlanName = (name: string | undefined): string => {
+  const trimmed = name?.trim() ?? ''
+  if (trimmed === '') {
+    throw new Error('Nome do plano é obrigatório')
+  }
+  return trimmed
+}
+
 export class BillingPlanService {
   constructor(
     private readonly db: Db,
@@ -43,46 +88,58 @@ export class BillingPlanService {
 
   /**
    * Cria um novo plano e sincroniza com o provider (Product + Price).
+   *
+   * Validações (nome e precisão monetária) ocorrem antes de qualquer chamada
+   * ao provider: um valor inválido não cria Product/Price no Stripe.
    */
   async createPlan(input: CreatePlanInput, tx?: DbTx): Promise<t.BillingPlan> {
     const db = tx ?? this.db
     const provider = this.providerRegistry.get(input.providerName)
 
+    const name = normalizePlanName(input.name)
+    const monthlyPriceMicros = normalizePlanPriceMicros(input.monthlyPriceMicros)
+    const description = input.description?.trim() || undefined
+    // Slug calculado e validado ANTES de criar recursos no provider: um nome
+    // sem caracteres de slug não deve deixar Product/Price órfãos no Stripe.
+    const slug = name
+      .toLowerCase()
+      .replace(/\s+/g, '-')
+      .replace(/[^a-z0-9-]/g, '')
+    if (slug === '') {
+      throw new Error('Plan name does not produce a valid slug')
+    }
+
     // 1. Cria Product no provider
-    const productIdempotencyKey = `${input.idempotencyKey ?? `plan-product-${input.name}`}-product`
+    const productIdempotencyKey = `${input.idempotencyKey ?? `plan-product-${name}`}-product`
     const product = await provider.createProduct({
-      name: input.name,
-      description: input.description,
-      metadata: { comprova_plan_name: input.name },
+      name,
+      description,
+      metadata: { comprova_plan_name: name },
       idempotencyKey: productIdempotencyKey,
     })
 
-    // 2. Cria Price no provider
-    const priceIdempotencyKey = `${input.idempotencyKey ?? `plan-price-${input.name}`}-price`
+    // 2. Cria Price no provider — mesmo valor validado acima.
+    const priceIdempotencyKey = `${input.idempotencyKey ?? `plan-price-${name}`}-price`
     const price = await provider.createPrice(product.id, {
       currency: input.features.currency,
-      unitAmountMicros: input.monthlyPriceMicros,
+      unitAmountMicros: monthlyPriceMicros,
       interval: input.interval ?? 'month',
       intervalCount: input.intervalCount ?? 1,
       trialPeriodDays: input.features.trialDays,
       usageType: 'licensed',
-      metadata: { comprova_plan_name: input.name },
+      metadata: { comprova_plan_name: name },
       idempotencyKey: priceIdempotencyKey,
     })
 
     // 3. Salva plano local com IDs do provider
     const planId = randomUUID()
-    const slug = input.name
-      .toLowerCase()
-      .replace(/\s+/g, '-')
-      .replace(/[^a-z0-9-]/g, '')
     const [plan] = await db
       .insert(t.billingPlan)
       .values({
         id: planId,
-        name: input.name,
+        name,
         slug,
-        description: input.description,
+        description,
         billingModel: 'postpaid',
         providerName: input.providerName,
         providerProductId: product.id,
@@ -91,7 +148,7 @@ export class BillingPlanService {
         intervalCount: input.intervalCount ?? 1,
         trialPeriodDays: input.features.trialDays ?? 0,
         features: input.features,
-        monthlyPriceMicros: input.monthlyPriceMicros,
+        monthlyPriceMicros,
         isActive: true,
         createdByAdminId: input.createdByAdminId,
       })
@@ -106,6 +163,9 @@ export class BillingPlanService {
 
   /**
    * Atualiza um plano. Se preço/intervalo mudam, cria novo Price e arquiva o antigo.
+   *
+   * A validação de precisão monetária usa a mesma função compartilhada do
+   * createPlan e ocorre antes de qualquer chamada ao provider.
    */
   async updatePlan(planId: string, input: UpdatePlanInput, tx?: DbTx): Promise<t.BillingPlan> {
     const db = tx ?? this.db
@@ -113,26 +173,31 @@ export class BillingPlanService {
     const plan = await this.getPlan(planId, db)
     const provider = this.providerRegistry.get(plan.providerName)
 
+    // Valida o preço antes de tocar o provider (mesma regra do createPlan).
+    const monthlyPriceMicros =
+      input.monthlyPriceMicros !== undefined ? normalizePlanPriceMicros(input.monthlyPriceMicros) : undefined
+    const name = input.name !== undefined ? normalizePlanName(input.name) : undefined
+    const description = input.description?.trim()
+
     const updateData: Partial<t.NewBillingPlan> = {}
 
     // Atualiza Product se nome/descrição mudaram
-    if (input.name || input.description) {
+    if (name !== undefined || description !== undefined) {
       const productId = plan.providerProductId ?? ''
       if (productId) {
         const productUpdateIdempotencyKey = `${input.idempotencyKey ?? `plan-product-${planId}-update`}-product`
         await provider.updateProduct(productId, {
-          name: input.name,
-          description: input.description,
+          ...(name !== undefined ? { name } : {}),
+          ...(description !== undefined ? { description } : {}),
           idempotencyKey: productUpdateIdempotencyKey,
         })
       }
-      if (input.name) updateData.name = input.name
-      if (input.description !== undefined) updateData.description = input.description
+      if (name !== undefined) updateData.name = name
+      if (description !== undefined) updateData.description = description
     }
 
     // Se preço ou intervalo mudaram, cria NOVO price (Stripe não permite alterar price existente)
-    const priceChanged =
-      input.monthlyPriceMicros !== undefined && input.monthlyPriceMicros !== plan.monthlyPriceMicros
+    const priceChanged = monthlyPriceMicros !== undefined && monthlyPriceMicros !== plan.monthlyPriceMicros
     const intervalChanged = input.interval !== undefined && input.interval !== plan.interval
     const intervalCountChanged =
       input.intervalCount !== undefined && input.intervalCount !== plan.intervalCount
@@ -143,20 +208,12 @@ export class BillingPlanService {
         throw new Error('Plan has no providerProductId')
       }
 
-      // Verifica precisão do preço (Stripe suporta apenas centavos)
-      const newPriceMicros = input.monthlyPriceMicros ?? plan.monthlyPriceMicros
-      const priceCentavos = Math.round(newPriceMicros / 10_000)
-      const normalizedPriceMicros = priceCentavos * 10_000
-      if (normalizedPriceMicros !== newPriceMicros) {
-        throw new Error(
-          `Price must be in centavos precision (multiple of 10,000 micros). Got ${newPriceMicros}, nearest is ${normalizedPriceMicros}`,
-        )
-      }
+      const newPriceMicros = monthlyPriceMicros ?? plan.monthlyPriceMicros
 
-      const priceIdempotencyKey = `${input.idempotencyKey ?? `plan-price-${planId}`}-${normalizedPriceMicros}-${input.interval ?? plan.interval}-${input.intervalCount ?? plan.intervalCount}`
+      const priceIdempotencyKey = `${input.idempotencyKey ?? `plan-price-${planId}`}-${newPriceMicros}-${input.interval ?? plan.interval}-${input.intervalCount ?? plan.intervalCount}`
       const newPrice = await provider.createPrice(plan.providerProductId ?? '', {
         currency: (plan.features as PlanFeatures).currency,
-        unitAmountMicros: normalizedPriceMicros,
+        unitAmountMicros: newPriceMicros,
         interval: (input.interval ?? plan.interval) as Interval,
         intervalCount: input.intervalCount ?? plan.intervalCount,
         trialPeriodDays: plan.trialPeriodDays ?? undefined,
@@ -172,7 +229,7 @@ export class BillingPlanService {
       }
 
       updateData.providerPriceId = newPrice.id
-      if (input.monthlyPriceMicros !== undefined) updateData.monthlyPriceMicros = normalizedPriceMicros
+      if (monthlyPriceMicros !== undefined) updateData.monthlyPriceMicros = monthlyPriceMicros
       if (input.interval !== undefined) updateData.interval = input.interval
       if (input.intervalCount !== undefined) updateData.intervalCount = input.intervalCount
     }
@@ -284,12 +341,22 @@ export class BillingPlanService {
    */
   async getPlanPricing(planId: string, db?: Db | DbTx): Promise<PlanPricing> {
     const plan = await this.getPlan(planId, db)
+    const features = plan.features as PlanFeatures
+    // Sem validações incluídas não há preço unitário derivável da mensalidade
+    // (0/0 = NaN; n/0 = Infinity). Plano pay-as-you-go (0 incluídas) é
+    // legítimo, mas o fastpath exige um plano com inclusões; falha com erro
+    // acionável em vez de propagar NaN/Infinity.
+    if (!Number.isInteger(features.validationsIncluded) || features.validationsIncluded <= 0) {
+      throw new Error(
+        `Plan ${planId} has no included validations; unit price cannot be derived (validationsIncluded = ${features.validationsIncluded})`,
+      )
+    }
     return {
-      amountMicros: plan.monthlyPriceMicros / (plan.features as PlanFeatures).validationsIncluded,
-      debitMode: (plan.features as PlanFeatures).debitMode ?? 'grace',
-      validationsIncluded: (plan.features as PlanFeatures).validationsIncluded,
-      overagePriceMicros: (plan.features as PlanFeatures).overagePriceMicros,
-      currency: (plan.features as PlanFeatures).currency,
+      amountMicros: plan.monthlyPriceMicros / features.validationsIncluded,
+      debitMode: features.debitMode ?? 'grace',
+      validationsIncluded: features.validationsIncluded,
+      overagePriceMicros: features.overagePriceMicros,
+      currency: features.currency,
       providerPriceId: plan.providerPriceId ?? '',
       usageType: 'metered',
     }

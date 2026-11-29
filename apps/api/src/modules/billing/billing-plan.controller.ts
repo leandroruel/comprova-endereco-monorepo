@@ -2,6 +2,8 @@ import { PROBLEM_CONTENT_TYPE, problem } from '@comprova/contracts'
 import type { FastifyReply } from 'fastify'
 import { BillingPlanService, type PlanFeatures } from '@comprova/billing-core'
 import type { BillingServiceDeps } from './billing.service.js'
+import { randomUUID } from 'node:crypto'
+import type { CreatePlanBodyPayload } from './billing-plan.schema.js'
 
 const badRequest = (reply: FastifyReply, code: string, title: string, detail?: string): FastifyReply =>
   reply
@@ -12,16 +14,7 @@ const badRequest = (reply: FastifyReply, code: string, title: string, detail?: s
 export interface BillingPlanController {
   readonly listPlans: (reply: FastifyReply) => Promise<FastifyReply | { plans: ReadonlyArray<unknown> }>
   readonly createPlan: (
-    body: {
-      readonly name: string
-      readonly description?: string
-      readonly providerName: string
-      readonly monthlyPriceMicros: number
-      readonly interval?: string
-      readonly intervalCount?: number
-      readonly trialPeriodDays?: number
-      readonly features?: PlanFeatures
-    },
+    body: CreatePlanBodyPayload,
     createdByAdminId: string,
     reply: FastifyReply,
   ) => Promise<FastifyReply | { plan: unknown }>
@@ -38,15 +31,28 @@ export const makeBillingPlanController = (deps: BillingServiceDeps): BillingPlan
     const planService = new BillingPlanService(deps.db, deps.providerRegistry)
 
     try {
+      // O schema Zod já valida a estrutura; o controller preenche os campos
+      // obrigatórios do PlanFeatures que o formulário não envia, de modo que
+      // o provider nunca receba undefined (ex.: currency.toLowerCase()).
+      const features: PlanFeatures = {
+        currency: 'BRL',
+        validationsIncluded: 0,
+        overagePriceMicros: 0,
+        debitMode: 'grace',
+        features: [],
+        ...body.features,
+      }
+
       const plan = await planService.createPlan({
         name: body.name,
         description: body.description,
         providerName: body.providerName,
         monthlyPriceMicros: body.monthlyPriceMicros,
-        interval: (body.interval ?? 'month') as 'month' | 'year',
+        interval: body.interval,
         intervalCount: body.intervalCount,
-        features: (body.features ?? {}) as PlanFeatures,
+        features,
         createdByAdminId,
+        idempotencyKey: body.idempotencyKey ?? `plan-${randomUUID()}`,
       })
 
       return reply.code(201).send({ plan })

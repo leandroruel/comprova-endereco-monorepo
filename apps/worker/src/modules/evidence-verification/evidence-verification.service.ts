@@ -98,6 +98,10 @@ const findNext = async (
           [...excluded].map((analysisId) => sql`${analysisId}`),
           sql`, `,
         )})`
+  // Scan global (atravessa tenants): exige o pool de manutenção
+  // (DATABASE_ADMIN_URL). `app_user` não é aceito aqui — as policies RLS das
+  // tabelas envolvidas filtrariam (ou, com row_security = off, rejeitariam) as
+  // linhas. O processamento individual do candidato usa `withTenant`.
   const rows = (await deps.db.execute(sql`
     SELECT ea.analysis_id,
            ea.tenant_id,
@@ -111,45 +115,45 @@ const findNext = async (
            ce.claim_evidence_id,
            art.content_type,
            art.sha256
-    FROM evidence_analysis ea
-    JOIN evidence_artifact art
-      ON art.artifact_id = ea.artifact_id
-     AND art.tenant_id = ea.tenant_id
-    -- F1.1 liga o artefato diretamente ao recibo (claim_evidence_id). O
-    -- documento do Holder mantém claim_evidence_id NULL e participa do
-    -- pipeline pelo vínculo explícito 1:1 (F4.3/PR #73). COALESCE resolve os
-    -- dois caminhos sem alterar a semântica write-once do artefato.
-    LEFT JOIN evidence_artifact_claim_evidence art_link
-      ON art_link.artifact_id = art.artifact_id
-     AND art_link.tenant_id = ea.tenant_id
-    JOIN claim_evidence ce
-      ON ce.claim_evidence_id = COALESCE(art.claim_evidence_id, art_link.claim_evidence_id)
-     AND ce.tenant_id = ea.tenant_id
-    JOIN claim c
-      ON c.claim_id = ce.claim_id
-     AND c.tenant_id = ea.tenant_id
-    LEFT JOIN evidence_verification_attempt eva
-      ON eva.analysis_id = ea.analysis_id
-     AND eva.tenant_id = ea.tenant_id
-    WHERE ea.analyzer = ${analyzerId}
-      AND ea.analyzer_version = ${analyzerVersion}
-      AND ea.contract_version = ${contractVersion}
-      AND ea.status IN ('completed','inconclusive','unsupported','unavailable','failed')
-      AND ea.result IS NOT NULL
-      AND ea.analyzed_at IS NOT NULL
-      AND ce.source = ${CUSTOMER_DOCUMENT_INTAKE_SOURCE}
-      AND (eva.next_attempt_at IS NULL OR eva.next_attempt_at <= now())
-      AND NOT EXISTS (
-        SELECT 1
-        FROM claim_evidence v
-        WHERE v.claim_id = ce.claim_id
-          AND v.source = ${UPLOADED_DOCUMENT_SOURCE}
-          AND v.checker = ${UPLOADED_DOCUMENT_CHECKER}
-          AND v.checker_version = ${checkerVersion}
-      )
-      ${excludedClause}
-    ORDER BY ea.analyzed_at, ea.analysis_id
-    LIMIT 1
+      FROM evidence_analysis ea
+      JOIN evidence_artifact art
+        ON art.artifact_id = ea.artifact_id
+       AND art.tenant_id = ea.tenant_id
+      -- F1.1 liga o artefato diretamente ao recibo (claim_evidence_id). O
+      -- documento do Holder mantém claim_evidence_id NULL e participa do
+      -- pipeline pelo vínculo explícito 1:1 (F4.3/PR #73). COALESCE resolve os
+      -- dois caminhos sem alterar a semântica write-once do artefato.
+      LEFT JOIN evidence_artifact_claim_evidence art_link
+        ON art_link.artifact_id = art.artifact_id
+       AND art_link.tenant_id = ea.tenant_id
+      JOIN claim_evidence ce
+        ON ce.claim_evidence_id = COALESCE(art.claim_evidence_id, art_link.claim_evidence_id)
+       AND ce.tenant_id = ea.tenant_id
+      JOIN claim c
+        ON c.claim_id = ce.claim_id
+       AND c.tenant_id = ea.tenant_id
+      LEFT JOIN evidence_verification_attempt eva
+        ON eva.analysis_id = ea.analysis_id
+       AND eva.tenant_id = ea.tenant_id
+      WHERE ea.analyzer = ${analyzerId}
+        AND ea.analyzer_version = ${analyzerVersion}
+        AND ea.contract_version = ${contractVersion}
+        AND ea.status IN ('completed','inconclusive','unsupported','unavailable','failed')
+        AND ea.result IS NOT NULL
+        AND ea.analyzed_at IS NOT NULL
+        AND ce.source = ${CUSTOMER_DOCUMENT_INTAKE_SOURCE}
+        AND (eva.next_attempt_at IS NULL OR eva.next_attempt_at <= now())
+        AND NOT EXISTS (
+          SELECT 1
+          FROM claim_evidence v
+          WHERE v.claim_id = ce.claim_id
+            AND v.source = ${UPLOADED_DOCUMENT_SOURCE}
+            AND v.checker = ${UPLOADED_DOCUMENT_CHECKER}
+            AND v.checker_version = ${checkerVersion}
+        )
+        ${excludedClause}
+      ORDER BY ea.analyzed_at, ea.analysis_id
+      LIMIT 1
   `)) as unknown as readonly {
     analysis_id: string
     tenant_id: string

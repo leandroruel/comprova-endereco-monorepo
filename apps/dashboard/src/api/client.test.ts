@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createValidation, getAddressByCep, type AddressInput } from './client'
+import { createValidation, getAddressByCep, normalizeApiBase, type AddressInput } from './client'
 
 /**
  * Payload do `POST /v1/validations` montado pelo dashboard.
@@ -29,6 +29,36 @@ const address: AddressInput = {
   uf: 'SP',
   cep: '01310-100',
 }
+
+describe('normalizeApiBase', () => {
+  it('mantém caminho relativo com barra inicial', () => {
+    expect(normalizeApiBase('/api')).toBe('/api')
+  })
+
+  it('adiciona barra inicial em caminho relativo sem barra', () => {
+    expect(normalizeApiBase('api')).toBe('/api')
+  })
+
+  it('mantém URL absoluta http e https', () => {
+    expect(normalizeApiBase('https://api.example.com')).toBe('https://api.example.com')
+    expect(normalizeApiBase('http://localhost:3000')).toBe('http://localhost:3000')
+  })
+
+  it('remove barra final duplicada (absoluta e relativa)', () => {
+    expect(normalizeApiBase('https://api.example.com/')).toBe('https://api.example.com')
+    expect(normalizeApiBase('/api/')).toBe('/api')
+  })
+
+  it('não corrompe URL absoluta em path (bug /https://...)', () => {
+    expect(normalizeApiBase('https://api.example.com')).not.toMatch(/^\//)
+  })
+
+  it('base vazia ou raiz → mesma origem (nunca //v1/plans)', () => {
+    expect(normalizeApiBase('')).toBe('')
+    expect(normalizeApiBase('/')).toBe('')
+    expect(`${normalizeApiBase('')}/v1/plans`).toBe('/v1/plans')
+  })
+})
 
 describe('createValidation — payload', () => {
   afterEach(() => {

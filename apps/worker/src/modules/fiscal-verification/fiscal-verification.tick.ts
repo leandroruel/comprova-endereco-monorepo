@@ -82,6 +82,10 @@ const findCandidate = async (
           [...excluded].map((analysisId) => sql`${analysisId}`),
           sql`, `,
         )})`
+  // Scan global (atravessa tenants): exige o pool de manutenção
+  // (DATABASE_ADMIN_URL). `app_user` não é aceito aqui — as policies RLS das
+  // tabelas envolvidas filtrariam (ou, com row_security = off, rejeitariam) as
+  // linhas. O processamento individual usa `withTenant`.
   const rows = (await deps.db.execute(sql`
     SELECT ea.analysis_id,
            ea.tenant_id,
@@ -90,53 +94,53 @@ const findCandidate = async (
            c.claim_id,
            c.validation_id,
            art.sha256
-    FROM evidence_analysis ea
-    JOIN evidence_artifact art
-      ON art.artifact_id = ea.artifact_id
-     AND art.tenant_id = ea.tenant_id
-    JOIN claim_evidence ce
-      ON ce.claim_evidence_id = art.claim_evidence_id
-     AND ce.tenant_id = ea.tenant_id
-    JOIN claim c
-      ON c.claim_id = ce.claim_id
-     AND c.tenant_id = ea.tenant_id
-    LEFT JOIN evidence_verification_attempt eva
-      ON eva.analysis_id = ea.analysis_id
-     AND eva.tenant_id = ea.tenant_id
-    WHERE ea.result IS NOT NULL
-      AND ea.analyzed_at IS NOT NULL
-      AND ea.result->'fiscalReference'->>'status' = 'found'
-      AND ea.result->'fiscalReference'->>'documentId' IS NOT NULL
-      AND ce.source = 'customer_submitted_document'
-      -- A verificação do documento enviado (F1.3) já foi materializada: o
-      -- re-assessment vê o comprovante E a consulta fiscal juntos.
-      AND EXISTS (
-        SELECT 1
-        FROM claim_evidence v
-        WHERE v.claim_id = ce.claim_id
-          AND v.tenant_id = ea.tenant_id
-          AND v.source = 'uploaded_document'
-      )
-      -- Uma consulta por claim nesta fatia (o intake é único por claim). Se a
-      -- evidência fiscal já existe, o candidato só volta quando há uma
-      -- tentativa de retry vencida (reavaliação que falhou).
-      AND (
-        NOT EXISTS (
+      FROM evidence_analysis ea
+      JOIN evidence_artifact art
+        ON art.artifact_id = ea.artifact_id
+       AND art.tenant_id = ea.tenant_id
+      JOIN claim_evidence ce
+        ON ce.claim_evidence_id = art.claim_evidence_id
+       AND ce.tenant_id = ea.tenant_id
+      JOIN claim c
+        ON c.claim_id = ce.claim_id
+       AND c.tenant_id = ea.tenant_id
+      LEFT JOIN evidence_verification_attempt eva
+        ON eva.analysis_id = ea.analysis_id
+       AND eva.tenant_id = ea.tenant_id
+      WHERE ea.result IS NOT NULL
+        AND ea.analyzed_at IS NOT NULL
+        AND ea.result->'fiscalReference'->>'status' = 'found'
+        AND ea.result->'fiscalReference'->>'documentId' IS NOT NULL
+        AND ce.source = 'customer_submitted_document'
+        -- A verificação do documento enviado (F1.3) já foi materializada: o
+        -- re-assessment vê o comprovante E a consulta fiscal juntos.
+        AND EXISTS (
           SELECT 1
-          FROM claim_evidence f
-          WHERE f.claim_id = ce.claim_id
-            AND f.tenant_id = ea.tenant_id
-            AND f.source = 'fiscal_nf3e'
+          FROM claim_evidence v
+          WHERE v.claim_id = ce.claim_id
+            AND v.tenant_id = ea.tenant_id
+            AND v.source = 'uploaded_document'
         )
-        OR (
-          eva.analysis_id IS NOT NULL
-          AND (eva.next_attempt_at IS NULL OR eva.next_attempt_at <= now())
+        -- Uma consulta por claim nesta fatia (o intake é único por claim). Se a
+        -- evidência fiscal já existe, o candidato só volta quando há uma
+        -- tentativa de retry vencida (reavaliação que falhou).
+        AND (
+          NOT EXISTS (
+            SELECT 1
+            FROM claim_evidence f
+            WHERE f.claim_id = ce.claim_id
+              AND f.tenant_id = ea.tenant_id
+              AND f.source = 'fiscal_nf3e'
+          )
+          OR (
+            eva.analysis_id IS NOT NULL
+            AND (eva.next_attempt_at IS NULL OR eva.next_attempt_at <= now())
+          )
         )
-      )
-      AND (eva.next_attempt_at IS NULL OR eva.next_attempt_at <= now())
-      ${excludedClause}
-    ORDER BY ea.analyzed_at, ea.analysis_id
-    LIMIT 1
+        AND (eva.next_attempt_at IS NULL OR eva.next_attempt_at <= now())
+        ${excludedClause}
+      ORDER BY ea.analyzed_at, ea.analysis_id
+      LIMIT 1
   `)) as unknown as readonly {
     analysis_id: string
     tenant_id: string
