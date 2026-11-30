@@ -55,7 +55,7 @@ docker run --rm -i -e BASE_URL=http://172.17.0.1:3000 -e API_KEY=<key> -e RPS=15
   -e CNPJ=12345678000195 grafana/k6:latest run - < load/fast-path.js
 ```
 
-> Nota: o argumento do subcomando vai **sem** `--` (`pnpm db:seed load-tenant`).
+> Nota: `pnpm db:seed` imprime a API key do tenant de dev.
 
 ## Re-execução 2026-10-16 — modelo claim/claim_evidence ativo
 

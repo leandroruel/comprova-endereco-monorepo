@@ -13,7 +13,7 @@ docker compose exec postgres psql -U postgres comprova < backup-2026-10-14.sql
 
 - **Volume**: `docker volume inspect comprova-endereco_pgdata` — backup do volume = backup do banco.
 - **Migrações**: `pnpm db:migrate` recria schema em banco vazio; **dados de referência**
-  reconstroem via ingestor; dados de validação são efêmeros por design (`expires_at`).
+  reconstroem via `pnpm db:migrate-reference-data`; dados de validação são efêmeros por design (`expires_at`).
 - **Evidências**: no volume `objectdata` (CloudServer `S3_BACKEND=mem` — **dev não persiste
   objetos entre recriações do container**; para dev persistente, trocar para `S3_BACKEND=file`).
 
@@ -28,6 +28,6 @@ docker compose exec postgres psql -U postgres comprova < backup-2026-10-14.sql
 ## Pós-restore
 
 1. `pnpm db:migrate` (idempotente).
-2. `pnpm seed:golden` se dev; ingestão real se prod.
+2. `pnpm db:migrate-reference-data` se dev; ingestão real se prod.
 3. Smoke: `curl /readyz` + uma validação dourada de cada veredito.
 4. Verificar jobs: retention (evidence + validation) e publisher ligaram com o banco novo.
