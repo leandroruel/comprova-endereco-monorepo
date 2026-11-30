@@ -281,6 +281,24 @@ describe('serviços — CRUD via API', () => {
     expect(body.service.metadata).toEqual({ versao: 3 })
   })
 
+  it('PATCH sem metadata preserva a configuração interna existente', async () => {
+    const created = (
+      await inject('POST', '/v1/services', JSON_ADMIN, {
+        name: 'Serviço com Metadata',
+        metadata: { owner: 'billing', rules: { retry: 3 } },
+      })
+    ).json() as { service: t.CatalogService }
+
+    const res = await inject('PATCH', `/v1/services/${created.service.id}`, JSON_ADMIN, {
+      name: 'Serviço com Metadata Renomeado',
+      description: 'Somente os campos visíveis foram editados',
+    })
+    expect(res.statusCode).toBe(200)
+    const body = res.json() as { service: t.CatalogService }
+    expect(body.service.name).toBe('Serviço com Metadata Renomeado')
+    expect(body.service.metadata).toEqual({ owner: 'billing', rules: { retry: 3 } })
+  })
+
   it('arquiva e reativa serviço', async () => {
     const created = (
       await inject('POST', '/v1/services', JSON_ADMIN, { name: 'Serviço de Ciclo' })
@@ -531,7 +549,12 @@ describe('planos — atualização preservando associações', () => {
         providerName: 'stripe',
         monthlyPriceMicros: 80_000_000,
         services: [
-          { serviceId: serviceA.service.id, includedQuantity: 100, maxUsage: 400 },
+          {
+            serviceId: serviceA.service.id,
+            includedQuantity: 100,
+            maxUsage: 400,
+            config: { tier: 'gold', retries: 3 },
+          },
           { serviceId: serviceB.service.id, includedQuantity: 50 },
         ],
       })
@@ -545,13 +568,20 @@ describe('planos — atualização preservando associações', () => {
     expect(res.statusCode).toBe(200)
     const links = (
       res.json() as {
-        services: Array<{ service: { id: string }; includedQuantity: number | null; maxUsage: number | null }>
+        services: Array<{
+          service: { id: string }
+          includedQuantity: number | null
+          maxUsage: number | null
+          config: Record<string, unknown>
+        }>
       }
     ).services
     expect(links).toHaveLength(1)
     expect(links[0]?.service.id).toBe(serviceA.service.id)
     expect(links[0]?.includedQuantity).toBe(120)
     expect(links[0]?.maxUsage).toBe(400)
+    // O formulário não edita config; omiti-la não pode apagá-la.
+    expect(links[0]?.config).toEqual({ tier: 'gold', retries: 3 })
   })
 })
 

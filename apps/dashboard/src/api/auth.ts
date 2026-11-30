@@ -43,3 +43,6 @@ export interface SessionUser {
   readonly email?: string | null
   readonly role?: string | null
 }
+
+/** Regra de perfil administrativo compartilhada pelo menu e pelas rotas. */
+export const isAdminRole = (role?: string | null): boolean => role === 'admin' || role === 'superadmin'

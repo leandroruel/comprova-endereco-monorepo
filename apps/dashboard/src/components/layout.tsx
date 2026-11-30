@@ -1,4 +1,5 @@
 import { type ReactNode, useMemo } from 'react'
+import { isAdminRole } from '@/api/auth'
 import { DashboardSidebar } from '@/components/application/dashboard/dashboard-sidebar'
 import type { DashboardNavItem } from '@/components/application/dashboard/dashboard-sidebar'
 import { Alerts } from '@/components/base/alert/alert'
@@ -48,8 +49,7 @@ export function DashboardLayout({
   }
 
   const navItems = useMemo<readonly DashboardNavItem[]>(() => {
-    const items =
-      userRole === 'admin' || userRole === 'superadmin' ? [...baseNavItems, ...adminNavItems] : baseNavItems
+    const items = isAdminRole(userRole) ? [...baseNavItems, ...adminNavItems] : baseNavItems
     return items.map((item) => ({
       ...item,
       onSelect: () => navigate(item.key),

@@ -1,4 +1,5 @@
 import { type SessionUser } from '@/api/auth'
+import { resolveAuthorizedPage, type PageKey } from '@/lib/navigation'
 import HomePage from '@/pages/Home'
 import { BulkSearchPage } from '@/pages/BulkSearch'
 import { DebugNf3eQrCodePage } from '@/pages/DebugNf3eQrCode'
@@ -7,8 +8,6 @@ import Validations from '@/pages/Validations'
 import ServicesPage from '@/pages/Services'
 import PlansPage from '@/pages/Plans'
 
-type PageKey = 'home' | 'validations' | 'bulk' | 'organizations' | 'debug-nf3e-qrcode' | 'services' | 'plans'
-
 interface DashboardProps {
   page: PageKey
   user?: SessionUser
@@ -16,7 +15,11 @@ interface DashboardProps {
 }
 
 export default function Dashboard({ page, user, onNavigate }: DashboardProps) {
-  switch (page) {
+  // A URL é redirecionada pelo App; esta derivação síncrona também impede que o
+  // conteúdo administrativo apareça durante qualquer transição de sessão/rota.
+  const authorizedPage = resolveAuthorizedPage(page, user?.role)
+
+  switch (authorizedPage) {
     case 'home':
       return <HomePage user={user} onNavigate={onNavigate} />
     case 'validations':
