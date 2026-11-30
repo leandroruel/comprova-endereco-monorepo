@@ -33,6 +33,8 @@ export const ListServicesQuery = z.object({
   search: z.string().trim().max(120).optional(),
 })
 
+export type ListServicesQueryPayload = z.infer<typeof ListServicesQuery>
+
 export const ServiceIdParams = z.object({
   serviceId: z.uuid(),
 })

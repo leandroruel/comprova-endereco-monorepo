@@ -91,7 +91,11 @@ export const ReplacePlanServicesBody = z.object({
   services: z.array(PlanServiceAssociationSchema),
 })
 
+export type ReplacePlanServicesBodyPayload = z.infer<typeof ReplacePlanServicesBody>
+
 export const AddPlanServiceBody = PlanServiceAssociationSchema
+
+export type AddPlanServiceBodyPayload = z.infer<typeof AddPlanServiceBody>
 
 export const UpdatePlanServiceBody = z
   .object({
@@ -104,6 +108,8 @@ export const UpdatePlanServiceBody = z
     message: 'Informe ao menos um campo para atualizar',
   })
 
+export type UpdatePlanServiceBodyPayload = z.infer<typeof UpdatePlanServiceBody>
+
 export const PlanResponse = z.object({
   plan: z.unknown(),
 })
@@ -115,4 +121,16 @@ export const PlanDetailResponse = z.object({
 
 export const PlansResponse = z.object({
   plans: z.array(z.unknown()),
+})
+
+export const PlanServicesResponse = z.object({
+  services: z.array(z.unknown()),
+})
+
+export const PlanServiceLinkResponse = z.object({
+  link: z.unknown(),
+})
+
+export const OkResponse = z.object({
+  ok: z.boolean(),
 })
