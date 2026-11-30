@@ -44,6 +44,8 @@ interface ProviderCalls {
   prices: Array<CreatePriceInput & { productId: string }>
   updatedProducts: UpdateProductInput[]
   archivedPrices: string[]
+  archivedProducts: string[]
+  activatedPrices: string[]
 }
 
 const makeProvider = (calls: ProviderCalls): BillingProvider => {
@@ -68,9 +70,14 @@ const makeProvider = (calls: ProviderCalls): BillingProvider => {
     async updateProduct(_id: string, input: UpdateProductInput): Promise<void> {
       calls.updatedProducts.push(input)
     },
-    async archiveProduct(): Promise<void> {},
+    async archiveProduct(id: string): Promise<void> {
+      calls.archivedProducts.push(id)
+    },
     async archivePrice(id: string): Promise<void> {
       calls.archivedPrices.push(id)
+    },
+    async activatePrice(id: string): Promise<void> {
+      calls.activatedPrices.push(id)
     },
     async createPrice(productId: string, input: CreatePriceInput): Promise<ProviderPrice> {
       calls.prices.push({ ...input, productId })
@@ -140,7 +147,14 @@ describe('normalizePlanPriceMicros (precisão monetária compartilhada)', () => 
 
 describe('createPlan — validação antes do provider', () => {
   it('cria plano com valor exato enviado ao provider e persistido', async () => {
-    const calls: ProviderCalls = { products: [], prices: [], updatedProducts: [], archivedPrices: [] }
+    const calls: ProviderCalls = {
+      products: [],
+      prices: [],
+      updatedProducts: [],
+      archivedPrices: [],
+      archivedProducts: [],
+      activatedPrices: [],
+    }
     const service = makeService(calls)
 
     const plan = await service.createPlan({
@@ -162,7 +176,14 @@ describe('createPlan — validação antes do provider', () => {
   })
 
   it('não chama o provider com valor de fração de centavo', async () => {
-    const calls: ProviderCalls = { products: [], prices: [], updatedProducts: [], archivedPrices: [] }
+    const calls: ProviderCalls = {
+      products: [],
+      prices: [],
+      updatedProducts: [],
+      archivedPrices: [],
+      archivedProducts: [],
+      activatedPrices: [],
+    }
     const service = makeService(calls)
 
     await expect(
@@ -178,7 +199,14 @@ describe('createPlan — validação antes do provider', () => {
   })
 
   it('não chama o provider com valor negativo', async () => {
-    const calls: ProviderCalls = { products: [], prices: [], updatedProducts: [], archivedPrices: [] }
+    const calls: ProviderCalls = {
+      products: [],
+      prices: [],
+      updatedProducts: [],
+      archivedPrices: [],
+      archivedProducts: [],
+      activatedPrices: [],
+    }
     const service = makeService(calls)
 
     await expect(
@@ -216,7 +244,14 @@ describe('createPlan/updatePlan — normalização de nome (trim) e slug', () =>
   })
 
   it('aplica trim e gera slug do nome normalizado', async () => {
-    const calls: ProviderCalls = { products: [], prices: [], updatedProducts: [], archivedPrices: [] }
+    const calls: ProviderCalls = {
+      products: [],
+      prices: [],
+      updatedProducts: [],
+      archivedPrices: [],
+      archivedProducts: [],
+      activatedPrices: [],
+    }
     const service = makeService(calls)
 
     const plan = await service.createPlan({
@@ -230,7 +265,14 @@ describe('createPlan/updatePlan — normalização de nome (trim) e slug', () =>
   })
 
   it('nome sem caracteres de slug resulta em erro claro (slug vazio)', async () => {
-    const calls: ProviderCalls = { products: [], prices: [], updatedProducts: [], archivedPrices: [] }
+    const calls: ProviderCalls = {
+      products: [],
+      prices: [],
+      updatedProducts: [],
+      archivedPrices: [],
+      archivedProducts: [],
+      activatedPrices: [],
+    }
     const service = makeService(calls)
 
     // Nome de símbolos removidos pela slugification: vazio.
@@ -243,7 +285,14 @@ describe('createPlan/updatePlan — normalização de nome (trim) e slug', () =>
   })
 
   it('updatePlan valida nome após trim (string de espaços falha antes do provider)', async () => {
-    const calls: ProviderCalls = { products: [], prices: [], updatedProducts: [], archivedPrices: [] }
+    const calls: ProviderCalls = {
+      products: [],
+      prices: [],
+      updatedProducts: [],
+      archivedPrices: [],
+      archivedProducts: [],
+      activatedPrices: [],
+    }
     const service = makeService(calls)
 
     const plan = await service.createPlan({ ...baseInput, name: 'Original' })
@@ -256,7 +305,14 @@ describe('createPlan/updatePlan — normalização de nome (trim) e slug', () =>
 
 describe('updatePlan — precisão monetária compartilhada', () => {
   it('rejeita valor com fração de centavo antes do provider', async () => {
-    const calls: ProviderCalls = { products: [], prices: [], updatedProducts: [], archivedPrices: [] }
+    const calls: ProviderCalls = {
+      products: [],
+      prices: [],
+      updatedProducts: [],
+      archivedPrices: [],
+      archivedProducts: [],
+      activatedPrices: [],
+    }
     const service = makeService(calls)
 
     const plan = await service.createPlan({ ...baseInput, name: 'Original' })
@@ -273,7 +329,14 @@ describe('updatePlan — precisão monetária compartilhada', () => {
   })
 
   it('aceita valor válido em centavos inteiros e persiste exatamente', async () => {
-    const calls: ProviderCalls = { products: [], prices: [], updatedProducts: [], archivedPrices: [] }
+    const calls: ProviderCalls = {
+      products: [],
+      prices: [],
+      updatedProducts: [],
+      archivedPrices: [],
+      archivedProducts: [],
+      activatedPrices: [],
+    }
     const service = makeService(calls)
 
     const plan = await service.createPlan({ ...baseInput, name: 'Original' })
@@ -286,7 +349,14 @@ describe('updatePlan — precisão monetária compartilhada', () => {
 
 describe('getPlanPricing — divisão por validações incluídas', () => {
   it('deriva preço unitário de plano pago com validações incluídas', async () => {
-    const calls: ProviderCalls = { products: [], prices: [], updatedProducts: [], archivedPrices: [] }
+    const calls: ProviderCalls = {
+      products: [],
+      prices: [],
+      updatedProducts: [],
+      archivedPrices: [],
+      archivedProducts: [],
+      activatedPrices: [],
+    }
     const service = makeService(calls)
 
     // R$ 150,00 / 1000 validações = 150.000 micros por validação
@@ -303,7 +373,14 @@ describe('getPlanPricing — divisão por validações incluídas', () => {
   })
 
   it('falha com erro acionável para plano com zero validações incluídas', async () => {
-    const calls: ProviderCalls = { products: [], prices: [], updatedProducts: [], archivedPrices: [] }
+    const calls: ProviderCalls = {
+      products: [],
+      prices: [],
+      updatedProducts: [],
+      archivedPrices: [],
+      archivedProducts: [],
+      activatedPrices: [],
+    }
     const service = makeService(calls)
 
     const plan = await service.createPlan({
@@ -317,7 +394,14 @@ describe('getPlanPricing — divisão por validações incluídas', () => {
   })
 
   it('falha para plano gratuito sem validações (não retorna NaN)', async () => {
-    const calls: ProviderCalls = { products: [], prices: [], updatedProducts: [], archivedPrices: [] }
+    const calls: ProviderCalls = {
+      products: [],
+      prices: [],
+      updatedProducts: [],
+      archivedPrices: [],
+      archivedProducts: [],
+      activatedPrices: [],
+    }
     const service = makeService(calls)
 
     const plan = await service.createPlan({
@@ -328,5 +412,151 @@ describe('getPlanPricing — divisão por validações incluídas', () => {
     })
 
     await expect(service.getPlanPricing(plan.id)).rejects.toThrow(/unit price cannot be derived/i)
+  })
+})
+
+describe('archivePlan/reactivatePlan — ciclo de vida com o provider', () => {
+  it('archivePlan arquiva o Price no provider e persiste status local', async () => {
+    const calls: ProviderCalls = {
+      products: [],
+      prices: [],
+      updatedProducts: [],
+      archivedPrices: [],
+      archivedProducts: [],
+      activatedPrices: [],
+    }
+    const service = makeService(calls)
+    const plan = await service.createPlan({ ...baseInput, name: 'Plano Para Arquivar' })
+    const priceId = plan.providerPriceId ?? ''
+
+    await service.archivePlan(plan.id)
+
+    const archived = await service.getPlan(plan.id)
+    expect(archived.status).toBe('archived')
+    expect(archived.isActive).toBe(false)
+    expect(calls.archivedPrices).toEqual([priceId])
+  })
+
+  it('archivePlan é idempotente: plano já arquivado não chama o provider de novo', async () => {
+    const calls: ProviderCalls = {
+      products: [],
+      prices: [],
+      updatedProducts: [],
+      archivedPrices: [],
+      archivedProducts: [],
+      activatedPrices: [],
+    }
+    const service = makeService(calls)
+    const plan = await service.createPlan({ ...baseInput, name: 'Plano Idempotente' })
+
+    await service.archivePlan(plan.id)
+    await service.archivePlan(plan.id)
+
+    expect(calls.archivedPrices).toHaveLength(1)
+  })
+
+  it('reactivatePlan reativa o Price arquivado no provider', async () => {
+    const calls: ProviderCalls = {
+      products: [],
+      prices: [],
+      updatedProducts: [],
+      archivedPrices: [],
+      archivedProducts: [],
+      activatedPrices: [],
+    }
+    const service = makeService(calls)
+    const plan = await service.createPlan({ ...baseInput, name: 'Plano Reativável' })
+    const priceId = plan.providerPriceId ?? ''
+
+    await service.archivePlan(plan.id)
+    const reactivated = await service.reactivatePlan(plan.id)
+
+    expect(reactivated.status).toBe('active')
+    expect(reactivated.isActive).toBe(true)
+    expect(calls.activatedPrices).toEqual([priceId])
+    // Nenhum novo Price criado na reativação (sem duplicação).
+    expect(calls.prices).toHaveLength(1)
+  })
+})
+
+describe('updatePlan — troca de Price sem duplicação', () => {
+  it('mudança de preço cria NOVO Price e arquiva o antigo, preservando o Product', async () => {
+    const calls: ProviderCalls = {
+      products: [],
+      prices: [],
+      updatedProducts: [],
+      archivedPrices: [],
+      archivedProducts: [],
+      activatedPrices: [],
+    }
+    const service = makeService(calls)
+    const plan = await service.createPlan({ ...baseInput, name: 'Plano Reajuste' })
+    const productId = plan.providerProductId ?? ''
+    const oldPriceId = plan.providerPriceId ?? ''
+
+    const updated = await service.updatePlan(plan.id, { monthlyPriceMicros: 199_990_000 })
+
+    expect(updated.monthlyPriceMicros).toBe(199_990_000)
+    // Um só Product; dois Prices (novo + antigo arquivado).
+    expect(calls.products).toHaveLength(1)
+    expect(calls.prices).toHaveLength(2)
+    expect(updated.providerPriceId).not.toBe(oldPriceId)
+    // O fake devolve ids sequenciais: o novo Price é o segundo criado.
+    expect(updated.providerPriceId).toBe('price_2')
+    expect(calls.archivedPrices).toEqual([oldPriceId])
+  })
+
+  it('update sem mudança de preço não cria Price nem arquiva nada', async () => {
+    const calls: ProviderCalls = {
+      products: [],
+      prices: [],
+      updatedProducts: [],
+      archivedPrices: [],
+      archivedProducts: [],
+      activatedPrices: [],
+    }
+    const service = makeService(calls)
+    const plan = await service.createPlan({ ...baseInput, name: 'Plano Estável' })
+
+    await service.updatePlan(plan.id, { description: 'Nova descrição' })
+
+    expect(calls.prices).toHaveLength(1)
+    expect(calls.archivedPrices).toHaveLength(0)
+    const after = await service.getPlan(plan.id)
+    expect(after.description).toBe('Nova descrição')
+  })
+})
+
+describe('createPlan — compensação do provider em falha de persistência', () => {
+  it('falha na associação de serviços arquiva Product e Price recém-criados', async () => {
+    const calls: ProviderCalls = {
+      products: [],
+      prices: [],
+      updatedProducts: [],
+      archivedPrices: [],
+      archivedProducts: [],
+      activatedPrices: [],
+    }
+    const service = makeService(calls)
+
+    // Catálogo limpo: o serviço informado não existe → persist falha depois
+    // de Product/Price criados no provider.
+    await expect(
+      service.createPlan({
+        ...baseInput,
+        name: 'Plano Órfão',
+        services: [{ serviceId: '00000000-0000-0000-0000-000000000007' }],
+      }),
+    ).rejects.toThrow(/não encontrado/i)
+
+    expect(calls.products).toHaveLength(1)
+    expect(calls.prices).toHaveLength(1)
+    // Compensação: ambos os recursos órfãos são arquivados no provider.
+    expect(calls.archivedProducts).toEqual(['prod_1'])
+    expect(calls.archivedPrices).toEqual(['price_1'])
+
+    // Nada persistido localmente.
+    const plans = await adminPool.db.select().from(t.billingPlan)
+    expect(plans).toHaveLength(0)
   })
 })
