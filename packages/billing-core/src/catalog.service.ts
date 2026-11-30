@@ -330,10 +330,7 @@ export class CatalogService {
 
       const services =
         serviceIds.length > 0
-          ? await client
-              .select()
-              .from(t.catalogService)
-              .where(inArray(t.catalogService.id, serviceIds))
+          ? await client.select().from(t.catalogService).where(inArray(t.catalogService.id, serviceIds))
           : []
       const serviceById = new Map(services.map((service) => [service.id, service]))
 
@@ -355,10 +352,7 @@ export class CatalogService {
           )
         }
 
-        const fields = resolveAssociationFields(
-          association,
-          existingByService.get(association.serviceId),
-        )
+        const fields = resolveAssociationFields(association, existingByService.get(association.serviceId))
         return {
           planId,
           serviceId: association.serviceId,
@@ -416,10 +410,7 @@ export class CatalogService {
   }
 
   /** Associa um único serviço ao plano (409 se já associado). */
-  async addPlanService(
-    planId: string,
-    association: PlanServiceAssociationInput,
-  ): Promise<PlanServiceLink> {
+  async addPlanService(planId: string, association: PlanServiceAssociationInput): Promise<PlanServiceLink> {
     const service = await this.getService(association.serviceId)
     if (service.status === 'archived') {
       throw new BillingError(
@@ -478,9 +469,7 @@ export class CatalogService {
         config: t.billingPlanService.config,
       })
       .from(t.billingPlanService)
-      .where(
-        and(eq(t.billingPlanService.planId, planId), eq(t.billingPlanService.serviceId, serviceId)),
-      )
+      .where(and(eq(t.billingPlanService.planId, planId), eq(t.billingPlanService.serviceId, serviceId)))
       .limit(1)
 
     if (!current) {
@@ -498,9 +487,7 @@ export class CatalogService {
         config: { ...fields.config },
         updatedAt: sql`clock_timestamp()`,
       })
-      .where(
-        and(eq(t.billingPlanService.planId, planId), eq(t.billingPlanService.serviceId, serviceId)),
-      )
+      .where(and(eq(t.billingPlanService.planId, planId), eq(t.billingPlanService.serviceId, serviceId)))
       .returning()
 
     if (!updated) {
@@ -522,9 +509,7 @@ export class CatalogService {
   async removePlanService(planId: string, serviceId: string): Promise<void> {
     const removed = await this.db
       .delete(t.billingPlanService)
-      .where(
-        and(eq(t.billingPlanService.planId, planId), eq(t.billingPlanService.serviceId, serviceId)),
-      )
+      .where(and(eq(t.billingPlanService.planId, planId), eq(t.billingPlanService.serviceId, serviceId)))
       .returning({ id: t.billingPlanService.id })
 
     if (removed.length === 0) {

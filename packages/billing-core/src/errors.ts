@@ -24,8 +24,6 @@ export const isUniqueViolation = (error: unknown): boolean => {
   if (!(error instanceof Error)) return false
   const cause = (error as { readonly cause?: unknown }).cause
   return (
-    typeof cause === 'object' &&
-    cause !== null &&
-    (cause as { readonly code?: unknown }).code === '23505'
+    typeof cause === 'object' && cause !== null && (cause as { readonly code?: unknown }).code === '23505'
   )
 }
