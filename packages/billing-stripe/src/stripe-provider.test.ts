@@ -428,6 +428,25 @@ describe('StripeProvider.createPrice', () => {
   })
 })
 
+describe('StripeProvider.activatePrice / archivePrice', () => {
+  it('reativa um Price arquivado (active: true)', async () => {
+    stripeMock.updatePrice.mockResolvedValue({ id: 'price_123', active: true })
+
+    await makeProvider().activatePrice('price_123')
+
+    expect(stripeMock.updatePrice).toHaveBeenCalledWith('price_123', { active: true })
+  })
+
+  it('arquiva um Price (active: false) sem criar novo Price', async () => {
+    stripeMock.updatePrice.mockResolvedValue({ id: 'price_123', active: false })
+
+    await makeProvider().archivePrice('price_123')
+
+    expect(stripeMock.updatePrice).toHaveBeenCalledWith('price_123', { active: false })
+    expect(stripeMock.createPrice).not.toHaveBeenCalled()
+  })
+})
+
 describe('StripeProvider.createCreditNote', () => {
   const provider = makeProvider()
 
