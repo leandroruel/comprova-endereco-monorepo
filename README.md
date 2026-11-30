@@ -66,7 +66,7 @@ no [ADR-0030](docs/adr/0030-enforcement-de-scopes-das-api-keys.md).
 ## Comandos
 
 ```bash
-pnpm dev              # API, dashboard, worker e ingestor em watch
+pnpm dev              # API, dashboard, worker em watch
 pnpm test             # suíte completa (Node + browser)
 pnpm test:browser     # só testes de componente no Chromium
 pnpm typecheck
@@ -75,18 +75,17 @@ pnpm format
 pnpm db:migrate
 pnpm db:seed          # tenant de dev + API key
 pnpm db:fence         # gate de segurança das migrações
-pnpm seed:golden      # dataset dourado
 pnpm compose:down
 pnpm compose:logs:up   # ELK opcional: Elasticsearch + Kibana + Filebeat
 pnpm compose:logs:down
 ```
 
+Os comandos de provisionamento/rotação de chaves estão em
+[Ambiente e credenciais](docs/ambiente.md).
+
 Para os testes de componente, instale o Chromium uma vez:
 `npx playwright install --with-deps chromium` no Linux ou
 `npx playwright install chromium` no macOS/Windows.
-
-Os comandos de ingestão e de provisionamento/rotação de chaves estão em
-[Ambiente e credenciais](docs/ambiente.md).
 
 ## Estrutura
 
@@ -94,7 +93,6 @@ Os comandos de ingestão e de provisionamento/rotação de chaves estão em
 apps/api           Fastify: auth, rate limit, rotas /v1, stats, batch, export
 apps/dashboard     React + Vite: Better Auth, TanStack Query, bulk search
 apps/worker        Temporal workers (deep path T1/T2)
-apps/ingestor      CLI: Receita, CNEFE, CEP, profiles, policy:simulate
 packages/          core, contracts, db, checkers, providers, credential, sdk,
                    observability e testing
 policies/          Políticas de scoring versionadas (YAML)

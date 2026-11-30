@@ -13,8 +13,7 @@ Tudo vem do `.env` na raiz — `.env.example` documenta as variáveis e o
   O `envDir` do Vite aponta para a raiz, então é o mesmo arquivo que os scripts
   do backend leem (`tsx --env-file=.env`); só o que começa com `VITE_` chega ao
   browser. Sem a chave a API responde 401 e o dashboard loga o motivo no
-  console. Uma chave nova sai de `pnpm db:seed` (tenant de dev) ou de
-  `pnpm --filter @comprova/ingestor start -- load-tenant` (tenant de carga).
+  console. Uma chave nova sai de `pnpm db:seed` (tenant de dev).
 - **`API_KEY_PEPPER`** é o segredo do HMAC das chaves (a linha guarda só o
   HMAC, nunca a chave). Trocar o pepper **invalida todas as chaves emitidas** —
   o `pnpm db:seed` só cria outra se o tenant de dev não tiver nenhuma ativa.

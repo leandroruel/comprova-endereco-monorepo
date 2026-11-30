@@ -50,13 +50,12 @@ re-execuções futuras.
 ## Como re-executar
 
 ```bash
-pnpm --filter @comprova/ingestor start load-tenant      # imprime API key sem rate limit
+pnpm db:seed      # imprime API key sem rate limit
 docker run --rm -i -e BASE_URL=http://172.17.0.1:3000 -e API_KEY=<key> -e RPS=150 \
   -e CNPJ=12345678000195 grafana/k6:latest run - < load/fast-path.js
 ```
 
-> Nota: o argumento do subcomando vai **sem** `--` (`pnpm --filter … start load-tenant`).
-> Com `--` o CLI recebe `--` como `argv[2]` e cai no comando `default` (help).
+> Nota: `pnpm db:seed` imprime a API key do tenant de dev.
 
 ## Re-execução 2026-10-16 — modelo claim/claim_evidence ativo
 

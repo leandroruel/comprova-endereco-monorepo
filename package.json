@@ -16,6 +16,7 @@
     "format:fix": "prettier --write .",
     "typecheck": "turbo typecheck",
     "compose:up": "docker compose up -d",
+    "compose:up:essentials": "docker compose up -d postgres redis objectstorage objectstorage-init",
     "compose:down": "docker compose down",
     "compose:logs:up": "docker compose -f docker-compose.yml -f docker-compose.elk.yml --profile elk up -d elasticsearch kibana-setup kibana filebeat",
     "compose:logs:down": "docker compose -f docker-compose.yml -f docker-compose.elk.yml --profile elk stop kibana filebeat kibana-setup elasticsearch",
@@ -28,8 +29,7 @@
     "db:provision-kms-key": "tsx --env-file=.env apps/api/src/scripts/provision-aws-kms-signing-key.ts",
     "db:rotate-kms-key": "tsx --env-file=.env apps/api/src/scripts/rotate-aws-kms-signing-key.ts",
     "db:fence": "node node_modules/@flvmnt/pgfence/dist/index.js analyze --ci --max-risk high --disable-rules compounding-exclusive-locks --unknown warn -- packages/db/migrations/*.sql",
-    "seed:golden": "tsx --env-file=.env apps/ingestor/src/cli.ts fixtures",
-    "start": "pnpm compose:up && pnpm db:migrate && pnpm db:seed && pnpm db:provision-key && pnpm --filter @comprova/api dev"
+    "start": "pnpm compose:up:essentials && pnpm db:migrate && pnpm db:seed && pnpm db:provision-key && pnpm --filter @comprova/api dev"
   },
   "devDependencies": {
     "@flvmnt/pgfence": "0.8.1",
