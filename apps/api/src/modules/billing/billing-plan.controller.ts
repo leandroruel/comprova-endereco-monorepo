@@ -141,6 +141,9 @@ export const makeBillingPlanController = (deps: BillingServiceDeps): BillingPlan
           ...(features !== undefined ? { features } : {}),
           ...(body.idempotencyKey !== undefined ? { idempotencyKey: body.idempotencyKey } : {}),
           ...(body.services !== undefined ? { services: body.services } : {}),
+          ...(body.expectedServicesUpdatedAt !== undefined
+            ? { expectedServicesUpdatedAt: body.expectedServicesUpdatedAt }
+            : {}),
         })
 
         return reply.send({ plan })

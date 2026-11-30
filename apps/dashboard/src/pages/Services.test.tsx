@@ -157,7 +157,7 @@ describe('ServicesPage', () => {
     const active = makeService()
     const archived = makeService({
       id: 'service-2',
-      name: 'Serviço arquivado',
+      name: 'Serviço legado',
       slug: 'servico-arquivado',
       status: 'archived',
     })

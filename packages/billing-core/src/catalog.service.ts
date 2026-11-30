@@ -111,6 +111,41 @@ const resolveAssociationFields = (
   return { enabled, includedQuantity, maxUsage, config }
 }
 
+interface AssociationVersionRow {
+  readonly updatedAt: Date
+}
+
+const latestAssociationUpdatedAt = (rows: ReadonlyArray<AssociationVersionRow>): string | null => {
+  let latest: Date | null = null
+  for (const row of rows) {
+    if (latest === null || row.updatedAt.getTime() > latest.getTime()) latest = row.updatedAt
+  }
+  return latest?.toISOString() ?? null
+}
+
+const normalizeExpectedUpdatedAt = (expected: string | null): string | null => {
+  if (expected === null) return null
+  const date = new Date(expected)
+  if (Number.isNaN(date.getTime())) {
+    throw new BillingError('validation', 'expectedServicesUpdatedAt deve ser uma data ISO válida ou null')
+  }
+  return date.toISOString()
+}
+
+const assertAssociationVersion = (
+  rows: ReadonlyArray<AssociationVersionRow>,
+  expectedUpdatedAt: string | null,
+): void => {
+  const current = latestAssociationUpdatedAt(rows)
+  const expected = normalizeExpectedUpdatedAt(expectedUpdatedAt)
+  if (current !== expected) {
+    throw new BillingError(
+      'conflict',
+      'Os serviços do plano foram alterados por outra operação. Recarregue o plano antes de salvar.',
+    )
+  }
+}
+
 const toLink = (row: {
   readonly service: t.CatalogService
   readonly enabled: boolean
@@ -292,17 +327,42 @@ export class CatalogService {
     return rows.map(toLink)
   }
 
+  /** Versão atual do conjunto de associações; `null` representa conjunto vazio. */
+  async getPlanServicesUpdatedAt(planId: string, db?: Db | DbTx): Promise<string | null> {
+    const rows = await (db ?? this.db)
+      .select({ updatedAt: t.billingPlanService.updatedAt })
+      .from(t.billingPlanService)
+      .where(eq(t.billingPlanService.planId, planId))
+    return latestAssociationUpdatedAt(rows)
+  }
+
+  /** Rejeita uma escrita baseada em um snapshot antigo das associações. */
+  async assertPlanServicesUpdatedAt(
+    planId: string,
+    expectedUpdatedAt: string | null,
+    db?: Db | DbTx,
+  ): Promise<void> {
+    const rows = await (db ?? this.db)
+      .select({ updatedAt: t.billingPlanService.updatedAt })
+      .from(t.billingPlanService)
+      .where(eq(t.billingPlanService.planId, planId))
+    assertAssociationVersion(rows, expectedUpdatedAt)
+  }
+
   /**
    * Substitui o conjunto de serviços do plano de forma transacional.
    *
    * Serviços ausentes do payload são removidos; os presentes têm a
    * configuração atualizada preservando o que não foi enviado. Serviços
    * arquivados só podem permanecer se já estavam associados (histórico).
+   * Quando `expectedUpdatedAt` é informado, a substituição só ocorre se o
+   * conjunto ainda estiver na versão lida pelo editor.
    */
   async replacePlanServices(
     planId: string,
     associations: ReadonlyArray<PlanServiceAssociationInput>,
     tx?: DbTx,
+    expectedUpdatedAt?: string | null,
   ): Promise<ReadonlyArray<PlanServiceLink>> {
     const serviceIds = associations.map((association) => association.serviceId)
     if (new Set(serviceIds).size !== serviceIds.length) {
@@ -322,9 +382,14 @@ export class CatalogService {
           includedQuantity: t.billingPlanService.includedQuantity,
           maxUsage: t.billingPlanService.maxUsage,
           config: t.billingPlanService.config,
+          updatedAt: t.billingPlanService.updatedAt,
         })
         .from(t.billingPlanService)
         .where(eq(t.billingPlanService.planId, planId))
+
+      if (expectedUpdatedAt !== undefined) {
+        assertAssociationVersion(existing, expectedUpdatedAt)
+      }
 
       const existingByService = new Map(existing.map((row) => [row.serviceId, row]))
 

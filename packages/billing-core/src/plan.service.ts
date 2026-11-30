@@ -42,6 +42,11 @@ export interface UpdatePlanInput {
   readonly idempotencyKey?: string
   /** Quando presente, substitui o conjunto de serviços do plano. */
   readonly services?: ReadonlyArray<PlanServiceAssociationInput>
+  /**
+   * Versão das associações lida pelo editor (`null` = conjunto vazio).
+   * Obrigatória junto de `services` para impedir lost update entre admins.
+   */
+  readonly expectedServicesUpdatedAt?: string | null
 }
 
 export interface PlanDetail {
@@ -274,6 +279,18 @@ export class BillingPlanService {
     const plan = await this.getPlan(planId, tx)
     const provider = this.providerRegistry.get(plan.providerName)
 
+    if (input.services !== undefined) {
+      if (input.expectedServicesUpdatedAt === undefined) {
+        throw new BillingError(
+          'validation',
+          'expectedServicesUpdatedAt é obrigatório ao atualizar os serviços do plano',
+        )
+      }
+      // Preflight: um snapshot já obsoleto falha antes de alterar Product/Price.
+      // replacePlanServices repete a checagem na transação para fechar a corrida.
+      await this.catalog().assertPlanServicesUpdatedAt(planId, input.expectedServicesUpdatedAt, tx)
+    }
+
     // Valida o preço antes de tocar o provider (mesma regra do createPlan).
     const monthlyPriceMicros =
       input.monthlyPriceMicros !== undefined ? normalizePlanPriceMicros(input.monthlyPriceMicros) : undefined
@@ -390,7 +407,12 @@ export class BillingPlanService {
       }
 
       if (input.services !== undefined) {
-        await this.catalog().replacePlanServices(planId, input.services, client)
+        await this.catalog().replacePlanServices(
+          planId,
+          input.services,
+          client,
+          input.expectedServicesUpdatedAt,
+        )
       }
 
       return updated

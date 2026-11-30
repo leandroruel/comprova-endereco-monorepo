@@ -232,6 +232,68 @@ describe('PlansPage', () => {
       .toHaveValue('Plano com erro')
   })
 
+  it('abre a edição com a versão mais recente retornada pelo detalhe', async () => {
+    const listedPlan = makePlan({ monthlyPriceMicros: 149_900_000 })
+    const detailedPlan = { ...listedPlan, monthlyPriceMicros: 199_900_000 }
+    mockFetch(({ method, path }) => {
+      if (method === 'GET' && path === '/v1/plans') return jsonResponse({ plans: [listedPlan] })
+      if (method === 'GET' && path === '/v1/plans/available-services') {
+        return jsonResponse({ services: [] })
+      }
+      if (method === 'GET' && path === `/v1/plans/${listedPlan.id}`) {
+        return jsonResponse({ plan: detailedPlan, services: [] })
+      }
+    })
+
+    await renderPage()
+    await expect.element(page.getByText(listedPlan.name, { exact: true })).toBeVisible()
+    await page.getByRole('button', { name: 'Editar', exact: true }).click()
+
+    await expect.element(page.getByPlaceholder('149,90')).toHaveValue('199.90')
+  })
+
+  it('mantém a edição mais recente quando as cargas terminam fora de ordem', async () => {
+    const first = makePlan({ id: 'plan-a', name: 'Plano A', slug: 'plano-a' })
+    const second = makePlan({ id: 'plan-b', name: 'Plano B', slug: 'plano-b' })
+    let releaseFirst!: () => void
+    const firstDetail = new Promise<Response>((resolve) => {
+      releaseFirst = () => resolve(jsonResponse({ plan: first, services: [] }))
+    })
+    const requests = mockFetch(({ method, path }) => {
+      if (method === 'GET' && path === '/v1/plans') return jsonResponse({ plans: [first, second] })
+      if (method === 'GET' && path === '/v1/plans/available-services') {
+        return jsonResponse({ services: [] })
+      }
+      if (method === 'GET' && path === `/v1/plans/${first.id}`) return firstDetail
+      if (method === 'GET' && path === `/v1/plans/${second.id}`) {
+        return jsonResponse({ plan: second, services: [] })
+      }
+      if (method === 'PATCH' && path === `/v1/plans/${second.id}`) {
+        return jsonResponse({ plan: second })
+      }
+    })
+
+    await renderPage()
+    await expect.element(page.getByText(first.name, { exact: true })).toBeVisible()
+    const editButtons = page.getByRole('button', { name: 'Editar', exact: true })
+    await editButtons.nth(0).click()
+    await editButtons.nth(1).click()
+    await expect.element(page.getByRole('textbox', { name: 'Nome', exact: true })).toHaveValue(second.name)
+
+    releaseFirst()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    await expect.element(page.getByRole('textbox', { name: 'Nome', exact: true })).toHaveValue(second.name)
+    await page.getByRole('button', { name: 'Salvar alterações' }).click()
+
+    await expect.element(page.getByText('Plano atualizado')).toBeVisible()
+    expect(requests.some((request) => request.method === 'PATCH' && request.path.endsWith(first.id))).toBe(
+      false,
+    )
+    expect(requests.some((request) => request.method === 'PATCH' && request.path.endsWith(second.id))).toBe(
+      true,
+    )
+  })
+
   it('edita o plano, remove e associa serviços sem apagar config existente', async () => {
     const plan = makePlan()
     const kept = makeService()
@@ -274,8 +336,13 @@ describe('PlansPage', () => {
 
     await expect.element(page.getByText('Plano atualizado')).toBeVisible()
     const update = requests.find((request) => request.method === 'PATCH')
-    const body = update?.body as { name: string; services: PlanServiceAssociationInput[] }
+    const body = update?.body as {
+      name: string
+      services: PlanServiceAssociationInput[]
+      expectedServicesUpdatedAt: string | null
+    }
     expect(body.name).toBe('Plano Profissional Plus')
+    expect(body.expectedServicesUpdatedAt).toBe(NOW)
     expect(body.services.map((service) => service.serviceId).sort()).toEqual([kept.id, added.id].sort())
     expect(body.services.some((service) => service.serviceId === removed.id)).toBe(false)
     for (const service of body.services) expect(service).not.toHaveProperty('config')

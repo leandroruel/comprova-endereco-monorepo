@@ -529,9 +529,11 @@ describe('planos com serviços — atomicidade', () => {
     // Envia `a` sem maxUsage (preserva o 100 existente) e remove `b`.
     const detail = await planService.getPlanDetail(plan.id)
     expect(detail.services).toHaveLength(2)
+    const expectedServicesUpdatedAt = await catalog.getPlanServicesUpdatedAt(plan.id)
 
     await planService.updatePlan(plan.id, {
       services: [{ serviceId: a, includedQuantity: 15 }],
+      expectedServicesUpdatedAt,
     })
 
     const after = await catalog.listPlanServices(plan.id)
@@ -539,6 +541,35 @@ describe('planos com serviços — atomicidade', () => {
     expect(after[0]?.service.id).toBe(a)
     expect(after[0]?.includedQuantity).toBe(15)
     expect(after[0]?.maxUsage).toBe(100)
+  })
+
+  it('updatePlan rejeita snapshot antigo e preserva vínculo criado por outra operação', async () => {
+    const [a, b] = await seedTwoServices()
+    const planService = makePlanService()
+    const catalog = makeCatalog()
+    const plan = await planService.createPlan({
+      ...basePlanInput,
+      name: 'Plano Concorrente',
+      services: [{ serviceId: a }],
+    })
+    const expectedServicesUpdatedAt = await catalog.getPlanServicesUpdatedAt(plan.id)
+
+    // Outra operação adiciona B depois que o editor leu apenas A.
+    await catalog.addPlanService(plan.id, { serviceId: b })
+
+    await isBillingErrorWith(
+      planService.updatePlan(plan.id, {
+        name: 'Plano Concorrente v2',
+        services: [{ serviceId: a }],
+        expectedServicesUpdatedAt,
+      }),
+      'conflict',
+      /alterados por outra operação/i,
+    )
+
+    const detail = await planService.getPlanDetail(plan.id)
+    expect(detail.plan.name).toBe('Plano Concorrente')
+    expect(detail.services.map((link) => link.service.id).sort()).toEqual([a, b].sort())
   })
 
   it('archivePlan e reactivatePlan afetam apenas o ciclo de vida do plano', async () => {

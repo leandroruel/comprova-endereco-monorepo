@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   RiAddLine,
@@ -73,6 +73,7 @@ interface PlanFormState {
   readonly debitMode: DebitMode
   readonly featuresText: string
   readonly services: readonly PlanServiceRow[]
+  readonly expectedServicesUpdatedAt: string | null
 }
 
 const EMPTY_FORM: PlanFormState = {
@@ -89,6 +90,7 @@ const EMPTY_FORM: PlanFormState = {
   debitMode: 'grace',
   featuresText: '',
   services: [],
+  expectedServicesUpdatedAt: null,
 }
 
 /** Converte um valor em reais ("149,90" ou "149.90") para micros. */
@@ -202,6 +204,14 @@ const buildServiceRows = (
   return rows.sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'))
 }
 
+const latestServicesUpdatedAt = (links: readonly PlanServiceLinkDto[]): string | null => {
+  let latest: string | null = null
+  for (const link of links) {
+    if (latest === null || Date.parse(link.updatedAt) > Date.parse(latest)) latest = link.updatedAt
+  }
+  return latest
+}
+
 const formFromPlan = (
   plan: PlanDto,
   available: readonly ServiceDto[],
@@ -220,6 +230,7 @@ const formFromPlan = (
   debitMode: readDebitMode(plan),
   featuresText: readFeatureFlags(plan).join(', '),
   services: buildServiceRows(available, links),
+  expectedServicesUpdatedAt: latestServicesUpdatedAt(links),
 })
 
 const validateForm = (form: PlanFormState): string | null => {
@@ -293,6 +304,7 @@ export default function PlansPage(_props: { user?: SessionUser; onNavigate?: (pa
   const [form, setForm] = useState<PlanFormState>(EMPTY_FORM)
   const [formOpen, setFormOpen] = useState(false)
   const [formLoading, setFormLoading] = useState(false)
+  const formLoadRequest = useRef(0)
   const [formError, setFormError] = useState<string | null>(null)
   const [detailId, setDetailId] = useState<string | null>(null)
   const [archiveTarget, setArchiveTarget] = useState<PlanDto | null>(null)
@@ -385,39 +397,45 @@ export default function PlansPage(_props: { user?: SessionUser; onNavigate?: (pa
   const isSubmitting = createMutation.isPending || updateMutation.isPending
 
   const openCreate = useCallback(async () => {
+    const requestId = ++formLoadRequest.current
     setFormLoading(true)
     setFormError(null)
     try {
       const { services } = await getAvailableServices()
+      if (requestId !== formLoadRequest.current) return
       setForm({ ...EMPTY_FORM, services: buildServiceRows(services, []) })
       setFormOpen(true)
     } catch (error) {
+      if (requestId !== formLoadRequest.current) return
       add({
         variant: 'error',
         title: 'Erro ao carregar serviços',
         message: error instanceof Error ? error.message : 'Erro desconhecido',
       })
     } finally {
-      setFormLoading(false)
+      if (requestId === formLoadRequest.current) setFormLoading(false)
     }
   }, [add])
 
   const openEdit = useCallback(
     async (plan: PlanDto) => {
+      const requestId = ++formLoadRequest.current
       setFormLoading(true)
       setFormError(null)
       try {
         const [available, detail] = await Promise.all([getAvailableServices(), getPlanDetail(plan.id)])
-        setForm(formFromPlan(plan, available.services, detail.services))
+        if (requestId !== formLoadRequest.current) return
+        setForm(formFromPlan(detail.plan, available.services, detail.services))
         setFormOpen(true)
       } catch (error) {
+        if (requestId !== formLoadRequest.current) return
         add({
           variant: 'error',
           title: 'Erro ao carregar plano',
           message: error instanceof Error ? error.message : 'Erro desconhecido',
         })
       } finally {
-        setFormLoading(false)
+        if (requestId === formLoadRequest.current) setFormLoading(false)
       }
     },
     [add],
@@ -467,6 +485,7 @@ export default function PlansPage(_props: { user?: SessionUser; onNavigate?: (pa
       trialPeriodDays: trialDays,
       features,
       services,
+      expectedServicesUpdatedAt: form.expectedServicesUpdatedAt,
     }
     updateMutation.mutate({ id: form.id, data: input })
   }

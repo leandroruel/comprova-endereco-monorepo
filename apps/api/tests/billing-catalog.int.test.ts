@@ -17,6 +17,7 @@ import { buildApp } from '../src/app.js'
 
 interface ProviderCalls {
   products: Array<{ name: string }>
+  updatedProducts: string[]
   prices: Array<{ currency: string; unitAmountMicros: number; productId: string }>
   archivedPrices: string[]
   archivedProducts: string[]
@@ -25,6 +26,7 @@ interface ProviderCalls {
 
 const calls: ProviderCalls = {
   products: [],
+  updatedProducts: [],
   prices: [],
   archivedPrices: [],
   archivedProducts: [],
@@ -47,7 +49,9 @@ const makeFakeProvider = (): BillingProvider => {
       productSeq += 1
       return { id: `prod_${productSeq}`, name: input.name, metadata: {}, active: true, createdAt: new Date() }
     },
-    async updateProduct(): Promise<void> {},
+    async updateProduct(id: string): Promise<void> {
+      calls.updatedProducts.push(id)
+    },
     async archiveProduct(id: string): Promise<void> {
       calls.archivedProducts.push(id)
     },
@@ -582,6 +586,76 @@ describe('planos — atualização preservando associações', () => {
     expect(links[0]?.maxUsage).toBe(400)
     // O formulário não edita config; omiti-la não pode apagá-la.
     expect(links[0]?.config).toEqual({ tier: 'gold', retries: 3 })
+  })
+
+  it('PATCH com snapshot antigo retorna 409 antes do provider e preserva o vínculo concorrente', async () => {
+    const serviceA = (
+      await inject('POST', '/v1/services', JSON_ADMIN, { name: 'Concorrência A' })
+    ).json() as {
+      service: t.CatalogService
+    }
+    const serviceB = (
+      await inject('POST', '/v1/services', JSON_ADMIN, { name: 'Concorrência B' })
+    ).json() as {
+      service: t.CatalogService
+    }
+    const { plan } = (
+      await inject('POST', '/v1/plans', JSON_ADMIN, {
+        name: 'Plano Concorrência API',
+        providerName: 'stripe',
+        monthlyPriceMicros: 75_000_000,
+        services: [{ serviceId: serviceA.service.id }],
+      })
+    ).json() as { plan: t.BillingPlan }
+
+    const initialDetail = await inject('GET', `/v1/plans/${plan.id}`, ADMIN)
+    const initialLinks = (
+      initialDetail.json() as { services: Array<{ service: { id: string }; updatedAt: string }> }
+    ).services
+    const expectedServicesUpdatedAt = initialLinks[0]?.updatedAt
+    expect(expectedServicesUpdatedAt).toBeDefined()
+
+    // Outro admin adiciona B depois que o editor carregou apenas A.
+    const added = await inject('POST', `/v1/plans/${plan.id}/services`, JSON_ADMIN, {
+      serviceId: serviceB.service.id,
+    })
+    expect(added.statusCode).toBe(201)
+
+    const productsBefore = calls.products.length
+    const updatedProductsBefore = calls.updatedProducts.length
+    const pricesBefore = calls.prices.length
+    const stale = await inject('PATCH', `/v1/plans/${plan.id}`, JSON_ADMIN, {
+      name: 'Plano Concorrência API v2',
+      services: [{ serviceId: serviceA.service.id }],
+      expectedServicesUpdatedAt,
+    })
+    expect(stale.statusCode).toBe(409)
+    expect(calls.products.length).toBe(productsBefore)
+    expect(calls.updatedProducts.length).toBe(updatedProductsBefore)
+    expect(calls.prices.length).toBe(pricesBefore)
+
+    const preserved = await inject('GET', `/v1/plans/${plan.id}`, ADMIN)
+    const preservedBody = preserved.json() as {
+      plan: t.BillingPlan
+      services: Array<{ service: { id: string }; updatedAt: string }>
+    }
+    expect(preservedBody.plan.name).toBe('Plano Concorrência API')
+    expect(preservedBody.services.map((link) => link.service.id).sort()).toEqual(
+      [serviceA.service.id, serviceB.service.id].sort(),
+    )
+
+    // Com a versão atual, o mesmo editor pode revisar e salvar o conjunto completo.
+    const currentVersion = preservedBody.services.reduce<string | null>(
+      (latest, link) => (latest === null || link.updatedAt > latest ? link.updatedAt : latest),
+      null,
+    )
+    const retry = await inject('PATCH', `/v1/plans/${plan.id}`, JSON_ADMIN, {
+      name: 'Plano Concorrência API v2',
+      services: [{ serviceId: serviceA.service.id }, { serviceId: serviceB.service.id }],
+      expectedServicesUpdatedAt: currentVersion,
+    })
+    expect(retry.statusCode).toBe(200)
+    expect((retry.json() as { plan: t.BillingPlan }).plan.name).toBe('Plano Concorrência API v2')
   })
 })
 

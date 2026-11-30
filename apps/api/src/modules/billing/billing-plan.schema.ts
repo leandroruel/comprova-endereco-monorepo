@@ -71,9 +71,20 @@ export const UpdatePlanBody = z
      * omitidos são removidos; os enviados são criados/atualizados.
      */
     services: z.array(PlanServiceAssociationSchema).optional(),
+    /** Versão das associações lida pelo editor; `null` representa conjunto vazio. */
+    expectedServicesUpdatedAt: z.string().datetime().nullable().optional(),
   })
   .refine((value) => Object.keys(value).length > 0, {
     message: 'Informe ao menos um campo para atualizar',
+  })
+  .superRefine((value, context) => {
+    if (value.services !== undefined && value.expectedServicesUpdatedAt === undefined) {
+      context.addIssue({
+        code: 'custom',
+        path: ['expectedServicesUpdatedAt'],
+        message: 'Informe a versão das associações lida antes da edição',
+      })
+    }
   })
 
 export type UpdatePlanBodyPayload = z.infer<typeof UpdatePlanBody>
