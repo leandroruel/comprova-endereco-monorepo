@@ -9,15 +9,29 @@
 export * from './provider.js'
 export { ProviderRegistry, providerRegistry } from './provider-registry.js'
 
+// Erros e utilitários de domínio
+export { BillingError, isBillingError, isUniqueViolation } from './errors.js'
+export type { BillingErrorKind } from './errors.js'
+export { slugify, normalizeSlug } from './slug.js'
+
 // Domain Services
-export { BillingPlanService } from './plan.service.js'
+export { BillingPlanService, normalizePlanFeatures, normalizePlanPriceMicros } from './plan.service.js'
+export {
+  CatalogService,
+  type CreateCatalogServiceInput,
+  type UpdateCatalogServiceInput,
+  type ListCatalogServicesFilter,
+  type PlanServiceAssociationInput,
+  type UpdatePlanServiceInput,
+  type PlanServiceLink,
+} from './catalog.service.js'
 export { CustomerService } from './customer.service.js'
 export { SubscriptionService } from './subscription.service.js'
 export { InvoiceService } from './invoice.service.js'
 
 // Types re-exportados para conveniência
 export type { PlanFeatures, PlanPricing } from './provider.js'
-export type { CreatePlanInput, UpdatePlanInput } from './plan.service.js'
+export type { CreatePlanInput, UpdatePlanInput, PlanDetail } from './plan.service.js'
 export type { BillingContact } from './provider.js'
 export type { ActivateBillingInput, SubscriptionWithPlan } from './subscription.service.js'
 export type { InvoiceWithDetails } from './invoice.service.js'

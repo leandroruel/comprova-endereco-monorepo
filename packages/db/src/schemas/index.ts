@@ -31,6 +31,15 @@ import { organizationInvitation, organizationMember } from './organizations.js'
 import { auditLog, tenantQuotaAudit, usageBillingUnit, usageEvent, usageEventIdempotency } from './usage.js'
 import { billingPlan, tenantSubscription, invoice, payment, providerWebhookEvent } from './billing.js'
 export { billingPlan, tenantSubscription, invoice, payment, providerWebhookEvent }
+import { billingPlanService, catalogService } from './catalog.js'
+export { billingPlanService, catalogService }
+export type {
+  CatalogService,
+  NewCatalogService,
+  CatalogServiceStatus,
+  BillingPlanService,
+  NewBillingPlanService,
+} from './catalog.js'
 export type {
   BillingPlan,
   NewBillingPlan,
@@ -152,4 +161,7 @@ export const schema = {
   invoice,
   payment,
   providerWebhookEvent,
+  // Catálogo comercial (migration 0097)
+  catalogService,
+  billingPlanService,
 } as const

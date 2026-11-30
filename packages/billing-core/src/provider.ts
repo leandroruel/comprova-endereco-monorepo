@@ -390,6 +390,8 @@ export interface BillingProvider {
   updateProduct(id: string, input: UpdateProductInput): Promise<void>
   archiveProduct(id: string): Promise<void>
   archivePrice(id: string): Promise<void>
+  /** Reativa um Price arquivado (usado ao reativar um plano). */
+  activatePrice(id: string): Promise<void>
   createPrice(productId: string, input: CreatePriceInput): Promise<ProviderPrice>
 
   // ---------------------------------------------------------------------------

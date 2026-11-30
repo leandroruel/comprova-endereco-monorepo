@@ -23,6 +23,23 @@ export const PlanFeaturesSchema = z.object({
 
 export type PlanFeaturesPayload = z.infer<typeof PlanFeaturesSchema>
 
+/**
+ * Associação plano ↔ serviço.
+ *
+ * `includedQuantity` é a franquia daquele serviço dentro do plano (NULL herda
+ * a franquia global do plano) e `maxUsage` é o teto do serviço (NULL =
+ * ilimitado). `config` guarda apenas o que é específico do vínculo.
+ */
+export const PlanServiceAssociationSchema = z.object({
+  serviceId: z.uuid(),
+  enabled: z.boolean().optional(),
+  includedQuantity: z.number().int().nonnegative().nullable().optional(),
+  maxUsage: z.number().int().nonnegative().nullable().optional(),
+  config: z.record(z.string(), z.unknown()).optional(),
+})
+
+export type PlanServiceAssociationPayload = z.infer<typeof PlanServiceAssociationSchema>
+
 export const CreatePlanBody = z.object({
   name: z.string().trim().min(1, 'Nome do plano é obrigatório').max(100),
   description: z.string().trim().max(500).optional(),
@@ -33,12 +50,67 @@ export const CreatePlanBody = z.object({
   trialPeriodDays: z.number().int().nonnegative().default(0),
   features: PlanFeaturesSchema.optional(),
   idempotencyKey: z.string().min(1).optional(),
+  /** Serviços do plano; persistidos na mesma transação do plano. */
+  services: z.array(PlanServiceAssociationSchema).optional(),
 })
 
 export type CreatePlanBodyPayload = z.infer<typeof CreatePlanBody>
 
+export const UpdatePlanBody = z
+  .object({
+    name: z.string().trim().min(1, 'Nome do plano é obrigatório').max(100).optional(),
+    description: z.string().trim().max(500).nullish(),
+    monthlyPriceMicros: z.number().int().nonnegative().optional(),
+    interval: z.enum(['month', 'year']).optional(),
+    intervalCount: z.number().int().positive().optional(),
+    trialPeriodDays: z.number().int().nonnegative().optional(),
+    features: PlanFeaturesSchema.partial().optional(),
+    idempotencyKey: z.string().min(1).optional(),
+    /**
+     * Quando presente, substitui o conjunto de serviços do plano. Serviços
+     * omitidos são removidos; os enviados são criados/atualizados.
+     */
+    services: z.array(PlanServiceAssociationSchema).optional(),
+  })
+  .refine((value) => Object.keys(value).length > 0, {
+    message: 'Informe ao menos um campo para atualizar',
+  })
+
+export type UpdatePlanBodyPayload = z.infer<typeof UpdatePlanBody>
+
+export const PlanIdParams = z.object({
+  planId: z.uuid(),
+})
+
+export const PlanServiceParams = z.object({
+  planId: z.uuid(),
+  serviceId: z.uuid(),
+})
+
+export const ReplacePlanServicesBody = z.object({
+  services: z.array(PlanServiceAssociationSchema),
+})
+
+export const AddPlanServiceBody = PlanServiceAssociationSchema
+
+export const UpdatePlanServiceBody = z
+  .object({
+    enabled: z.boolean().optional(),
+    includedQuantity: z.number().int().nonnegative().nullable().optional(),
+    maxUsage: z.number().int().nonnegative().nullable().optional(),
+    config: z.record(z.string(), z.unknown()).optional(),
+  })
+  .refine((value) => Object.keys(value).length > 0, {
+    message: 'Informe ao menos um campo para atualizar',
+  })
+
 export const PlanResponse = z.object({
   plan: z.unknown(),
+})
+
+export const PlanDetailResponse = z.object({
+  plan: z.unknown(),
+  services: z.array(z.unknown()),
 })
 
 export const PlansResponse = z.object({

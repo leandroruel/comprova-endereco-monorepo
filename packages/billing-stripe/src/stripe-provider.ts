@@ -140,6 +140,10 @@ export class StripeProvider implements BillingProvider {
     await this.stripe.prices.update(id, { active: false })
   }
 
+  async activatePrice(id: string): Promise<void> {
+    await this.stripe.prices.update(id, { active: true })
+  }
+
   async createPrice(productId: string, input: CreatePriceInput): Promise<ProviderPrice> {
     const price = await this.stripe.prices.create(
       {

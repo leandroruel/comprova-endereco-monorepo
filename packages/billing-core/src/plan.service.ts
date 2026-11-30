@@ -1,16 +1,24 @@
 /**
  * Billing Plan Service — Camada de domínio para gestão de planos.
  *
- * Encapsula regras de negócio: criação, atualização, precificação.
- * Usa ProviderRegistry para delegar chamadas ao provider concreto (Stripe, etc.).
+ * Encapsula regras de negócio: criação, atualização, precificação e
+ * arquivamento. Usa ProviderRegistry para delegar chamadas ao provider
+ * concreto (Stripe, etc.) e persiste a associação com serviços do catálogo.
  */
 
 import type { ProviderRegistry } from './provider-registry.js'
-import type { PlanFeatures, PlanPricing, Interval } from './provider.js'
+import type { PlanFeatures, PlanPricing, Interval, Currency } from './provider.js'
 import type { Db, DbTx } from '@comprova/db'
 import * as t from '@comprova/db'
-import { eq, desc } from '@comprova/db'
+import { eq, desc, sql } from '@comprova/db'
 import { randomUUID } from 'node:crypto'
+import { BillingError, isUniqueViolation } from './errors.js'
+import { normalizeSlug } from './slug.js'
+import {
+  CatalogService,
+  type PlanServiceAssociationInput,
+  type PlanServiceLink,
+} from './catalog.service.js'
 
 export interface CreatePlanInput {
   readonly name: string
@@ -22,6 +30,8 @@ export interface CreatePlanInput {
   readonly features: PlanFeatures
   readonly createdByAdminId: string
   readonly idempotencyKey?: string
+  /** Serviços associados ao plano; a persistência é atômica com o plano. */
+  readonly services?: ReadonlyArray<PlanServiceAssociationInput>
 }
 
 export interface UpdatePlanInput {
@@ -33,6 +43,13 @@ export interface UpdatePlanInput {
   readonly features?: Partial<PlanFeatures>
   readonly isActive?: boolean
   readonly idempotencyKey?: string
+  /** Quando presente, substitui o conjunto de serviços do plano. */
+  readonly services?: ReadonlyArray<PlanServiceAssociationInput>
+}
+
+export interface PlanDetail {
+  readonly plan: t.BillingPlan
+  readonly services: ReadonlyArray<PlanServiceLink>
 }
 
 /**
@@ -42,26 +59,27 @@ export interface UpdatePlanInput {
  */
 const MICROS_PER_CENTAVO = 10_000
 
+const CURRENCIES: ReadonlyArray<Currency> = ['BRL', 'USD', 'EUR']
+const DEBIT_MODES: ReadonlyArray<PlanFeatures['debitMode']> = ['strict', 'grace']
+
 /**
  * Normaliza e valida um preço em micros para centavos inteiros.
  *
  * Compartilhada entre createPlan e updatePlan: valida antes de qualquer
  * chamada ao provider e garante que o valor persistido é exatamente o valor
  * enviado ao provider (sem arredondamento implícito em uma das pontas).
- *
- * Lança erro quando o valor não é um número finito não negativo ou não
- * corresponde a um número inteiro de centavos.
  */
 export const normalizePlanPriceMicros = (micros: number): number => {
   if (!Number.isFinite(micros) || !Number.isInteger(micros)) {
-    throw new Error(`Plan price must be an integer number of micros. Got ${String(micros)}`)
+    throw new BillingError('validation', `Plan price must be an integer number of micros. Got ${String(micros)}`)
   }
   if (micros < 0) {
-    throw new Error(`Plan price must not be negative. Got ${micros}`)
+    throw new BillingError('validation', `Plan price must not be negative. Got ${micros}`)
   }
   if (micros % MICROS_PER_CENTAVO !== 0) {
     const nearest = Math.round(micros / MICROS_PER_CENTAVO) * MICROS_PER_CENTAVO
-    throw new Error(
+    throw new BillingError(
+      'validation',
       `Plan price must be in centavos precision (multiple of ${MICROS_PER_CENTAVO} micros). Got ${micros}, nearest is ${nearest}`,
     )
   }
@@ -75,9 +93,56 @@ export const normalizePlanPriceMicros = (micros: number): number => {
 const normalizePlanName = (name: string | undefined): string => {
   const trimmed = name?.trim() ?? ''
   if (trimmed === '') {
-    throw new Error('Nome do plano é obrigatório')
+    throw new BillingError('validation', 'Nome do plano é obrigatório')
   }
   return trimmed
+}
+
+/**
+ * Valida as features em runtime. A API também valida com Zod, mas o serviço
+ * é a fronteira de domínio: um chamador interno não deve conseguir levar um
+ * valor inválido ao provider nem persistir um plano incompleto.
+ */
+export const normalizePlanFeatures = (features: PlanFeatures): PlanFeatures => {
+  if (!CURRENCIES.includes(features.currency)) {
+    throw new BillingError('validation', `Moeda inválida: ${String(features.currency)}`)
+  }
+  if (!Number.isInteger(features.validationsIncluded) || features.validationsIncluded < 0) {
+    throw new BillingError('validation', 'validationsIncluded deve ser um inteiro não negativo')
+  }
+  const overagePriceMicros = normalizePlanPriceMicros(features.overagePriceMicros)
+  if (!DEBIT_MODES.includes(features.debitMode)) {
+    throw new BillingError('validation', `Modo de débito inválido: ${String(features.debitMode)}`)
+  }
+  if (
+    features.trialDays !== undefined &&
+    (!Number.isInteger(features.trialDays) || features.trialDays < 0)
+  ) {
+    throw new BillingError('validation', 'trialDays deve ser um inteiro não negativo')
+  }
+  if (
+    !Array.isArray(features.features) ||
+    features.features.some((feature) => typeof feature !== 'string' || feature.trim() === '')
+  ) {
+    throw new BillingError('validation', 'features deve ser uma lista de textos não vazios')
+  }
+
+  return {
+    currency: features.currency,
+    validationsIncluded: features.validationsIncluded,
+    overagePriceMicros,
+    debitMode: features.debitMode,
+    ...(features.trialDays !== undefined ? { trialDays: features.trialDays } : {}),
+    features: features.features.map((feature) => feature.trim()),
+  }
+}
+
+const normalizeIntervalCount = (intervalCount: number | undefined): number => {
+  const value = intervalCount ?? 1
+  if (!Number.isInteger(value) || value < 1) {
+    throw new BillingError('validation', 'intervalCount deve ser um inteiro positivo')
+  }
+  return value
 }
 
 export class BillingPlanService {
@@ -86,14 +151,29 @@ export class BillingPlanService {
     private readonly providerRegistry: ProviderRegistry,
   ) {}
 
+  private readonly catalog = (): CatalogService => new CatalogService(this.db)
+
+  /**
+   * Executa uma chamada ao provider convertendo a falha em erro de domínio.
+   * O erro original não é engolido: a mensagem é preservada na causa HTTP.
+   */
+  private readonly callProvider = async <T>(fn: () => Promise<T>): Promise<T> => {
+    try {
+      return await fn()
+    } catch (error) {
+      throw new BillingError('provider', error instanceof Error ? error.message : String(error))
+    }
+  }
+
   /**
    * Cria um novo plano e sincroniza com o provider (Product + Price).
    *
-   * Validações (nome e precisão monetária) ocorrem antes de qualquer chamada
-   * ao provider: um valor inválido não cria Product/Price no Stripe.
+   * Validações (nome, features e precisão monetária) ocorrem antes de qualquer
+   * chamada ao provider: um valor inválido não cria Product/Price no Stripe.
+   * A persistência local (plano + serviços) é atômica; se o banco falhar, os
+   * recursos recém-criados no provider são arquivados para não ficarem órfãos.
    */
   async createPlan(input: CreatePlanInput, tx?: DbTx): Promise<t.BillingPlan> {
-    const db = tx ?? this.db
     const provider = this.providerRegistry.get(input.providerName)
 
     const name = normalizePlanName(input.name)
@@ -101,76 +181,100 @@ export class BillingPlanService {
     const description = input.description?.trim() || undefined
     // Slug calculado e validado ANTES de criar recursos no provider: um nome
     // sem caracteres de slug não deve deixar Product/Price órfãos no Stripe.
-    const slug = name
-      .toLowerCase()
-      .replace(/\s+/g, '-')
-      .replace(/[^a-z0-9-]/g, '')
-    if (slug === '') {
-      throw new Error('Plan name does not produce a valid slug')
-    }
+    const slug = normalizeSlug(undefined, name)
+    const features = normalizePlanFeatures(input.features)
+    const interval = input.interval ?? 'month'
+    const intervalCount = normalizeIntervalCount(input.intervalCount)
 
     // 1. Cria Product no provider
     const productIdempotencyKey = `${input.idempotencyKey ?? `plan-product-${name}`}-product`
-    const product = await provider.createProduct({
-      name,
-      description,
-      metadata: { comprova_plan_name: name },
-      idempotencyKey: productIdempotencyKey,
-    })
+    const product = await this.callProvider(() =>
+      provider.createProduct({
+        name,
+        description,
+        metadata: { comprova_plan_name: name },
+        idempotencyKey: productIdempotencyKey,
+      }),
+    )
 
     // 2. Cria Price no provider — mesmo valor validado acima.
     const priceIdempotencyKey = `${input.idempotencyKey ?? `plan-price-${name}`}-price`
-    const price = await provider.createPrice(product.id, {
-      currency: input.features.currency,
-      unitAmountMicros: monthlyPriceMicros,
-      interval: input.interval ?? 'month',
-      intervalCount: input.intervalCount ?? 1,
-      trialPeriodDays: input.features.trialDays,
-      usageType: 'licensed',
-      metadata: { comprova_plan_name: name },
-      idempotencyKey: priceIdempotencyKey,
-    })
+    const price = await this.callProvider(() =>
+      provider.createPrice(product.id, {
+        currency: features.currency,
+        unitAmountMicros: monthlyPriceMicros,
+        interval,
+        intervalCount,
+        trialPeriodDays: features.trialDays,
+        usageType: 'licensed',
+        metadata: { comprova_plan_name: name },
+        idempotencyKey: priceIdempotencyKey,
+      }),
+    )
 
-    // 3. Salva plano local com IDs do provider
+    // 3. Salva plano local + associações na mesma transação.
     const planId = randomUUID()
-    const [plan] = await db
-      .insert(t.billingPlan)
-      .values({
-        id: planId,
-        name,
-        slug,
-        description,
-        billingModel: 'postpaid',
-        providerName: input.providerName,
-        providerProductId: product.id,
-        providerPriceId: price.id,
-        interval: input.interval ?? 'month',
-        intervalCount: input.intervalCount ?? 1,
-        trialPeriodDays: input.features.trialDays ?? 0,
-        features: input.features,
-        monthlyPriceMicros,
-        isActive: true,
-        createdByAdminId: input.createdByAdminId,
-      })
-      .returning()
+    const persist = async (client: DbTx): Promise<t.BillingPlan> => {
+      const [plan] = await client
+        .insert(t.billingPlan)
+        .values({
+          id: planId,
+          name,
+          slug,
+          description,
+          billingModel: 'postpaid',
+          providerName: input.providerName,
+          providerProductId: product.id,
+          providerPriceId: price.id,
+          interval,
+          intervalCount,
+          trialPeriodDays: features.trialDays ?? 0,
+          features,
+          currency: features.currency,
+          monthlyPriceMicros,
+          includedValidations: features.validationsIncluded,
+          pricePerValidationMicros: features.overagePriceMicros,
+          status: 'active',
+          isActive: true,
+          createdByAdminId: input.createdByAdminId,
+        })
+        .returning()
 
-    if (!plan) {
-      throw new Error('Failed to create billing plan')
+      if (!plan) {
+        throw new BillingError('validation', 'Failed to create billing plan')
+      }
+
+      if (input.services !== undefined && input.services.length > 0) {
+        await this.catalog().replacePlanServices(planId, input.services, client)
+      }
+
+      return plan
     }
 
-    return plan
+    try {
+      return tx !== undefined ? await persist(tx) : await this.db.transaction(persist)
+    } catch (error) {
+      // Compensação: o banco não guardou o plano, então o Product/Price recém
+      // criados seriam órfãos no provider. Arquivar é best-effort; o erro
+      // original (inclusive de validação/unicidade) é sempre propagado.
+      await Promise.allSettled([
+        this.callProvider(() => provider.archivePrice(price.id)),
+        this.callProvider(() => provider.archiveProduct(product.id)),
+      ])
+      if (isUniqueViolation(error)) {
+        throw new BillingError('conflict', `Já existe um plano com o slug "${slug}"`)
+      }
+      throw error
+    }
   }
 
   /**
-   * Atualiza um plano. Se preço/intervalo mudam, cria novo Price e arquiva o antigo.
-   *
-   * A validação de precisão monetária usa a mesma função compartilhada do
-   * createPlan e ocorre antes de qualquer chamada ao provider.
+   * Atualiza um plano. Se preço/intervalo/moeda mudam, cria novo Price e
+   * arquiva o antigo. As associações com serviços são substituídas na mesma
+   * transação do UPDATE do plano.
    */
   async updatePlan(planId: string, input: UpdatePlanInput, tx?: DbTx): Promise<t.BillingPlan> {
-    const db = tx ?? this.db
-
-    const plan = await this.getPlan(planId, db)
+    const plan = await this.getPlan(planId, tx)
     const provider = this.providerRegistry.get(plan.providerName)
 
     // Valida o preço antes de tocar o provider (mesma regra do createPlan).
@@ -178,6 +282,14 @@ export class BillingPlanService {
       input.monthlyPriceMicros !== undefined ? normalizePlanPriceMicros(input.monthlyPriceMicros) : undefined
     const name = input.name !== undefined ? normalizePlanName(input.name) : undefined
     const description = input.description?.trim()
+    const intervalCount =
+      input.intervalCount !== undefined ? normalizeIntervalCount(input.intervalCount) : undefined
+
+    const currentFeatures = plan.features as PlanFeatures
+    const features =
+      input.features !== undefined
+        ? normalizePlanFeatures({ ...currentFeatures, ...input.features })
+        : undefined
 
     const updateData: Partial<t.NewBillingPlan> = {}
 
@@ -186,102 +298,149 @@ export class BillingPlanService {
       const productId = plan.providerProductId ?? ''
       if (productId) {
         const productUpdateIdempotencyKey = `${input.idempotencyKey ?? `plan-product-${planId}-update`}-product`
-        await provider.updateProduct(productId, {
-          ...(name !== undefined ? { name } : {}),
-          ...(description !== undefined ? { description } : {}),
-          idempotencyKey: productUpdateIdempotencyKey,
-        })
+        await this.callProvider(() =>
+          provider.updateProduct(productId, {
+            ...(name !== undefined ? { name } : {}),
+            ...(description !== undefined ? { description } : {}),
+            idempotencyKey: productUpdateIdempotencyKey,
+          }),
+        )
       }
       if (name !== undefined) updateData.name = name
       if (description !== undefined) updateData.description = description
     }
 
-    // Se preço ou intervalo mudaram, cria NOVO price (Stripe não permite alterar price existente)
+    // Se preço, intervalo ou moeda mudaram, cria NOVO price (Stripe não
+    // permite alterar price existente).
     const priceChanged = monthlyPriceMicros !== undefined && monthlyPriceMicros !== plan.monthlyPriceMicros
     const intervalChanged = input.interval !== undefined && input.interval !== plan.interval
-    const intervalCountChanged =
-      input.intervalCount !== undefined && input.intervalCount !== plan.intervalCount
+    const intervalCountChanged = intervalCount !== undefined && intervalCount !== plan.intervalCount
+    const currencyChanged = features !== undefined && features.currency !== currentFeatures.currency
 
-    if (priceChanged || intervalChanged || intervalCountChanged) {
+    if (priceChanged || intervalChanged || intervalCountChanged || currencyChanged) {
       const productId = plan.providerProductId ?? ''
       if (!productId) {
-        throw new Error('Plan has no providerProductId')
+        throw new BillingError('validation', 'Plan has no providerProductId')
       }
 
       const newPriceMicros = monthlyPriceMicros ?? plan.monthlyPriceMicros
+      const newInterval = (input.interval ?? plan.interval) as Interval
+      const newIntervalCount = intervalCount ?? plan.intervalCount
+      const newCurrency = features?.currency ?? currentFeatures.currency
 
-      const priceIdempotencyKey = `${input.idempotencyKey ?? `plan-price-${planId}`}-${newPriceMicros}-${input.interval ?? plan.interval}-${input.intervalCount ?? plan.intervalCount}`
-      const newPrice = await provider.createPrice(plan.providerProductId ?? '', {
-        currency: (plan.features as PlanFeatures).currency,
-        unitAmountMicros: newPriceMicros,
-        interval: (input.interval ?? plan.interval) as Interval,
-        intervalCount: input.intervalCount ?? plan.intervalCount,
-        trialPeriodDays: plan.trialPeriodDays ?? undefined,
-        usageType: 'licensed',
-        metadata: { comprova_plan_id: planId, comprova_plan_name: plan.name },
-        idempotencyKey: priceIdempotencyKey,
-      })
+      const priceIdempotencyKey = `${input.idempotencyKey ?? `plan-price-${planId}`}-${newPriceMicros}-${newInterval}-${newIntervalCount}-${newCurrency}`
+      const newPrice = await this.callProvider(() =>
+        provider.createPrice(productId, {
+          currency: newCurrency,
+          unitAmountMicros: newPriceMicros,
+          interval: newInterval,
+          intervalCount: newIntervalCount,
+          trialPeriodDays: plan.trialPeriodDays ?? undefined,
+          usageType: 'licensed',
+          metadata: { comprova_plan_id: planId, comprova_plan_name: plan.name },
+          idempotencyKey: priceIdempotencyKey,
+        }),
+      )
 
       // Arquiva o price antigo no provider
       const oldPriceId = plan.providerPriceId ?? ''
       if (oldPriceId) {
-        await provider.archivePrice(oldPriceId)
+        await this.callProvider(() => provider.archivePrice(oldPriceId))
       }
 
       updateData.providerPriceId = newPrice.id
       if (monthlyPriceMicros !== undefined) updateData.monthlyPriceMicros = monthlyPriceMicros
       if (input.interval !== undefined) updateData.interval = input.interval
-      if (input.intervalCount !== undefined) updateData.intervalCount = input.intervalCount
+      if (intervalCount !== undefined) updateData.intervalCount = intervalCount
     }
 
-    // Atualiza features se fornecido
-    if (input.features) {
-      updateData.features = { ...(plan.features as PlanFeatures), ...input.features }
-    }
-
-    // Sincroniza trialPeriodDays com features.trialDays
-    if (input.features?.trialDays !== undefined) {
-      updateData.trialPeriodDays = input.features.trialDays ?? 0
+    if (features !== undefined) {
+      updateData.features = features
+      updateData.currency = features.currency
+      updateData.includedValidations = features.validationsIncluded
+      updateData.pricePerValidationMicros = features.overagePriceMicros
+      updateData.trialPeriodDays = features.trialDays ?? 0
     }
 
     if (input.isActive !== undefined) {
       updateData.isActive = input.isActive
+      updateData.status = input.isActive ? 'active' : 'archived'
       // Se desativando, arquiva price no provider
       if (!input.isActive) {
         const priceId = plan.providerPriceId ?? ''
         if (priceId) {
-          await provider.archivePrice(priceId)
+          await this.callProvider(() => provider.archivePrice(priceId))
         }
       }
     }
 
-    const [updated] = await db
-      .update(t.billingPlan)
-      .set(updateData)
-      .where(eq(t.billingPlan.id, planId))
-      .returning()
+    const persist = async (client: DbTx): Promise<t.BillingPlan> => {
+      const [updated] = await client
+        .update(t.billingPlan)
+        .set({ ...updateData, updatedAt: sql`clock_timestamp()` })
+        .where(eq(t.billingPlan.id, planId))
+        .returning()
 
-    if (!updated) {
-      throw new Error('Failed to update billing plan')
+      if (!updated) {
+        throw new BillingError('not_found', `Billing plan not found: ${planId}`)
+      }
+
+      if (input.services !== undefined) {
+        await this.catalog().replacePlanServices(planId, input.services, client)
+      }
+
+      return updated
     }
 
-    return updated
+    return tx !== undefined ? persist(tx) : this.db.transaction(persist)
   }
 
   /**
-   * Arquiva (soft delete) um plano.
+   * Arquiva (soft delete) um plano. Idempotente: um plano já arquivado não
+   * volta a chamar o provider.
    */
   async archivePlan(planId: string, tx?: DbTx): Promise<void> {
+    const db = tx ?? this.db
+    const plan = await this.getPlan(planId, db)
+
+    if (plan.isActive || plan.status !== 'archived') {
+      const provider = this.providerRegistry.get(plan.providerName)
+      const priceId = plan.providerPriceId ?? ''
+      if (priceId && plan.isActive) {
+        await this.callProvider(() => provider.archivePrice(priceId))
+      }
+
+      await db
+        .update(t.billingPlan)
+        .set({ isActive: false, status: 'archived', updatedAt: sql`clock_timestamp()` })
+        .where(eq(t.billingPlan.id, planId))
+    }
+  }
+
+  /**
+   * Reativa um plano arquivado. O Price arquivado no provider volta a ficar
+   * ativo para que novas assinaturas possam usá-lo.
+   */
+  async reactivatePlan(planId: string, tx?: DbTx): Promise<t.BillingPlan> {
     const db = tx ?? this.db
     const plan = await this.getPlan(planId, db)
     const provider = this.providerRegistry.get(plan.providerName)
 
     const priceId = plan.providerPriceId ?? ''
-    if (priceId) {
-      await provider.archivePrice(priceId)
+    if (priceId && !plan.isActive) {
+      await this.callProvider(() => provider.activatePrice(priceId))
     }
 
-    await db.update(t.billingPlan).set({ isActive: false }).where(eq(t.billingPlan.id, planId))
+    const [updated] = await db
+      .update(t.billingPlan)
+      .set({ isActive: true, status: 'active', updatedAt: sql`clock_timestamp()` })
+      .where(eq(t.billingPlan.id, planId))
+      .returning()
+
+    if (!updated) {
+      throw new BillingError('not_found', `Billing plan not found: ${planId}`)
+    }
+    return updated
   }
 
   /**
@@ -292,10 +451,19 @@ export class BillingPlanService {
     const [plan] = await client.select().from(t.billingPlan).where(eq(t.billingPlan.id, planId)).limit(1)
 
     if (!plan) {
-      throw new Error(`Billing plan not found: ${planId}`)
+      throw new BillingError('not_found', `Billing plan not found: ${planId}`)
     }
 
     return plan
+  }
+
+  /**
+   * Busca plano por ID com os serviços associados.
+   */
+  async getPlanDetail(planId: string, db?: Db | DbTx): Promise<PlanDetail> {
+    const plan = await this.getPlan(planId, db)
+    const services = await new CatalogService(db ?? this.db).listPlanServices(planId)
+    return { plan, services }
   }
 
   /**
@@ -310,7 +478,7 @@ export class BillingPlanService {
       .limit(1)
 
     if (!plan) {
-      throw new Error(`Billing plan not found for provider price: ${providerPriceId}`)
+      throw new BillingError('not_found', `Billing plan not found for provider price: ${providerPriceId}`)
     }
 
     return plan
@@ -347,7 +515,8 @@ export class BillingPlanService {
     // legítimo, mas o fastpath exige um plano com inclusões; falha com erro
     // acionável em vez de propagar NaN/Infinity.
     if (!Number.isInteger(features.validationsIncluded) || features.validationsIncluded <= 0) {
-      throw new Error(
+      throw new BillingError(
+        'validation',
         `Plan ${planId} has no included validations; unit price cannot be derived (validationsIncluded = ${features.validationsIncluded})`,
       )
     }
