@@ -9,6 +9,7 @@ import {
   RiFileSearchLine,
   RiHomeLine,
   RiQrCodeLine,
+  RiStackLine,
 } from '@remixicon/react'
 
 /** Itens de navegação da SPA. */
@@ -20,6 +21,7 @@ const baseNavItems: readonly DashboardNavItem[] = [
 ]
 
 const adminNavItems: readonly DashboardNavItem[] = [
+  { key: 'services', label: 'Serviços', icon: RiStackLine },
   { key: 'plans', label: 'Planos de billing', icon: RiBankCardLine },
   { key: 'debug-nf3e-qrcode', label: 'QRCode NF3e debugger', icon: RiQrCodeLine },
 ]

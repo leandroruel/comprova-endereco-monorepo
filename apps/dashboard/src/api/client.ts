@@ -601,7 +601,9 @@ export interface CreatePlanInput {
   readonly interval?: 'month' | 'year'
   readonly intervalCount?: number
   readonly trialPeriodDays?: number
-  readonly features?: Record<string, unknown>
+  readonly features?: Partial<PlanFeaturesInput>
+  /** Serviços incluídos no plano (persistidos na mesma transação do plano). */
+  readonly services?: PlanServiceAssociationInput[]
 }
 
 export async function getPlans(): Promise<{ plans: PlanDto[] }> {
@@ -609,7 +611,10 @@ export async function getPlans(): Promise<{ plans: PlanDto[] }> {
     credentials: 'include',
     headers: { Authorization: `Bearer ${API_KEY}` },
   })
-  if (!res.ok) throw new Error(`HTTP ${res.status}`)
+  if (!res.ok) {
+    const problem = (await res.json().catch(() => ({}))) as { code?: string; title?: string }
+    throw new Error(problem.title ?? problem.code ?? `HTTP ${res.status}`)
+  }
   return (await res.json()) as { plans: PlanDto[] }
 }
 
@@ -628,4 +633,177 @@ export async function createPlan(input: CreatePlanInput): Promise<{ plan: PlanDt
     throw new Error(problem.title ?? problem.code ?? `HTTP ${res.status}`)
   }
   return (await res.json()) as { plan: PlanDto }
+}
+
+// ---------------------------------------------------------------------------
+// Catálogo comercial — serviços, planos e associação
+// ---------------------------------------------------------------------------
+
+const parseProblemError = async (res: Response): Promise<Error> => {
+  const problem = (await res.json().catch(() => ({}))) as { code?: string; title?: string; detail?: string }
+  return new Error(problem.title ?? problem.detail ?? problem.code ?? `HTTP ${res.status}`)
+}
+
+/** Request JSON autenticado (sessão do dashboard + API key) para o catálogo. */
+const catalogRequest = async <T>(path: string, init?: RequestInit): Promise<T> => {
+  const hasBody = init?.body !== undefined
+  const res = await fetch(`${API_BASE}/v1${path}`, {
+    credentials: 'include',
+    ...init,
+    headers: {
+      Authorization: `Bearer ${API_KEY}`,
+      ...(hasBody ? { 'Content-Type': 'application/json' } : {}),
+      ...(init?.headers ?? {}),
+    },
+  })
+  if (!res.ok) throw await parseProblemError(res)
+  return (await res.json()) as T
+}
+
+export type ServiceStatus = 'active' | 'archived'
+
+/** Serviço comercial do catálogo (global, sem tenant). */
+export interface ServiceDto {
+  readonly id: string
+  readonly name: string
+  readonly slug: string
+  readonly description: string | null
+  readonly status: ServiceStatus
+  readonly metadata: Record<string, unknown>
+  readonly createdAt: string
+  readonly updatedAt: string
+}
+
+export interface CreateServiceInput {
+  readonly name: string
+  readonly slug?: string
+  readonly description?: string | null
+  readonly metadata?: Record<string, unknown>
+}
+
+export interface UpdateServiceInput {
+  readonly name?: string
+  readonly slug?: string
+  readonly description?: string | null
+  readonly metadata?: Record<string, unknown>
+}
+
+export interface ListServicesParams {
+  readonly status?: ServiceStatus
+  readonly search?: string
+}
+
+export async function getServices(params: ListServicesParams = {}): Promise<{ services: ServiceDto[] }> {
+  const query = new URLSearchParams()
+  if (params.status !== undefined) query.set('status', params.status)
+  if (params.search !== undefined && params.search.trim() !== '') query.set('search', params.search.trim())
+  const suffix = query.size > 0 ? `?${query.toString()}` : ''
+  return catalogRequest<{ services: ServiceDto[] }>(`/services${suffix}`)
+}
+
+export async function getService(id: string): Promise<{ service: ServiceDto }> {
+  return catalogRequest<{ service: ServiceDto }>(`/services/${id}`)
+}
+
+export async function createService(input: CreateServiceInput): Promise<{ service: ServiceDto }> {
+  return catalogRequest<{ service: ServiceDto }>('/services', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  })
+}
+
+export async function updateService(id: string, input: UpdateServiceInput): Promise<{ service: ServiceDto }> {
+  return catalogRequest<{ service: ServiceDto }>(`/services/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify(input),
+  })
+}
+
+export async function archiveService(id: string): Promise<{ service: ServiceDto }> {
+  return catalogRequest<{ service: ServiceDto }>(`/services/${id}/archive`, { method: 'POST' })
+}
+
+export async function reactivateService(id: string): Promise<{ service: ServiceDto }> {
+  return catalogRequest<{ service: ServiceDto }>(`/services/${id}/reactivate`, { method: 'POST' })
+}
+
+/** Configuração específica do vínculo plano ↔ serviço. */
+export interface PlanServiceLinkDto {
+  readonly service: ServiceDto
+  readonly enabled: boolean
+  /** Franquia específica do serviço; `null` = herda a franquia global do plano. */
+  readonly includedQuantity: number | null
+  /** Limite de uso do serviço; `null` = ilimitado. */
+  readonly maxUsage: number | null
+  readonly config: Record<string, unknown>
+  readonly createdAt: string
+  readonly updatedAt: string
+}
+
+export interface PlanServiceAssociationInput {
+  readonly serviceId: string
+  readonly enabled?: boolean
+  readonly includedQuantity?: number | null
+  readonly maxUsage?: number | null
+  readonly config?: Record<string, unknown>
+}
+
+export interface PlanFeaturesInput {
+  readonly currency: 'BRL' | 'USD' | 'EUR'
+  readonly validationsIncluded: number
+  readonly overagePriceMicros: number
+  readonly debitMode: 'strict' | 'grace'
+  readonly trialDays?: number
+  readonly features: string[]
+}
+
+export interface UpdatePlanInput {
+  readonly name?: string
+  readonly description?: string | null
+  readonly monthlyPriceMicros?: number
+  readonly interval?: 'month' | 'year'
+  readonly intervalCount?: number
+  readonly trialPeriodDays?: number
+  readonly features?: Partial<PlanFeaturesInput>
+  readonly idempotencyKey?: string
+  /** Quando presente, substitui o conjunto de serviços do plano. */
+  readonly services?: PlanServiceAssociationInput[]
+}
+
+export async function getPlanDetail(id: string): Promise<{ plan: PlanDto; services: PlanServiceLinkDto[] }> {
+  return catalogRequest<{ plan: PlanDto; services: PlanServiceLinkDto[] }>(`/plans/${id}`)
+}
+
+export async function updatePlan(id: string, input: UpdatePlanInput): Promise<{ plan: PlanDto }> {
+  return catalogRequest<{ plan: PlanDto }>(`/plans/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify(input),
+  })
+}
+
+export async function archivePlan(id: string): Promise<{ ok: boolean }> {
+  return catalogRequest<{ ok: boolean }>(`/plans/${id}/archive`, { method: 'POST' })
+}
+
+export async function reactivatePlan(id: string): Promise<{ plan: PlanDto }> {
+  return catalogRequest<{ plan: PlanDto }>(`/plans/${id}/reactivate`, { method: 'POST' })
+}
+
+/** Serviços ativos disponíveis para novas associações. */
+export async function getAvailableServices(): Promise<{ services: ServiceDto[] }> {
+  return catalogRequest<{ services: ServiceDto[] }>('/plans/available-services')
+}
+
+export async function getPlanServices(planId: string): Promise<{ services: PlanServiceLinkDto[] }> {
+  return catalogRequest<{ services: PlanServiceLinkDto[] }>(`/plans/${planId}/services`)
+}
+
+export async function replacePlanServices(
+  planId: string,
+  services: PlanServiceAssociationInput[],
+): Promise<{ services: PlanServiceLinkDto[] }> {
+  return catalogRequest<{ services: PlanServiceLinkDto[] }>(`/plans/${planId}/services`, {
+    method: 'PUT',
+    body: JSON.stringify({ services }),
+  })
 }

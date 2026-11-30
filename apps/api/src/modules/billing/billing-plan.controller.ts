@@ -90,6 +90,11 @@ export const makeBillingPlanController = (deps: BillingServiceDeps): BillingPlan
 
     createPlan: async (body, createdByAdminId, reply) => {
       try {
+        // trialDays faz parte das features do domínio; o formulário pode enviá-lo
+        // no topo (trialPeriodDays) ou já dentro de features. O valor explícito
+        // em features vence o default 0 do schema.
+        const trialDays =
+          body.features?.trialDays ?? (body.trialPeriodDays > 0 ? body.trialPeriodDays : undefined)
         const plan = await planService().createPlan({
           name: body.name,
           ...(body.description !== undefined ? { description: body.description } : {}),
@@ -100,7 +105,10 @@ export const makeBillingPlanController = (deps: BillingServiceDeps): BillingPlan
           // O schema Zod já valida a estrutura; o controller preenche os campos
           // obrigatórios do PlanFeatures que o formulário não envia, de modo que
           // o provider nunca receba undefined (ex.: currency.toLowerCase()).
-          features: withFeatureDefaults(body.features),
+          features: withFeatureDefaults({
+            ...body.features,
+            ...(trialDays !== undefined ? { trialDays } : {}),
+          }),
           createdByAdminId,
           idempotencyKey: body.idempotencyKey ?? `plan-${randomUUID()}`,
           ...(body.services !== undefined ? { services: body.services } : {}),
@@ -119,7 +127,7 @@ export const makeBillingPlanController = (deps: BillingServiceDeps): BillingPlan
         const features =
           body.features !== undefined || body.trialPeriodDays !== undefined
             ? {
-                ...(body.features ?? {}),
+                ...body.features,
                 ...(body.trialPeriodDays !== undefined ? { trialDays: body.trialPeriodDays } : {}),
               }
             : undefined

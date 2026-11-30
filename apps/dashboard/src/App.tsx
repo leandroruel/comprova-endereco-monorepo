@@ -8,7 +8,7 @@ import { DashboardLayout } from '@/components/layout'
 import Dashboard from '@/pages/Dashboard'
 import { LoginPage } from '@/pages/Login'
 
-type PageKey = 'home' | 'validations' | 'bulk' | 'organizations' | 'debug-nf3e-qrcode' | 'plans'
+type PageKey = 'home' | 'validations' | 'bulk' | 'organizations' | 'debug-nf3e-qrcode' | 'services' | 'plans'
 
 const PAGE_PATHS: Record<PageKey, string> = {
   home: '/',
@@ -16,6 +16,7 @@ const PAGE_PATHS: Record<PageKey, string> = {
   bulk: '/bulk',
   organizations: '/organizations',
   'debug-nf3e-qrcode': '/debug-nf3e-qrcode',
+  services: '/services',
   plans: '/plans',
 }
 
@@ -26,6 +27,7 @@ const PATH_TO_PAGE: Record<string, PageKey> = {
   '/bulk': 'bulk',
   '/organizations': 'organizations',
   '/debug-nf3e-qrcode': 'debug-nf3e-qrcode',
+  '/services': 'services',
   '/plans': 'plans',
 }
 
