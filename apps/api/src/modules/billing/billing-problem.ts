@@ -36,5 +36,8 @@ export const sendBillingError = (
   const code = CODE_BY_KIND[error.kind]
   log.warn({ err: error.message, kind: error.kind }, context)
 
-  return reply.code(status).type(PROBLEM_CONTENT_TYPE).send(problem(status, code, error.message))
+  return reply
+    .code(status)
+    .type(PROBLEM_CONTENT_TYPE)
+    .send(problem(status, code, error.message))
 }

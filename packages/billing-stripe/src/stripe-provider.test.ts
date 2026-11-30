@@ -5,6 +5,7 @@ const stripeMock = vi.hoisted(() => ({
   retrieveInvoice: vi.fn(),
   retrievePaymentIntent: vi.fn(),
   createPrice: vi.fn(),
+  updatePrice: vi.fn(),
   createCreditNote: vi.fn(),
   constructEvent: vi.fn(),
 }))
@@ -20,7 +21,7 @@ vi.mock('stripe', () => {
     subscriptions = { retrieve: stripeMock.retrieveSubscription }
     invoices = { retrieve: stripeMock.retrieveInvoice }
     paymentIntents = { retrieve: stripeMock.retrievePaymentIntent }
-    prices = { create: stripeMock.createPrice }
+    prices = { create: stripeMock.createPrice, update: stripeMock.updatePrice }
     creditNotes = { create: stripeMock.createCreditNote }
     webhooks = { constructEvent: stripeMock.constructEvent }
   }

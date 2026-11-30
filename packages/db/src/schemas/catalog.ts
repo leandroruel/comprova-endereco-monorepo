@@ -6,17 +6,7 @@
  * capacidades oferecidas por ele.
  */
 
-import {
-  boolean,
-  index,
-  integer,
-  jsonb,
-  pgTable,
-  text,
-  timestamp,
-  unique,
-  uuid,
-} from 'drizzle-orm/pg-core'
+import { boolean, index, integer, jsonb, pgTable, text, timestamp, unique, uuid } from 'drizzle-orm/pg-core'
 import { billingPlan } from './billing.js'
 
 export type CatalogServiceStatus = 'active' | 'archived'

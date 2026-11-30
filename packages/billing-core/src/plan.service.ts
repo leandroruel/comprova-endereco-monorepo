@@ -14,11 +14,7 @@ import { eq, desc, sql } from '@comprova/db'
 import { randomUUID } from 'node:crypto'
 import { BillingError, isUniqueViolation } from './errors.js'
 import { normalizeSlug } from './slug.js'
-import {
-  CatalogService,
-  type PlanServiceAssociationInput,
-  type PlanServiceLink,
-} from './catalog.service.js'
+import { CatalogService, type PlanServiceAssociationInput, type PlanServiceLink } from './catalog.service.js'
 
 export interface CreatePlanInput {
   readonly name: string
@@ -36,7 +32,8 @@ export interface CreatePlanInput {
 
 export interface UpdatePlanInput {
   readonly name?: string
-  readonly description?: string
+  /** `null` limpa a descrição (persistida como NULL). */
+  readonly description?: string | null
   readonly monthlyPriceMicros?: number
   readonly interval?: 'month' | 'year'
   readonly intervalCount?: number
@@ -71,7 +68,10 @@ const DEBIT_MODES: ReadonlyArray<PlanFeatures['debitMode']> = ['strict', 'grace'
  */
 export const normalizePlanPriceMicros = (micros: number): number => {
   if (!Number.isFinite(micros) || !Number.isInteger(micros)) {
-    throw new BillingError('validation', `Plan price must be an integer number of micros. Got ${String(micros)}`)
+    throw new BillingError(
+      'validation',
+      `Plan price must be an integer number of micros. Got ${String(micros)}`,
+    )
   }
   if (micros < 0) {
     throw new BillingError('validation', `Plan price must not be negative. Got ${micros}`)
@@ -114,10 +114,7 @@ export const normalizePlanFeatures = (features: PlanFeatures): PlanFeatures => {
   if (!DEBIT_MODES.includes(features.debitMode)) {
     throw new BillingError('validation', `Modo de débito inválido: ${String(features.debitMode)}`)
   }
-  if (
-    features.trialDays !== undefined &&
-    (!Number.isInteger(features.trialDays) || features.trialDays < 0)
-  ) {
+  if (features.trialDays !== undefined && (!Number.isInteger(features.trialDays) || features.trialDays < 0)) {
     throw new BillingError('validation', 'trialDays deve ser um inteiro não negativo')
   }
   if (
@@ -281,7 +278,14 @@ export class BillingPlanService {
     const monthlyPriceMicros =
       input.monthlyPriceMicros !== undefined ? normalizePlanPriceMicros(input.monthlyPriceMicros) : undefined
     const name = input.name !== undefined ? normalizePlanName(input.name) : undefined
-    const description = input.description?.trim()
+    // null ou string vazia limpam a descrição (persistida como NULL); o provider
+    // recebe string vazia, que o Stripe trata como limpeza do campo.
+    const description =
+      input.description === undefined
+        ? undefined
+        : input.description === null || input.description.trim() === ''
+          ? null
+          : input.description.trim()
     const intervalCount =
       input.intervalCount !== undefined ? normalizeIntervalCount(input.intervalCount) : undefined
 
@@ -301,7 +305,7 @@ export class BillingPlanService {
         await this.callProvider(() =>
           provider.updateProduct(productId, {
             ...(name !== undefined ? { name } : {}),
-            ...(description !== undefined ? { description } : {}),
+            ...(description !== undefined ? { description: description ?? '' } : {}),
             idempotencyKey: productUpdateIdempotencyKey,
           }),
         )

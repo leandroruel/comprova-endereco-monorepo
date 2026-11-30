@@ -45,6 +45,8 @@ overrides:
   # versão vulnerável até o parent soltar a correção.
   '@tanstack/router-core>seroval': '>=1.6.12'
   'seroval-plugins>seroval': '>=1.6.12'
+  # Corrige CVEs glob e minimatch (dependências transitivas de testcontainers)
+  'glob@*': 14.0.2
 permissions:
   '@tanstack/react-table':
     skills: false

@@ -67,6 +67,7 @@ import { registerDocumentRoutes } from './modules/documents/documents.routes.js'
 import { registerWebhookRoutes } from './modules/webhooks/webhooks.routes.js'
 import { registerBillingRoutes } from './modules/billing/billing.routes.js'
 import { registerBillingPlanRoutes } from './modules/billing/billing-plan.routes.js'
+import { registerCatalogRoutes } from './modules/billing/catalog.routes.js'
 import { registerDebugNf3eQrCodeRoute } from './modules/debug/nf3e-qrcode.js'
 import { registerMeRoute } from './modules/me/me.route.js'
 import { registerOrganizationsRoutes } from './modules/organizations/organizations.routes.js'
@@ -508,6 +509,8 @@ export const buildApp = async (deps: AppDeps): Promise<FastifyInstance> => {
         registerBillingRoutes(v1, { db: deps.db, providerRegistry: deps.providerRegistry })
         registerBillingPlanRoutes(v1, { db: deps.db, providerRegistry: deps.providerRegistry })
       }
+      // Catálogo comercial: rotas administrativas (sessão admin obrigatória).
+      registerCatalogRoutes(v1, { db: deps.db })
       registerBatchRoutes(v1, { db: deps.db })
       registerStatsRoutes(v1, { db: deps.db })
       registerUsageRoutes(v1, { db: deps.db })
