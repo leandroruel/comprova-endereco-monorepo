@@ -42,11 +42,17 @@ export interface UpdatePlanInput {
   readonly idempotencyKey?: string
   /** Quando presente, substitui o conjunto de serviços do plano. */
   readonly services?: ReadonlyArray<PlanServiceAssociationInput>
+  /**
+   * Fingerprint das associações lido pelo editor. Obrigatório junto de
+   * `services` para impedir lost update entre admins.
+   */
+  readonly expectedServicesVersion?: string
 }
 
 export interface PlanDetail {
   readonly plan: t.BillingPlan
   readonly services: ReadonlyArray<PlanServiceLink>
+  readonly servicesVersion: string
 }
 
 /**
@@ -274,6 +280,18 @@ export class BillingPlanService {
     const plan = await this.getPlan(planId, tx)
     const provider = this.providerRegistry.get(plan.providerName)
 
+    if (input.services !== undefined) {
+      if (input.expectedServicesVersion === undefined) {
+        throw new BillingError(
+          'validation',
+          'expectedServicesVersion é obrigatório ao atualizar os serviços do plano',
+        )
+      }
+      // Preflight: um snapshot já obsoleto falha antes de alterar Product/Price.
+      // replacePlanServices repete a checagem na transação para fechar a corrida.
+      await this.catalog().assertPlanServicesVersion(planId, input.expectedServicesVersion, tx)
+    }
+
     // Valida o preço antes de tocar o provider (mesma regra do createPlan).
     const monthlyPriceMicros =
       input.monthlyPriceMicros !== undefined ? normalizePlanPriceMicros(input.monthlyPriceMicros) : undefined
@@ -295,108 +313,152 @@ export class BillingPlanService {
         ? normalizePlanFeatures({ ...currentFeatures, ...input.features })
         : undefined
 
-    const updateData: Partial<t.NewBillingPlan> = {}
+    const productChange =
+      (name !== undefined || description !== undefined) && plan.providerProductId
+        ? {
+            productId: plan.providerProductId,
+            next: {
+              ...(name !== undefined ? { name } : {}),
+              ...(description !== undefined ? { description: description ?? '' } : {}),
+              idempotencyKey: `${input.idempotencyKey ?? `plan-product-${planId}-update`}-product`,
+            },
+            previous: {
+              name: plan.name,
+              description: plan.description ?? '',
+              idempotencyKey: `${input.idempotencyKey ?? `plan-product-${planId}-update`}-rollback`,
+            },
+          }
+        : null
 
-    // Atualiza Product se nome/descrição mudaram
-    if (name !== undefined || description !== undefined) {
-      const productId = plan.providerProductId ?? ''
-      if (productId) {
-        const productUpdateIdempotencyKey = `${input.idempotencyKey ?? `plan-product-${planId}-update`}-product`
-        await this.callProvider(() =>
-          provider.updateProduct(productId, {
-            ...(name !== undefined ? { name } : {}),
-            ...(description !== undefined ? { description: description ?? '' } : {}),
-            idempotencyKey: productUpdateIdempotencyKey,
-          }),
-        )
-      }
-      if (name !== undefined) updateData.name = name
-      if (description !== undefined) updateData.description = description
-    }
-
-    // Se preço, intervalo ou moeda mudaram, cria NOVO price (Stripe não
-    // permite alterar price existente).
     const priceChanged = monthlyPriceMicros !== undefined && monthlyPriceMicros !== plan.monthlyPriceMicros
     const intervalChanged = input.interval !== undefined && input.interval !== plan.interval
     const intervalCountChanged = intervalCount !== undefined && intervalCount !== plan.intervalCount
     const currencyChanged = features !== undefined && features.currency !== currentFeatures.currency
+    const newPriceMicros = monthlyPriceMicros ?? plan.monthlyPriceMicros
+    const newInterval = (input.interval ?? plan.interval) as Interval
+    const newIntervalCount = intervalCount ?? plan.intervalCount
+    const newCurrency = features?.currency ?? currentFeatures.currency
 
-    if (priceChanged || intervalChanged || intervalCountChanged || currencyChanged) {
-      const productId = plan.providerProductId ?? ''
-      if (!productId) {
-        throw new BillingError('validation', 'Plan has no providerProductId')
-      }
-
-      const newPriceMicros = monthlyPriceMicros ?? plan.monthlyPriceMicros
-      const newInterval = (input.interval ?? plan.interval) as Interval
-      const newIntervalCount = intervalCount ?? plan.intervalCount
-      const newCurrency = features?.currency ?? currentFeatures.currency
-
-      const priceIdempotencyKey = `${input.idempotencyKey ?? `plan-price-${planId}`}-${newPriceMicros}-${newInterval}-${newIntervalCount}-${newCurrency}`
-      const newPrice = await this.callProvider(() =>
-        provider.createPrice(productId, {
-          currency: newCurrency,
-          unitAmountMicros: newPriceMicros,
-          interval: newInterval,
-          intervalCount: newIntervalCount,
-          trialPeriodDays: plan.trialPeriodDays ?? undefined,
-          usageType: 'licensed',
-          metadata: { comprova_plan_id: planId, comprova_plan_name: plan.name },
-          idempotencyKey: priceIdempotencyKey,
-        }),
-      )
-
-      // Arquiva o price antigo no provider
-      const oldPriceId = plan.providerPriceId ?? ''
-      if (oldPriceId) {
-        await this.callProvider(() => provider.archivePrice(oldPriceId))
-      }
-
-      updateData.providerPriceId = newPrice.id
-      if (monthlyPriceMicros !== undefined) updateData.monthlyPriceMicros = monthlyPriceMicros
-      if (input.interval !== undefined) updateData.interval = input.interval
-      if (intervalCount !== undefined) updateData.intervalCount = intervalCount
+    if (
+      (priceChanged || intervalChanged || intervalCountChanged || currencyChanged) &&
+      !plan.providerProductId
+    ) {
+      throw new BillingError('validation', 'Plan has no providerProductId')
     }
 
-    if (features !== undefined) {
-      updateData.features = features
-      updateData.currency = features.currency
-      updateData.includedValidations = features.validationsIncluded
-      updateData.pricePerValidationMicros = features.overagePriceMicros
-      updateData.trialPeriodDays = features.trialDays ?? 0
+    const priceChange =
+      priceChanged || intervalChanged || intervalCountChanged || currencyChanged
+        ? {
+            productId: plan.providerProductId as string,
+            oldPriceId: plan.providerPriceId ?? '',
+            input: {
+              currency: newCurrency,
+              unitAmountMicros: newPriceMicros,
+              interval: newInterval,
+              intervalCount: newIntervalCount,
+              trialPeriodDays: plan.trialPeriodDays ?? undefined,
+              usageType: 'licensed' as const,
+              metadata: { comprova_plan_id: planId, comprova_plan_name: plan.name },
+              idempotencyKey: `${input.idempotencyKey ?? `plan-price-${planId}`}-${newPriceMicros}-${newInterval}-${newIntervalCount}-${newCurrency}`,
+            },
+            updateData: {
+              ...(monthlyPriceMicros !== undefined ? { monthlyPriceMicros } : {}),
+              ...(input.interval !== undefined ? { interval: input.interval } : {}),
+              ...(intervalCount !== undefined ? { intervalCount } : {}),
+            },
+          }
+        : null
+
+    const baseUpdateData: Partial<t.NewBillingPlan> = {
+      ...(name !== undefined ? { name } : {}),
+      ...(description !== undefined ? { description } : {}),
+      ...(features !== undefined
+        ? {
+            features,
+            currency: features.currency,
+            includedValidations: features.validationsIncluded,
+            pricePerValidationMicros: features.overagePriceMicros,
+            trialPeriodDays: features.trialDays ?? 0,
+          }
+        : {}),
+      ...(input.isActive !== undefined
+        ? { isActive: input.isActive, status: input.isActive ? 'active' : 'archived' }
+        : {}),
     }
 
-    if (input.isActive !== undefined) {
-      updateData.isActive = input.isActive
-      updateData.status = input.isActive ? 'active' : 'archived'
-      // Se desativando, arquiva price no provider
-      if (!input.isActive) {
-        const priceId = plan.providerPriceId ?? ''
-        if (priceId) {
-          await this.callProvider(() => provider.archivePrice(priceId))
+    const persistPlan = async (newPriceId?: string): Promise<t.BillingPlan> => {
+      const updateData: Partial<t.NewBillingPlan> = {
+        ...baseUpdateData,
+        ...(priceChange !== null && newPriceId !== undefined
+          ? { ...priceChange.updateData, providerPriceId: newPriceId }
+          : {}),
+      }
+      const persist = async (client: DbTx): Promise<t.BillingPlan> => {
+        const [updated] = await client
+          .update(t.billingPlan)
+          .set({ ...updateData, updatedAt: sql`clock_timestamp()` })
+          .where(eq(t.billingPlan.id, planId))
+          .returning()
+
+        if (!updated) {
+          throw new BillingError('not_found', `Billing plan not found: ${planId}`)
         }
+
+        if (input.services !== undefined) {
+          await this.catalog().replacePlanServices(
+            planId,
+            input.services,
+            client,
+            input.expectedServicesVersion,
+          )
+        }
+
+        return updated
+      }
+
+      return tx !== undefined ? persist(tx) : this.db.transaction(persist)
+    }
+
+    const persistWithPrice = async (): Promise<t.BillingPlan> => {
+      if (priceChange === null) return persistPlan()
+
+      const newPrice = await this.callProvider(() =>
+        provider.createPrice(priceChange.productId, priceChange.input),
+      )
+      try {
+        if (priceChange.oldPriceId) {
+          await this.callProvider(() => provider.archivePrice(priceChange.oldPriceId))
+        }
+        return await persistPlan(newPrice.id)
+      } catch (error) {
+        // A segunda checagem de versão pode falhar depois do provider. Desfaz
+        // Price/Product criados ou alterados para não divergir do banco.
+        await Promise.allSettled([
+          this.callProvider(() => provider.archivePrice(newPrice.id)),
+          ...(priceChange.oldPriceId
+            ? [this.callProvider(() => provider.activatePrice(priceChange.oldPriceId))]
+            : []),
+        ])
+        throw error
       }
     }
 
-    const persist = async (client: DbTx): Promise<t.BillingPlan> => {
-      const [updated] = await client
-        .update(t.billingPlan)
-        .set({ ...updateData, updatedAt: sql`clock_timestamp()` })
-        .where(eq(t.billingPlan.id, planId))
-        .returning()
-
-      if (!updated) {
-        throw new BillingError('not_found', `Billing plan not found: ${planId}`)
+    try {
+      if (productChange !== null) {
+        await this.callProvider(() => provider.updateProduct(productChange.productId, productChange.next))
       }
-
-      if (input.services !== undefined) {
-        await this.catalog().replacePlanServices(planId, input.services, client)
+      if (priceChange === null && input.isActive === false && plan.providerPriceId) {
+        await this.callProvider(() => provider.archivePrice(plan.providerPriceId as string))
       }
-
-      return updated
+      return await persistWithPrice()
+    } catch (error) {
+      if (productChange !== null) {
+        await Promise.allSettled([
+          this.callProvider(() => provider.updateProduct(productChange.productId, productChange.previous)),
+        ])
+      }
+      throw error
     }
-
-    return tx !== undefined ? persist(tx) : this.db.transaction(persist)
   }
 
   /**
@@ -466,8 +528,12 @@ export class BillingPlanService {
    */
   async getPlanDetail(planId: string, db?: Db | DbTx): Promise<PlanDetail> {
     const plan = await this.getPlan(planId, db)
-    const services = await new CatalogService(db ?? this.db).listPlanServices(planId)
-    return { plan, services }
+    const catalog = new CatalogService(db ?? this.db)
+    const [services, servicesVersion] = await Promise.all([
+      catalog.listPlanServices(planId),
+      catalog.getPlanServicesVersion(planId),
+    ])
+    return { plan, services, servicesVersion }
   }
 
   /**

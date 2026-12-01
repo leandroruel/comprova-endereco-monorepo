@@ -27,12 +27,29 @@ describe('DashboardLayout', () => {
     await expect.element(page.getByRole('button', { name: 'Validações' })).toBeVisible()
     await expect.element(page.getByRole('button', { name: 'Busca em lote' })).toBeVisible()
     await expect(page.getByRole('button', { name: 'QRCode NF3e debugger' })).not.toBeInTheDocument()
+    await expect(page.getByRole('button', { name: 'Serviços' })).not.toBeInTheDocument()
+    await expect(page.getByRole('button', { name: 'Planos de billing' })).not.toBeInTheDocument()
   })
 
   it('mostra o item QRCode NF3e debugger quando o usuário é admin', async () => {
     await render(<DashboardLayout userRole="admin">conteúdo</DashboardLayout>)
 
     await expect.element(page.getByRole('button', { name: 'QRCode NF3e debugger' })).toBeVisible()
+  })
+
+  it('navega para Serviços e Planos pelo menu administrativo', async () => {
+    const onNavigate = vi.fn()
+    await render(
+      <DashboardLayout userRole="admin" onNavigate={onNavigate}>
+        conteúdo
+      </DashboardLayout>,
+    )
+
+    await page.getByRole('button', { name: 'Serviços' }).click()
+    expect(onNavigate).toHaveBeenLastCalledWith('services')
+
+    await page.getByRole('button', { name: 'Planos de billing' }).click()
+    expect(onNavigate).toHaveBeenLastCalledWith('plans')
   })
 
   it('identifica o usuário no gatilho do menu e alterna o estado acessível', async () => {

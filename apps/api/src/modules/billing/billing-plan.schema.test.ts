@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { CreatePlanBody, PlanFeaturesSchema } from './billing-plan.schema.js'
+import { CreatePlanBody, PlanFeaturesSchema, UpdatePlanBody } from './billing-plan.schema.js'
 
 const validFeatures = {
   currency: 'BRL',
@@ -94,5 +94,30 @@ describe('CreatePlanBody', () => {
   it('preserva nome acentuado e multi-palavra', () => {
     const parsed = CreatePlanBody.parse({ ...validBody, name: 'Validação de Endereço — Empresas' })
     expect(parsed.name).toBe('Validação de Endereço — Empresas')
+  })
+})
+
+describe('UpdatePlanBody', () => {
+  const serviceId = '00000000-0000-4000-8000-000000000001'
+
+  it('exige a versão das associações quando services é enviado', () => {
+    expect(() => UpdatePlanBody.parse({ services: [{ serviceId }] })).toThrow(/versão das associações/i)
+  })
+
+  it('aceita o fingerprint atual, inclusive para um conjunto vazio', () => {
+    expect(
+      UpdatePlanBody.parse({
+        services: [{ serviceId }],
+        expectedServicesVersion: 'fingerprint-com-servicos',
+      }).expectedServicesVersion,
+    ).toBe('fingerprint-com-servicos')
+    expect(
+      UpdatePlanBody.parse({ services: [], expectedServicesVersion: 'fingerprint-vazio' })
+        .expectedServicesVersion,
+    ).toBe('fingerprint-vazio')
+  })
+
+  it('não exige versão quando os serviços não são alterados', () => {
+    expect(UpdatePlanBody.parse({ name: 'Somente renomear' }).name).toBe('Somente renomear')
   })
 })

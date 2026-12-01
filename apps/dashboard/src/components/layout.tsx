@@ -1,4 +1,5 @@
 import { type ReactNode, useMemo } from 'react'
+import { isAdminRole } from '@/api/auth'
 import { DashboardSidebar } from '@/components/application/dashboard/dashboard-sidebar'
 import type { DashboardNavItem } from '@/components/application/dashboard/dashboard-sidebar'
 import { Alerts } from '@/components/base/alert/alert'
@@ -9,6 +10,7 @@ import {
   RiFileSearchLine,
   RiHomeLine,
   RiQrCodeLine,
+  RiStackLine,
 } from '@remixicon/react'
 
 /** Itens de navegação da SPA. */
@@ -20,6 +22,7 @@ const baseNavItems: readonly DashboardNavItem[] = [
 ]
 
 const adminNavItems: readonly DashboardNavItem[] = [
+  { key: 'services', label: 'Serviços', icon: RiStackLine },
   { key: 'plans', label: 'Planos de billing', icon: RiBankCardLine },
   { key: 'debug-nf3e-qrcode', label: 'QRCode NF3e debugger', icon: RiQrCodeLine },
 ]
@@ -46,8 +49,7 @@ export function DashboardLayout({
   }
 
   const navItems = useMemo<readonly DashboardNavItem[]>(() => {
-    const items =
-      userRole === 'admin' || userRole === 'superadmin' ? [...baseNavItems, ...adminNavItems] : baseNavItems
+    const items = isAdminRole(userRole) ? [...baseNavItems, ...adminNavItems] : baseNavItems
     return items.map((item) => ({
       ...item,
       onSelect: () => navigate(item.key),

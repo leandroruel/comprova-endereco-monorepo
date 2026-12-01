@@ -6,6 +6,7 @@
  * ficam aqui, não nas rotas.
  */
 
+import { createHash } from 'node:crypto'
 import type { Db, DbTx } from '@comprova/db'
 import * as t from '@comprova/db'
 import { and, asc, eq, ilike, inArray, notInArray, sql } from '@comprova/db'
@@ -109,6 +110,58 @@ const resolveAssociationFields = (
 
   assertLimitsConsistent(includedQuantity, maxUsage)
   return { enabled, includedQuantity, maxUsage, config }
+}
+
+const associationVersionSelection = {
+  serviceId: t.billingPlanService.serviceId,
+  enabled: t.billingPlanService.enabled,
+  includedQuantity: t.billingPlanService.includedQuantity,
+  maxUsage: t.billingPlanService.maxUsage,
+  config: t.billingPlanService.config,
+  updatedAt: t.billingPlanService.updatedAt,
+}
+
+interface AssociationVersionRow {
+  readonly serviceId: string
+  readonly enabled: boolean
+  readonly includedQuantity: number | null
+  readonly maxUsage: number | null
+  readonly config: Readonly<Record<string, unknown>>
+  readonly updatedAt: Date
+}
+
+/**
+ * Fingerprint imutável do conjunto persistido. Incluir IDs faz com que uma
+ * remoção também avance a versão, mesmo quando remove a associação mais nova.
+ */
+const associationVersion = (rows: ReadonlyArray<AssociationVersionRow>): string =>
+  createHash('sha256')
+    .update(
+      JSON.stringify(
+        rows
+          .map((row) => ({
+            serviceId: row.serviceId,
+            enabled: row.enabled,
+            includedQuantity: row.includedQuantity,
+            maxUsage: row.maxUsage,
+            config: row.config,
+            updatedAt: row.updatedAt.toISOString(),
+          }))
+          .toSorted((left, right) => left.serviceId.localeCompare(right.serviceId)),
+      ),
+    )
+    .digest('hex')
+
+const assertAssociationVersion = (
+  rows: ReadonlyArray<AssociationVersionRow>,
+  expectedVersion: string,
+): void => {
+  if (associationVersion(rows) !== expectedVersion) {
+    throw new BillingError(
+      'conflict',
+      'Os serviços do plano foram alterados por outra operação. Recarregue o plano antes de salvar.',
+    )
+  }
 }
 
 const toLink = (row: {
@@ -292,17 +345,38 @@ export class CatalogService {
     return rows.map(toLink)
   }
 
+  /** Versão atual do conjunto de associações, inclusive quando está vazio. */
+  async getPlanServicesVersion(planId: string, db?: Db | DbTx): Promise<string> {
+    const rows = await (db ?? this.db)
+      .select(associationVersionSelection)
+      .from(t.billingPlanService)
+      .where(eq(t.billingPlanService.planId, planId))
+    return associationVersion(rows)
+  }
+
+  /** Rejeita uma escrita baseada em um snapshot antigo das associações. */
+  async assertPlanServicesVersion(planId: string, expectedVersion: string, db?: Db | DbTx): Promise<void> {
+    const rows = await (db ?? this.db)
+      .select(associationVersionSelection)
+      .from(t.billingPlanService)
+      .where(eq(t.billingPlanService.planId, planId))
+    assertAssociationVersion(rows, expectedVersion)
+  }
+
   /**
    * Substitui o conjunto de serviços do plano de forma transacional.
    *
    * Serviços ausentes do payload são removidos; os presentes têm a
    * configuração atualizada preservando o que não foi enviado. Serviços
    * arquivados só podem permanecer se já estavam associados (histórico).
+   * Quando `expectedVersion` é informado, a substituição só ocorre se o
+   * conjunto ainda estiver na versão lida pelo editor.
    */
   async replacePlanServices(
     planId: string,
     associations: ReadonlyArray<PlanServiceAssociationInput>,
     tx?: DbTx,
+    expectedVersion?: string,
   ): Promise<ReadonlyArray<PlanServiceLink>> {
     const serviceIds = associations.map((association) => association.serviceId)
     if (new Set(serviceIds).size !== serviceIds.length) {
@@ -313,18 +387,16 @@ export class CatalogService {
       tx !== undefined ? fn(tx) : this.db.transaction(fn)
 
     return run(async (client) => {
-      await assertPlanExists(client, planId)
+      await assertPlanExists(client, planId, true)
 
       const existing = await client
-        .select({
-          serviceId: t.billingPlanService.serviceId,
-          enabled: t.billingPlanService.enabled,
-          includedQuantity: t.billingPlanService.includedQuantity,
-          maxUsage: t.billingPlanService.maxUsage,
-          config: t.billingPlanService.config,
-        })
+        .select(associationVersionSelection)
         .from(t.billingPlanService)
         .where(eq(t.billingPlanService.planId, planId))
+
+      if (expectedVersion !== undefined) {
+        assertAssociationVersion(existing, expectedVersion)
+      }
 
       const existingByService = new Map(existing.map((row) => [row.serviceId, row]))
 
@@ -419,40 +491,43 @@ export class CatalogService {
       )
     }
 
-    await assertPlanExists(this.db, planId)
-
     const fields = resolveAssociationFields(association)
 
-    try {
-      const [inserted] = await this.db
-        .insert(t.billingPlanService)
-        .values({
-          planId,
-          serviceId: association.serviceId,
-          ...fields,
-          config: { ...fields.config },
-        })
-        .returning()
+    return this.db.transaction(async (client) => {
+      // Toda escrita de associação compartilha este lock com replacePlanServices.
+      await assertPlanExists(client, planId, true)
 
-      if (!inserted) {
-        throw new BillingError('validation', 'Falha ao associar serviço ao plano')
-      }
+      try {
+        const [inserted] = await client
+          .insert(t.billingPlanService)
+          .values({
+            planId,
+            serviceId: association.serviceId,
+            ...fields,
+            config: { ...fields.config },
+          })
+          .returning()
 
-      return {
-        service,
-        enabled: inserted.enabled,
-        includedQuantity: inserted.includedQuantity,
-        maxUsage: inserted.maxUsage,
-        config: inserted.config,
-        createdAt: inserted.createdAt,
-        updatedAt: inserted.updatedAt,
+        if (!inserted) {
+          throw new BillingError('validation', 'Falha ao associar serviço ao plano')
+        }
+
+        return {
+          service,
+          enabled: inserted.enabled,
+          includedQuantity: inserted.includedQuantity,
+          maxUsage: inserted.maxUsage,
+          config: inserted.config,
+          createdAt: inserted.createdAt,
+          updatedAt: inserted.updatedAt,
+        }
+      } catch (error) {
+        if (isUniqueViolation(error)) {
+          throw new BillingError('conflict', 'Serviço já associado a este plano')
+        }
+        throw error
       }
-    } catch (error) {
-      if (isUniqueViolation(error)) {
-        throw new BillingError('conflict', 'Serviço já associado a este plano')
-      }
-      throw error
-    }
+    })
   }
 
   /** Atualiza apenas a configuração da associação, preservando as demais. */
@@ -461,38 +536,43 @@ export class CatalogService {
     serviceId: string,
     input: UpdatePlanServiceInput,
   ): Promise<PlanServiceLink> {
-    const [current] = await this.db
-      .select({
-        enabled: t.billingPlanService.enabled,
-        includedQuantity: t.billingPlanService.includedQuantity,
-        maxUsage: t.billingPlanService.maxUsage,
-        config: t.billingPlanService.config,
-      })
-      .from(t.billingPlanService)
-      .where(and(eq(t.billingPlanService.planId, planId), eq(t.billingPlanService.serviceId, serviceId)))
-      .limit(1)
+    const updated = await this.db.transaction(async (client) => {
+      await assertPlanExists(client, planId, true)
 
-    if (!current) {
-      throw new BillingError('not_found', 'Associação plano/serviço não encontrada')
-    }
+      const [current] = await client
+        .select({
+          enabled: t.billingPlanService.enabled,
+          includedQuantity: t.billingPlanService.includedQuantity,
+          maxUsage: t.billingPlanService.maxUsage,
+          config: t.billingPlanService.config,
+        })
+        .from(t.billingPlanService)
+        .where(and(eq(t.billingPlanService.planId, planId), eq(t.billingPlanService.serviceId, serviceId)))
+        .limit(1)
 
-    const fields = resolveAssociationFields(input, current)
+      if (!current) {
+        throw new BillingError('not_found', 'Associação plano/serviço não encontrada')
+      }
 
-    const [updated] = await this.db
-      .update(t.billingPlanService)
-      .set({
-        enabled: fields.enabled,
-        includedQuantity: fields.includedQuantity,
-        maxUsage: fields.maxUsage,
-        config: { ...fields.config },
-        updatedAt: sql`clock_timestamp()`,
-      })
-      .where(and(eq(t.billingPlanService.planId, planId), eq(t.billingPlanService.serviceId, serviceId)))
-      .returning()
+      const fields = resolveAssociationFields(input, current)
 
-    if (!updated) {
-      throw new BillingError('not_found', 'Associação plano/serviço não encontrada')
-    }
+      const [row] = await client
+        .update(t.billingPlanService)
+        .set({
+          enabled: fields.enabled,
+          includedQuantity: fields.includedQuantity,
+          maxUsage: fields.maxUsage,
+          config: { ...fields.config },
+          updatedAt: sql`clock_timestamp()`,
+        })
+        .where(and(eq(t.billingPlanService.planId, planId), eq(t.billingPlanService.serviceId, serviceId)))
+        .returning()
+
+      if (!row) {
+        throw new BillingError('not_found', 'Associação plano/serviço não encontrada')
+      }
+      return row
+    })
 
     const service = await this.getService(serviceId)
     return {
@@ -507,23 +587,28 @@ export class CatalogService {
   }
 
   async removePlanService(planId: string, serviceId: string): Promise<void> {
-    const removed = await this.db
-      .delete(t.billingPlanService)
-      .where(and(eq(t.billingPlanService.planId, planId), eq(t.billingPlanService.serviceId, serviceId)))
-      .returning({ id: t.billingPlanService.id })
+    await this.db.transaction(async (client) => {
+      await assertPlanExists(client, planId, true)
 
-    if (removed.length === 0) {
-      throw new BillingError('not_found', 'Associação plano/serviço não encontrada')
-    }
+      const removed = await client
+        .delete(t.billingPlanService)
+        .where(and(eq(t.billingPlanService.planId, planId), eq(t.billingPlanService.serviceId, serviceId)))
+        .returning({ id: t.billingPlanService.id })
+
+      if (removed.length === 0) {
+        throw new BillingError('not_found', 'Associação plano/serviço não encontrada')
+      }
+    })
   }
 }
 
-const assertPlanExists = async (client: Db | DbTx, planId: string): Promise<void> => {
-  const [plan] = await client
+const assertPlanExists = async (client: Db | DbTx, planId: string, forUpdate = false): Promise<void> => {
+  const query = client
     .select({ id: t.billingPlan.id })
     .from(t.billingPlan)
     .where(eq(t.billingPlan.id, planId))
     .limit(1)
+  const [plan] = await (forUpdate ? query.for('update') : query)
 
   if (!plan) {
     throw new BillingError('not_found', `Plano não encontrado: ${planId}`)

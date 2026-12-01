@@ -7,27 +7,7 @@ import { Spinner } from '@/components/ui'
 import { DashboardLayout } from '@/components/layout'
 import Dashboard from '@/pages/Dashboard'
 import { LoginPage } from '@/pages/Login'
-
-type PageKey = 'home' | 'validations' | 'bulk' | 'organizations' | 'debug-nf3e-qrcode' | 'plans'
-
-const PAGE_PATHS: Record<PageKey, string> = {
-  home: '/',
-  validations: '/validations',
-  bulk: '/bulk',
-  organizations: '/organizations',
-  'debug-nf3e-qrcode': '/debug-nf3e-qrcode',
-  plans: '/plans',
-}
-
-const PATH_TO_PAGE: Record<string, PageKey> = {
-  '/': 'home',
-  '/home': 'home',
-  '/validations': 'validations',
-  '/bulk': 'bulk',
-  '/organizations': 'organizations',
-  '/debug-nf3e-qrcode': 'debug-nf3e-qrcode',
-  '/plans': 'plans',
-}
+import { PAGE_PATHS, PATH_TO_PAGE, resolveAuthorizedPage, type PageKey } from '@/lib/navigation'
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -44,29 +24,45 @@ function AuthedApp() {
   const { data: session, isPending } = authClient.useSession()
   const user: SessionUser | undefined = session?.user
 
-  // Sincroniza a página com a URL ao montar e ao navegar pelo histórico do navegador.
+  const userRole = user?.role ?? null
+  const isAuthenticated = session?.user != null
+
+  // Sincroniza a página com a URL ao montar e ao navegar pelo histórico. O
+  // perfil já está resolvido aqui: uma URL administrativa digitada por um
+  // usuário comum é substituída por `/` antes de qualquer página admin renderizar.
   useEffect(() => {
-    const onPopState = () => {
-      const pageFromPath = PATH_TO_PAGE[window.location.pathname]
-      if (pageFromPath) {
-        setPageState(pageFromPath)
+    if (isPending || !isAuthenticated) return
+
+    const syncPageWithPath = () => {
+      const requestedPage = PATH_TO_PAGE[window.location.pathname] ?? 'home'
+      const authorizedPage = resolveAuthorizedPage(requestedPage, userRole)
+      setPageState(authorizedPage)
+      if (authorizedPage !== requestedPage) {
+        window.history.replaceState(null, '', PAGE_PATHS.home)
       }
     }
 
-    const initialPage = PATH_TO_PAGE[window.location.pathname] ?? 'home'
-    setPageState(initialPage)
+    syncPageWithPath()
+    window.addEventListener('popstate', syncPageWithPath)
+    return () => window.removeEventListener('popstate', syncPageWithPath)
+  }, [isPending, isAuthenticated, userRole])
 
-    window.addEventListener('popstate', onPopState)
-    return () => window.removeEventListener('popstate', onPopState)
-  }, [])
-
-  // Atualiza a URL quando a página muda internamente.
-  const setPage = useCallback((nextPage: string) => {
-    const pageKey = nextPage as PageKey
-    if (!(pageKey in PAGE_PATHS)) return
-    setPageState(pageKey)
-    window.history.pushState(null, '', PAGE_PATHS[pageKey])
-  }, [])
+  // Atualiza a URL quando a página muda internamente, aplicando a mesma guarda
+  // usada no acesso direto e no histórico do navegador.
+  const setPage = useCallback(
+    (nextPage: string) => {
+      const pageKey = nextPage as PageKey
+      if (!(pageKey in PAGE_PATHS)) return
+      const authorizedPage = resolveAuthorizedPage(pageKey, userRole)
+      setPageState(authorizedPage)
+      if (authorizedPage !== pageKey) {
+        window.history.replaceState(null, '', PAGE_PATHS.home)
+        return
+      }
+      window.history.pushState(null, '', PAGE_PATHS[authorizedPage])
+    },
+    [userRole],
+  )
 
   if (isPending) {
     return (
