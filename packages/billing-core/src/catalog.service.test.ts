@@ -1,5 +1,5 @@
 import { afterAll, beforeEach, describe, expect, it } from 'vitest'
-import { createDbPool, eq, runMigrations } from '@comprova/db'
+import { createDbPool, runMigrations, sql } from '@comprova/db'
 import * as t from '@comprova/db'
 import { startTestDb, TEST_APP_DB_PASSWORD } from '@comprova/testing'
 import { BillingError } from './errors.js'
@@ -529,11 +529,11 @@ describe('planos com serviços — atomicidade', () => {
     // Envia `a` sem maxUsage (preserva o 100 existente) e remove `b`.
     const detail = await planService.getPlanDetail(plan.id)
     expect(detail.services).toHaveLength(2)
-    const expectedServicesUpdatedAt = await catalog.getPlanServicesUpdatedAt(plan.id)
+    const expectedServicesVersion = await catalog.getPlanServicesVersion(plan.id)
 
     await planService.updatePlan(plan.id, {
       services: [{ serviceId: a, includedQuantity: 15 }],
-      expectedServicesUpdatedAt,
+      expectedServicesVersion,
     })
 
     const after = await catalog.listPlanServices(plan.id)
@@ -552,7 +552,7 @@ describe('planos com serviços — atomicidade', () => {
       name: 'Plano Concorrente',
       services: [{ serviceId: a }],
     })
-    const expectedServicesUpdatedAt = await catalog.getPlanServicesUpdatedAt(plan.id)
+    const expectedServicesVersion = await catalog.getPlanServicesVersion(plan.id)
 
     // Outra operação adiciona B depois que o editor leu apenas A.
     await catalog.addPlanService(plan.id, { serviceId: b })
@@ -561,7 +561,7 @@ describe('planos com serviços — atomicidade', () => {
       planService.updatePlan(plan.id, {
         name: 'Plano Concorrente v2',
         services: [{ serviceId: a }],
-        expectedServicesUpdatedAt,
+        expectedServicesVersion,
       }),
       'conflict',
       /alterados por outra operação/i,
@@ -569,7 +569,59 @@ describe('planos com serviços — atomicidade', () => {
 
     const detail = await planService.getPlanDetail(plan.id)
     expect(detail.plan.name).toBe('Plano Concorrente')
-    expect(detail.services.map((link) => link.service.id).sort()).toEqual([a, b].sort())
+    expect(detail.services.map((link) => link.service.id).toSorted()).toEqual([a, b].toSorted())
+  })
+
+  it('updatePlan rejeita snapshot anterior a uma remoção sem restaurar a associação', async () => {
+    const [a, b] = await seedTwoServices()
+    const planService = makePlanService()
+    const catalog = makeCatalog()
+    const plan = await planService.createPlan({
+      ...basePlanInput,
+      name: 'Plano Remoção Concorrente',
+      services: [{ serviceId: a }, { serviceId: b }],
+    })
+    const expectedServicesVersion = await catalog.getPlanServicesVersion(plan.id)
+
+    // A remoção de A não altera o updatedAt de B; o fingerprint ainda muda.
+    await catalog.removePlanService(plan.id, a)
+
+    await isBillingErrorWith(
+      planService.updatePlan(plan.id, {
+        services: [{ serviceId: a }, { serviceId: b }],
+        expectedServicesVersion,
+      }),
+      'conflict',
+      /alterados por outra operação/i,
+    )
+
+    const detail = await planService.getPlanDetail(plan.id)
+    expect(detail.services.map((link) => link.service.id)).toEqual([b])
+    expect(detail.servicesVersion).not.toBe(expectedServicesVersion)
+  })
+
+  it('addPlanService aguarda o lock compartilhado do plano antes de escrever', async () => {
+    const [a] = await seedTwoServices()
+    const plan = await makePlanService().createPlan({ ...basePlanInput, name: 'Plano Lock' })
+    const lockPool = createDbPool(db.adminUrl, { max: 1 })
+
+    try {
+      await lockPool.db.execute(sql`BEGIN`)
+      await lockPool.db.execute(sql`SELECT plan_id FROM billing_plan WHERE plan_id = ${plan.id} FOR UPDATE`)
+
+      const pending = makeCatalog().addPlanService(plan.id, { serviceId: a })
+      const outcome = await Promise.race([
+        pending.then(() => 'completed' as const),
+        new Promise<'blocked'>((resolve) => setTimeout(() => resolve('blocked'), 200)),
+      ])
+      expect(outcome).toBe('blocked')
+
+      await lockPool.db.execute(sql`COMMIT`)
+      await expect(pending).resolves.toMatchObject({ service: { id: a } })
+    } finally {
+      await lockPool.db.execute(sql`ROLLBACK`).catch(() => undefined)
+      await lockPool.end()
+    }
   })
 
   it('archivePlan e reactivatePlan afetam apenas o ciclo de vida do plano', async () => {

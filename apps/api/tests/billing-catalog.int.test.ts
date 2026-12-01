@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { hashPassword } from 'better-auth/crypto'
 import Redis from 'ioredis'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { createLogger, createMetrics } from '@comprova/observability'
 import { createDbPool, eq, runMigrations, sql } from '@comprova/db'
 import * as t from '@comprova/db'
@@ -11,74 +11,71 @@ import { startTestDb, startTestRedis, TEST_APP_DB_PASSWORD } from '@comprova/tes
 import { buildApp } from '../src/app.js'
 
 // ---------------------------------------------------------------------------
-// Provider falso ('stripe'): registra chamadas para provar comportamento de
-// Product/Price sem rede. `failCreateProduct` simula indisponibilidade.
+// Provider falso ('stripe'): o histórico vem dos spies, sem log ou contador
+// mutável. O histórico exposto abaixo é sempre derivado de `mock.calls`.
 // ---------------------------------------------------------------------------
 
-interface ProviderCalls {
-  products: Array<{ name: string }>
-  updatedProducts: string[]
-  prices: Array<{ currency: string; unitAmountMicros: number; productId: string }>
-  archivedPrices: string[]
-  archivedProducts: string[]
-  activatedPrices: string[]
-}
+const createProduct = vi.fn(async (input: { name: string; idempotencyKey?: string }) => ({
+  id: `prod_${input.idempotencyKey ?? input.name}`,
+  name: input.name,
+  metadata: {},
+  active: true,
+  createdAt: new Date(),
+}))
+const updateProduct = vi.fn(async (_id: string): Promise<void> => undefined)
+const archiveProduct = vi.fn(async (_id: string): Promise<void> => undefined)
+const archivePrice = vi.fn(async (_id: string): Promise<void> => undefined)
+const activatePrice = vi.fn(async (_id: string): Promise<void> => undefined)
+const createPrice = vi.fn(
+  async (
+    productId: string,
+    input: { currency: string; unitAmountMicros: number; idempotencyKey?: string },
+  ) => ({
+    id: `price_${input.idempotencyKey ?? 'default'}`,
+    productId,
+    currency: input.currency,
+    unitAmountMicros: input.unitAmountMicros,
+    interval: 'month' as const,
+    intervalCount: 1,
+    active: true,
+    createdAt: new Date(),
+    metadata: {},
+    type: 'recurring' as const,
+  }),
+)
 
-const calls: ProviderCalls = {
-  products: [],
-  updatedProducts: [],
-  prices: [],
-  archivedPrices: [],
-  archivedProducts: [],
-  activatedPrices: [],
-}
+const fakeProvider = {
+  name: 'stripe',
+  supportedCurrencies: ['BRL', 'USD', 'EUR'],
+  supportedIntervals: ['month', 'year'],
+  supportedPaymentMethods: [],
+  createProduct,
+  updateProduct,
+  archiveProduct,
+  archivePrice,
+  activatePrice,
+  createPrice,
+} as unknown as BillingProvider
 
-let failCreateProduct = false
-
-const makeFakeProvider = (): BillingProvider => {
-  let productSeq = 0
-  let priceSeq = 0
-  const instance = {
-    name: 'stripe',
-    supportedCurrencies: ['BRL', 'USD', 'EUR'],
-    supportedIntervals: ['month', 'year'],
-    supportedPaymentMethods: [],
-    async createProduct(input: { name: string }) {
-      if (failCreateProduct) throw new Error('Stripe is down')
-      calls.products.push({ name: input.name })
-      productSeq += 1
-      return { id: `prod_${productSeq}`, name: input.name, metadata: {}, active: true, createdAt: new Date() }
-    },
-    async updateProduct(id: string): Promise<void> {
-      calls.updatedProducts.push(id)
-    },
-    async archiveProduct(id: string): Promise<void> {
-      calls.archivedProducts.push(id)
-    },
-    async archivePrice(id: string): Promise<void> {
-      calls.archivedPrices.push(id)
-    },
-    async activatePrice(id: string): Promise<void> {
-      calls.activatedPrices.push(id)
-    },
-    async createPrice(productId: string, input: { currency: string; unitAmountMicros: number }) {
-      calls.prices.push({ currency: input.currency, unitAmountMicros: input.unitAmountMicros, productId })
-      priceSeq += 1
-      return {
-        id: `price_${priceSeq}`,
-        productId,
-        currency: input.currency,
-        unitAmountMicros: input.unitAmountMicros,
-        interval: 'month' as const,
-        intervalCount: 1,
-        active: true,
-        createdAt: new Date(),
-        metadata: {},
-        type: 'recurring' as const,
-      }
-    },
-  }
-  return instance as unknown as BillingProvider
+const calls = {
+  get products() {
+    return createProduct.mock.calls.map(([input]) => input)
+  },
+  get updatedProducts() {
+    return updateProduct.mock.calls.map(([id]) => id)
+  },
+  get prices() {
+    return createPrice.mock.calls.map(([productId, input]) => ({ ...input, productId }))
+  },
+  get archivedPrices() {
+    return archivePrice.mock.calls.map(([id]) => id)
+  },
+  get archivedProducts() {
+    return archiveProduct.mock.calls.map(([id]) => id)
+  },
+  get activatedPrices() {
+    return activatePrice.mock.calls.map(([id]) => id)
+  },
 }
 
 // ---------------------------------------------------------------------------
@@ -97,7 +94,7 @@ await adminPool.db.execute(sql`GRANT USAGE ON SCHEMA public TO app_user`)
 await adminPool.db.execute(sql`GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO app_user`)
 
 const registry = new ProviderRegistry()
-registry.register(makeFakeProvider())
+registry.register(fakeProvider)
 
 const appPool = createDbPool(db.appUrl)
 const app = await buildApp({
@@ -469,18 +466,16 @@ describe('planos — criação e sincronização com o provider', () => {
   })
 
   it('falha do provider → 502 e banco consistente (sem plano persistido)', async () => {
-    failCreateProduct = true
-    try {
-      const res = await inject('POST', '/v1/plans', JSON_ADMIN, {
-        name: 'Plano Falha Stripe',
-        providerName: 'stripe',
-        monthlyPriceMicros: 100_000_000,
-      })
-      expect(res.statusCode).toBe(502)
-      expect(res.headers['content-type']).toContain('application/problem+json')
-    } finally {
-      failCreateProduct = false
-    }
+    createProduct.mockImplementationOnce(async () => {
+      throw new Error('Stripe is down')
+    })
+    const res = await inject('POST', '/v1/plans', JSON_ADMIN, {
+      name: 'Plano Falha Stripe',
+      providerName: 'stripe',
+      monthlyPriceMicros: 100_000_000,
+    })
+    expect(res.statusCode).toBe(502)
+    expect(res.headers['content-type']).toContain('application/problem+json')
 
     const persisted = await adminPool.db
       .select()
@@ -609,11 +604,10 @@ describe('planos — atualização preservando associações', () => {
     ).json() as { plan: t.BillingPlan }
 
     const initialDetail = await inject('GET', `/v1/plans/${plan.id}`, ADMIN)
-    const initialLinks = (
-      initialDetail.json() as { services: Array<{ service: { id: string }; updatedAt: string }> }
-    ).services
-    const expectedServicesUpdatedAt = initialLinks[0]?.updatedAt
-    expect(expectedServicesUpdatedAt).toBeDefined()
+    const { servicesVersion: expectedServicesVersion } = initialDetail.json() as {
+      servicesVersion: string
+    }
+    expect(expectedServicesVersion).toBeDefined()
 
     // Outro admin adiciona B depois que o editor carregou apenas A.
     const added = await inject('POST', `/v1/plans/${plan.id}/services`, JSON_ADMIN, {
@@ -627,7 +621,7 @@ describe('planos — atualização preservando associações', () => {
     const stale = await inject('PATCH', `/v1/plans/${plan.id}`, JSON_ADMIN, {
       name: 'Plano Concorrência API v2',
       services: [{ serviceId: serviceA.service.id }],
-      expectedServicesUpdatedAt,
+      expectedServicesVersion,
     })
     expect(stale.statusCode).toBe(409)
     expect(calls.products.length).toBe(productsBefore)
@@ -637,22 +631,19 @@ describe('planos — atualização preservando associações', () => {
     const preserved = await inject('GET', `/v1/plans/${plan.id}`, ADMIN)
     const preservedBody = preserved.json() as {
       plan: t.BillingPlan
-      services: Array<{ service: { id: string }; updatedAt: string }>
+      services: Array<{ service: { id: string } }>
+      servicesVersion: string
     }
     expect(preservedBody.plan.name).toBe('Plano Concorrência API')
-    expect(preservedBody.services.map((link) => link.service.id).sort()).toEqual(
-      [serviceA.service.id, serviceB.service.id].sort(),
+    expect(preservedBody.services.map((link) => link.service.id).toSorted()).toEqual(
+      [serviceA.service.id, serviceB.service.id].toSorted(),
     )
 
     // Com a versão atual, o mesmo editor pode revisar e salvar o conjunto completo.
-    const currentVersion = preservedBody.services.reduce<string | null>(
-      (latest, link) => (latest === null || link.updatedAt > latest ? link.updatedAt : latest),
-      null,
-    )
     const retry = await inject('PATCH', `/v1/plans/${plan.id}`, JSON_ADMIN, {
       name: 'Plano Concorrência API v2',
       services: [{ serviceId: serviceA.service.id }, { serviceId: serviceB.service.id }],
-      expectedServicesUpdatedAt: currentVersion,
+      expectedServicesVersion: preservedBody.servicesVersion,
     })
     expect(retry.statusCode).toBe(200)
     expect((retry.json() as { plan: t.BillingPlan }).plan.name).toBe('Plano Concorrência API v2')

@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useMemo, useRef, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   RiAddLine,
@@ -73,7 +73,7 @@ interface PlanFormState {
   readonly debitMode: DebitMode
   readonly featuresText: string
   readonly services: readonly PlanServiceRow[]
-  readonly expectedServicesUpdatedAt: string | null
+  readonly expectedServicesVersion: string
 }
 
 const EMPTY_FORM: PlanFormState = {
@@ -90,7 +90,7 @@ const EMPTY_FORM: PlanFormState = {
   debitMode: 'grace',
   featuresText: '',
   services: [],
-  expectedServicesUpdatedAt: null,
+  expectedServicesVersion: '',
 }
 
 /** Converte um valor em reais ("149,90" ou "149.90") para micros. */
@@ -187,35 +187,31 @@ interface PlanListRow {
   readonly isActive: boolean
 }
 
+const insertByName = (rows: readonly PlanServiceRow[], row: PlanServiceRow): readonly PlanServiceRow[] => {
+  const index = rows.findIndex((candidate) => candidate.name.localeCompare(row.name, 'pt-BR') > 0)
+  return index === -1 ? [...rows, row] : [...rows.slice(0, index), row, ...rows.slice(index)]
+}
+
 /** Une os serviços ativos disponíveis com os já vinculados (inclusive arquivados). */
 const buildServiceRows = (
   available: readonly ServiceDto[],
   links: readonly PlanServiceLinkDto[],
-): PlanServiceRow[] => {
+): readonly PlanServiceRow[] => {
   const linkByService = new Map(links.map((link) => [link.service.id, link]))
   const rows = available.map((service) => toServiceRow(service, linkByService.get(service.id), false))
   const availableIds = new Set(available.map((service) => service.id))
+  const linkedOnly = links
+    .filter((link) => !availableIds.has(link.service.id))
+    .map((link) => toServiceRow(link.service, link, link.service.status === 'archived'))
 
-  for (const link of links) {
-    if (availableIds.has(link.service.id)) continue
-    rows.push(toServiceRow(link.service, link, link.service.status === 'archived'))
-  }
-
-  return rows.sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'))
-}
-
-const latestServicesUpdatedAt = (links: readonly PlanServiceLinkDto[]): string | null => {
-  let latest: string | null = null
-  for (const link of links) {
-    if (latest === null || Date.parse(link.updatedAt) > Date.parse(latest)) latest = link.updatedAt
-  }
-  return latest
+  return [...rows, ...linkedOnly].reduce<readonly PlanServiceRow[]>(insertByName, [])
 }
 
 const formFromPlan = (
   plan: PlanDto,
   available: readonly ServiceDto[],
   links: readonly PlanServiceLinkDto[],
+  servicesVersion: string,
 ): PlanFormState => ({
   id: plan.id,
   name: plan.name,
@@ -230,7 +226,7 @@ const formFromPlan = (
   debitMode: readDebitMode(plan),
   featuresText: readFeatureFlags(plan).join(', '),
   services: buildServiceRows(available, links),
-  expectedServicesUpdatedAt: latestServicesUpdatedAt(links),
+  expectedServicesVersion: servicesVersion,
 })
 
 const validateForm = (form: PlanFormState): string | null => {
@@ -304,7 +300,6 @@ export default function PlansPage(_props: { user?: SessionUser; onNavigate?: (pa
   const [form, setForm] = useState<PlanFormState>(EMPTY_FORM)
   const [formOpen, setFormOpen] = useState(false)
   const [formLoading, setFormLoading] = useState(false)
-  const formLoadRequest = useRef(0)
   const [formError, setFormError] = useState<string | null>(null)
   const [detailId, setDetailId] = useState<string | null>(null)
   const [archiveTarget, setArchiveTarget] = useState<PlanDto | null>(null)
@@ -397,48 +392,44 @@ export default function PlansPage(_props: { user?: SessionUser; onNavigate?: (pa
   const isSubmitting = createMutation.isPending || updateMutation.isPending
 
   const openCreate = useCallback(async () => {
-    const requestId = ++formLoadRequest.current
+    if (formLoading) return
     setFormLoading(true)
     setFormError(null)
     try {
       const { services } = await getAvailableServices()
-      if (requestId !== formLoadRequest.current) return
       setForm({ ...EMPTY_FORM, services: buildServiceRows(services, []) })
       setFormOpen(true)
     } catch (error) {
-      if (requestId !== formLoadRequest.current) return
       add({
         variant: 'error',
         title: 'Erro ao carregar serviços',
         message: error instanceof Error ? error.message : 'Erro desconhecido',
       })
     } finally {
-      if (requestId === formLoadRequest.current) setFormLoading(false)
+      setFormLoading(false)
     }
-  }, [add])
+  }, [add, formLoading])
 
   const openEdit = useCallback(
     async (plan: PlanDto) => {
-      const requestId = ++formLoadRequest.current
+      if (formLoading) return
       setFormLoading(true)
       setFormError(null)
       try {
         const [available, detail] = await Promise.all([getAvailableServices(), getPlanDetail(plan.id)])
-        if (requestId !== formLoadRequest.current) return
-        setForm(formFromPlan(detail.plan, available.services, detail.services))
+        setForm(formFromPlan(detail.plan, available.services, detail.services, detail.servicesVersion))
         setFormOpen(true)
       } catch (error) {
-        if (requestId !== formLoadRequest.current) return
         add({
           variant: 'error',
           title: 'Erro ao carregar plano',
           message: error instanceof Error ? error.message : 'Erro desconhecido',
         })
       } finally {
-        if (requestId === formLoadRequest.current) setFormLoading(false)
+        setFormLoading(false)
       }
     },
-    [add],
+    [add, formLoading],
   )
 
   const submitForm = (event: React.FormEvent) => {
@@ -485,7 +476,7 @@ export default function PlansPage(_props: { user?: SessionUser; onNavigate?: (pa
       trialPeriodDays: trialDays,
       features,
       services,
-      expectedServicesUpdatedAt: form.expectedServicesUpdatedAt,
+      expectedServicesVersion: form.expectedServicesVersion,
     }
     updateMutation.mutate({ id: form.id, data: input })
   }
@@ -520,7 +511,13 @@ export default function PlansPage(_props: { user?: SessionUser; onNavigate?: (pa
           if (row === undefined) return null
           return (
             <div className="flex items-center gap-1">
-              <Button size="xs" variant="ghost" leadingIcon={RiEditLine} onClick={() => void openEdit(row)}>
+              <Button
+                size="xs"
+                variant="ghost"
+                leadingIcon={RiEditLine}
+                disabled={formLoading}
+                onClick={() => void openEdit(row)}
+              >
                 Editar
               </Button>
               <Button
@@ -558,7 +555,7 @@ export default function PlansPage(_props: { user?: SessionUser; onNavigate?: (pa
     ],
     // Ações dependem de setters estáveis e do estado da mutation de reativação.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [plansById, openEdit, reactivateMutation.isPending],
+    [plansById, formLoading, openEdit, reactivateMutation.isPending],
   )
 
   const detail = detailQuery.data
@@ -1014,6 +1011,7 @@ export default function PlansPage(_props: { user?: SessionUser; onNavigate?: (pa
             <Button
               variant="secondary"
               leadingIcon={RiEditLine}
+              disabled={formLoading}
               onClick={() => {
                 const plan = detailPlan
                 setDetailId(null)

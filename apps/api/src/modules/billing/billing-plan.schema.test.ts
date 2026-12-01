@@ -104,16 +104,17 @@ describe('UpdatePlanBody', () => {
     expect(() => UpdatePlanBody.parse({ services: [{ serviceId }] })).toThrow(/versão das associações/i)
   })
 
-  it('aceita a versão atual, inclusive null para um conjunto inicialmente vazio', () => {
+  it('aceita o fingerprint atual, inclusive para um conjunto vazio', () => {
     expect(
       UpdatePlanBody.parse({
         services: [{ serviceId }],
-        expectedServicesUpdatedAt: '2026-11-30T12:00:00.000Z',
-      }).expectedServicesUpdatedAt,
-    ).toBe('2026-11-30T12:00:00.000Z')
+        expectedServicesVersion: 'fingerprint-com-servicos',
+      }).expectedServicesVersion,
+    ).toBe('fingerprint-com-servicos')
     expect(
-      UpdatePlanBody.parse({ services: [], expectedServicesUpdatedAt: null }).expectedServicesUpdatedAt,
-    ).toBeNull()
+      UpdatePlanBody.parse({ services: [], expectedServicesVersion: 'fingerprint-vazio' })
+        .expectedServicesVersion,
+    ).toBe('fingerprint-vazio')
   })
 
   it('não exige versão quando os serviços não são alterados', () => {

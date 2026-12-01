@@ -82,7 +82,11 @@ export const makeBillingPlanController = (deps: BillingServiceDeps): BillingPlan
     getPlanDetail: async (planId, reply) => {
       try {
         const detail = await planService().getPlanDetail(planId)
-        return reply.send({ plan: detail.plan, services: detail.services })
+        return reply.send({
+          plan: detail.plan,
+          services: detail.services,
+          servicesVersion: detail.servicesVersion,
+        })
       } catch (error) {
         return sendBillingError(reply, error, reply.log, 'Failed to get billing plan')
       }
@@ -141,8 +145,8 @@ export const makeBillingPlanController = (deps: BillingServiceDeps): BillingPlan
           ...(features !== undefined ? { features } : {}),
           ...(body.idempotencyKey !== undefined ? { idempotencyKey: body.idempotencyKey } : {}),
           ...(body.services !== undefined ? { services: body.services } : {}),
-          ...(body.expectedServicesUpdatedAt !== undefined
-            ? { expectedServicesUpdatedAt: body.expectedServicesUpdatedAt }
+          ...(body.expectedServicesVersion !== undefined
+            ? { expectedServicesVersion: body.expectedServicesVersion }
             : {}),
         })
 

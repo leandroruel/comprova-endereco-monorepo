@@ -5,7 +5,7 @@ import { render } from 'vitest-browser-react'
 import type { PlanDto, PlanServiceAssociationInput, PlanServiceLinkDto, ServiceDto } from '@/api/client'
 import { Alerts } from '@/components/base/alert/alert'
 import { AppProviders } from '@/test-utils/app-providers'
-import { jsonResponse, mockFetch } from '@/test-utils/mock-fetch'
+import { deferred, jsonResponse, mockFetch } from '@/test-utils/mock-fetch'
 import PlansPage from './Plans'
 
 const NOW = '2026-11-30T12:00:00.000Z'
@@ -100,16 +100,13 @@ describe('PlansPage', () => {
   })
 
   it('exibe o estado de carregamento enquanto a lista não responde', async () => {
-    let release!: () => void
-    const pending = new Promise<Response>((resolve) => {
-      release = () => resolve(jsonResponse({ plans: [makePlan()] }))
-    })
-    mockFetch(() => pending)
+    const response = deferred(jsonResponse({ plans: [makePlan()] }))
+    mockFetch(() => response.promise)
 
     await renderPage()
 
     await expect.element(page.getByText('Carregando planos…')).toBeVisible()
-    release()
+    response.release()
     await expect.element(page.getByText('Plano Profissional', { exact: true })).toBeVisible()
   })
 
@@ -123,9 +120,11 @@ describe('PlansPage', () => {
   })
 
   it('exibe o erro da API e permite tentar novamente', async () => {
-    let fail = true
-    mockFetch(() =>
-      fail ? jsonResponse({ title: 'Billing indisponível' }, 500) : jsonResponse({ plans: [makePlan()] }),
+    mockFetch(
+      vi
+        .fn()
+        .mockImplementationOnce(() => jsonResponse({ title: 'Billing indisponível' }, 500))
+        .mockImplementation(() => jsonResponse({ plans: [makePlan()] })),
     )
 
     await renderPage()
@@ -133,25 +132,23 @@ describe('PlansPage', () => {
     await expect.element(page.getByText('Não foi possível carregar os planos')).toBeVisible()
     await expect.element(page.getByText('Billing indisponível')).toBeVisible()
 
-    fail = false
     await page.getByRole('button', { name: 'Tentar novamente' }).click()
     await expect.element(page.getByText('Plano Profissional', { exact: true })).toBeVisible()
   })
 
   it('cria um plano associando serviço, franquia e limite', async () => {
     const service = makeService()
-    const plans: PlanDto[] = []
-    const requests = mockFetch(({ method, path, body }) => {
-      if (method === 'GET' && path === '/v1/plans') return jsonResponse({ plans })
+    const created = makePlan({ id: 'plan-new', name: 'Plano Essencial', slug: 'plano-essencial' })
+    const getPlans = vi
+      .fn()
+      .mockImplementationOnce(() => jsonResponse({ plans: [] }))
+      .mockImplementation(() => jsonResponse({ plans: [created] }))
+    const requests = mockFetch(({ method, path }) => {
+      if (method === 'GET' && path === '/v1/plans') return getPlans()
       if (method === 'GET' && path === '/v1/plans/available-services') {
         return jsonResponse({ services: [service] })
       }
-      if (method === 'POST' && path === '/v1/plans') {
-        const input = body as { name: string }
-        const created = makePlan({ id: 'plan-new', name: input.name, slug: 'plano-essencial' })
-        plans.push(created)
-        return jsonResponse({ plan: created }, 201)
-      }
+      if (method === 'POST' && path === '/v1/plans') return jsonResponse({ plan: created }, 201)
     })
 
     await renderPage()
@@ -167,7 +164,7 @@ describe('PlansPage', () => {
     await page.getByRole('button', { name: 'Criar plano', exact: true }).click()
 
     await expect.element(page.getByText('Plano criado')).toBeVisible()
-    const create = requests.find((request) => request.method === 'POST')
+    const create = requests().find((request) => request.method === 'POST')
     expect(create?.body).toMatchObject({
       name: 'Plano Essencial',
       monthlyPriceMicros: 199_900_000,
@@ -204,7 +201,7 @@ describe('PlansPage', () => {
       .element(page.getByRole('alert').getByText('Informe um preço mensal válido (ex.: 149,90).'))
       .toBeVisible()
 
-    expect(requests.some((request) => request.method === 'POST')).toBe(false)
+    expect(requests().some((request) => request.method === 'POST')).toBe(false)
   })
 
   it('mostra erro da operação de criação sem fechar o formulário', async () => {
@@ -241,7 +238,7 @@ describe('PlansPage', () => {
         return jsonResponse({ services: [] })
       }
       if (method === 'GET' && path === `/v1/plans/${listedPlan.id}`) {
-        return jsonResponse({ plan: detailedPlan, services: [] })
+        return jsonResponse({ plan: detailedPlan, services: [], servicesVersion: 'version-1' })
       }
     })
 
@@ -252,24 +249,18 @@ describe('PlansPage', () => {
     await expect.element(page.getByPlaceholder('149,90')).toHaveValue('199.90')
   })
 
-  it('mantém a edição mais recente quando as cargas terminam fora de ordem', async () => {
+  it('bloqueia outra abertura enquanto uma edição está carregando', async () => {
     const first = makePlan({ id: 'plan-a', name: 'Plano A', slug: 'plano-a' })
     const second = makePlan({ id: 'plan-b', name: 'Plano B', slug: 'plano-b' })
-    let releaseFirst!: () => void
-    const firstDetail = new Promise<Response>((resolve) => {
-      releaseFirst = () => resolve(jsonResponse({ plan: first, services: [] }))
-    })
+    const firstDetail = deferred(jsonResponse({ plan: first, services: [], servicesVersion: 'version-1' }))
     const requests = mockFetch(({ method, path }) => {
       if (method === 'GET' && path === '/v1/plans') return jsonResponse({ plans: [first, second] })
       if (method === 'GET' && path === '/v1/plans/available-services') {
         return jsonResponse({ services: [] })
       }
-      if (method === 'GET' && path === `/v1/plans/${first.id}`) return firstDetail
-      if (method === 'GET' && path === `/v1/plans/${second.id}`) {
-        return jsonResponse({ plan: second, services: [] })
-      }
-      if (method === 'PATCH' && path === `/v1/plans/${second.id}`) {
-        return jsonResponse({ plan: second })
+      if (method === 'GET' && path === `/v1/plans/${first.id}`) return firstDetail.promise
+      if (method === 'PATCH' && path === `/v1/plans/${first.id}`) {
+        return jsonResponse({ plan: first })
       }
     })
 
@@ -277,19 +268,17 @@ describe('PlansPage', () => {
     await expect.element(page.getByText(first.name, { exact: true })).toBeVisible()
     const editButtons = page.getByRole('button', { name: 'Editar', exact: true })
     await editButtons.nth(0).click()
-    await editButtons.nth(1).click()
-    await expect.element(page.getByRole('textbox', { name: 'Nome', exact: true })).toHaveValue(second.name)
+    await expect.element(editButtons.nth(1)).toBeDisabled()
 
-    releaseFirst()
-    await new Promise((resolve) => setTimeout(resolve, 0))
-    await expect.element(page.getByRole('textbox', { name: 'Nome', exact: true })).toHaveValue(second.name)
+    firstDetail.release()
+    await expect.element(page.getByRole('textbox', { name: 'Nome', exact: true })).toHaveValue(first.name)
     await page.getByRole('button', { name: 'Salvar alterações' }).click()
 
     await expect.element(page.getByText('Plano atualizado')).toBeVisible()
-    expect(requests.some((request) => request.method === 'PATCH' && request.path.endsWith(first.id))).toBe(
+    expect(requests().some((request) => request.method === 'GET' && request.path.endsWith(second.id))).toBe(
       false,
     )
-    expect(requests.some((request) => request.method === 'PATCH' && request.path.endsWith(second.id))).toBe(
+    expect(requests().some((request) => request.method === 'PATCH' && request.path.endsWith(first.id))).toBe(
       true,
     )
   })
@@ -318,7 +307,7 @@ describe('PlansPage', () => {
         return jsonResponse({ services: [kept, added] })
       }
       if (method === 'GET' && path === `/v1/plans/${plan.id}`) {
-        return jsonResponse({ plan, services: links })
+        return jsonResponse({ plan, services: links, servicesVersion: 'version-1' })
       }
       if (method === 'PATCH' && path === `/v1/plans/${plan.id}`) {
         return jsonResponse({ plan: { ...plan, name: 'Plano Profissional Plus' } })
@@ -335,15 +324,15 @@ describe('PlansPage', () => {
     await page.getByRole('button', { name: 'Salvar alterações' }).click()
 
     await expect.element(page.getByText('Plano atualizado')).toBeVisible()
-    const update = requests.find((request) => request.method === 'PATCH')
+    const update = requests().find((request) => request.method === 'PATCH')
     const body = update?.body as {
       name: string
       services: PlanServiceAssociationInput[]
-      expectedServicesUpdatedAt: string | null
+      expectedServicesVersion: string
     }
     expect(body.name).toBe('Plano Profissional Plus')
-    expect(body.expectedServicesUpdatedAt).toBe(NOW)
-    expect(body.services.map((service) => service.serviceId).sort()).toEqual([kept.id, added.id].sort())
+    expect(body.expectedServicesVersion).toBe('version-1')
+    expect(new Set(body.services.map((service) => service.serviceId))).toEqual(new Set([kept.id, added.id]))
     expect(body.services.some((service) => service.serviceId === removed.id)).toBe(false)
     for (const service of body.services) expect(service).not.toHaveProperty('config')
   })
@@ -377,7 +366,7 @@ describe('PlansPage', () => {
     await page.getByRole('button', { name: 'Reativar', exact: true }).click()
     await expect.element(page.getByText('Plano reativado')).toBeVisible()
 
-    expect(requests.map((request) => `${request.method} ${request.path}`)).toEqual(
+    expect(requests().map((request) => `${request.method} ${request.path}`)).toEqual(
       expect.arrayContaining([
         `POST /v1/plans/${active.id}/archive`,
         `POST /v1/plans/${archived.id}/reactivate`,
@@ -387,14 +376,13 @@ describe('PlansPage', () => {
 
   it('mostra erro da operação e permite repetir o arquivamento', async () => {
     const plan = makePlan()
-    let failArchive = true
+    const archive = vi
+      .fn()
+      .mockImplementationOnce(() => jsonResponse({ title: 'Falha temporária ao arquivar plano' }, 500))
+      .mockImplementation(() => jsonResponse({ ok: true }))
     mockFetch(({ method, path }) => {
       if (method === 'GET' && path === '/v1/plans') return jsonResponse({ plans: [plan] })
-      if (method === 'POST' && path === `/v1/plans/${plan.id}/archive`) {
-        return failArchive
-          ? jsonResponse({ title: 'Falha temporária ao arquivar plano' }, 500)
-          : jsonResponse({ ok: true })
-      }
+      if (method === 'POST' && path === `/v1/plans/${plan.id}/archive`) return archive()
     })
 
     await renderPage()
@@ -404,7 +392,6 @@ describe('PlansPage', () => {
     await expect.element(page.getByText('Erro ao arquivar')).toBeVisible()
     await expect.element(page.getByText('Falha temporária ao arquivar plano')).toBeVisible()
 
-    failArchive = false
     await page.getByRole('button', { name: 'Arquivar plano', exact: true }).click()
     await expect.element(page.getByText('Plano arquivado', { exact: true })).toBeVisible()
   })

@@ -5,7 +5,7 @@ import { render } from 'vitest-browser-react'
 import type { ServiceDto } from '@/api/client'
 import { Alerts } from '@/components/base/alert/alert'
 import { AppProviders } from '@/test-utils/app-providers'
-import { jsonResponse, mockFetch } from '@/test-utils/mock-fetch'
+import { deferred, jsonResponse, mockFetch } from '@/test-utils/mock-fetch'
 import ServicesPage from './Services'
 
 const NOW = '2026-11-30T12:00:00.000Z'
@@ -56,16 +56,13 @@ describe('ServicesPage', () => {
   })
 
   it('exibe o estado de carregamento enquanto a lista não responde', async () => {
-    let release!: () => void
-    const pending = new Promise<Response>((resolve) => {
-      release = () => resolve(jsonResponse({ services: [makeService()] }))
-    })
-    mockFetch(() => pending)
+    const response = deferred(jsonResponse({ services: [makeService()] }))
+    mockFetch(() => response.promise)
 
     await renderPage()
 
     await expect.element(page.getByText('Carregando serviços…')).toBeVisible()
-    release()
+    response.release()
     await expect.element(page.getByText('Validação de endereço', { exact: true })).toBeVisible()
   })
 
@@ -79,11 +76,11 @@ describe('ServicesPage', () => {
   })
 
   it('exibe o erro da API e permite tentar novamente', async () => {
-    let fail = true
-    mockFetch(() =>
-      fail
-        ? jsonResponse({ title: 'Catálogo indisponível' }, 500)
-        : jsonResponse({ services: [makeService()] }),
+    mockFetch(
+      vi
+        .fn()
+        .mockImplementationOnce(() => jsonResponse({ title: 'Catálogo indisponível' }, 500))
+        .mockImplementation(() => jsonResponse({ services: [makeService()] })),
     )
 
     await renderPage()
@@ -91,20 +88,19 @@ describe('ServicesPage', () => {
     await expect.element(page.getByText('Não foi possível carregar os serviços')).toBeVisible()
     await expect.element(page.getByText('Catálogo indisponível')).toBeVisible()
 
-    fail = false
     await page.getByRole('button', { name: 'Tentar novamente' }).click()
     await expect.element(page.getByText('Validação de endereço', { exact: true })).toBeVisible()
   })
 
   it('cria um serviço e atualiza a lista', async () => {
-    const services: ServiceDto[] = []
-    const requests = mockFetch(({ method, path, body }) => {
-      if (method === 'GET' && path === '/v1/services') return jsonResponse({ services })
-      if (method === 'POST' && path === '/v1/services') {
-        const input = body as { name: string }
-        services.push(makeService({ id: 'service-new', name: input.name, slug: 'cadastro-nacional' }))
-        return jsonResponse({ service: services[0] }, 201)
-      }
+    const created = makeService({ id: 'service-new', name: 'Cadastro nacional', slug: 'cadastro-nacional' })
+    const getServices = vi
+      .fn()
+      .mockImplementationOnce(() => jsonResponse({ services: [] }))
+      .mockImplementation(() => jsonResponse({ services: [created] }))
+    const requests = mockFetch(({ method, path }) => {
+      if (method === 'GET' && path === '/v1/services') return getServices()
+      if (method === 'POST' && path === '/v1/services') return jsonResponse({ service: created }, 201)
     })
 
     await renderPage()
@@ -116,7 +112,7 @@ describe('ServicesPage', () => {
 
     await expect.element(page.getByText('Cadastro nacional', { exact: true })).toBeVisible()
     await expect.element(page.getByText('Serviço criado')).toBeVisible()
-    const create = requests.find((request) => request.method === 'POST')
+    const create = requests().find((request) => request.method === 'POST')
     expect(create?.body).toEqual({
       name: 'Cadastro nacional',
       slug: 'cadastro-nacional',
@@ -144,7 +140,7 @@ describe('ServicesPage', () => {
     await page.getByRole('button', { name: 'Salvar alterações' }).click()
 
     await expect.element(page.getByText('Serviço atualizado')).toBeVisible()
-    const update = requests.find((request) => request.method === 'PATCH')
+    const update = requests().find((request) => request.method === 'PATCH')
     expect(update?.body).toEqual({
       name: 'Validação residencial',
       slug: original.slug,
@@ -183,7 +179,7 @@ describe('ServicesPage', () => {
     await page.getByRole('button', { name: 'Reativar', exact: true }).click()
     await expect.element(page.getByText('Serviço reativado')).toBeVisible()
 
-    expect(requests.map((request) => `${request.method} ${request.path}`)).toEqual(
+    expect(requests().map((request) => `${request.method} ${request.path}`)).toEqual(
       expect.arrayContaining([
         `POST /v1/services/${active.id}/archive`,
         `POST /v1/services/${archived.id}/reactivate`,
@@ -215,14 +211,13 @@ describe('ServicesPage', () => {
 
   it('mostra erro da operação e permite repetir o arquivamento', async () => {
     const service = makeService()
-    let failArchive = true
+    const archive = vi
+      .fn()
+      .mockImplementationOnce(() => jsonResponse({ title: 'Falha temporária ao arquivar' }, 500))
+      .mockImplementation(() => jsonResponse({ service: { ...service, status: 'archived' } }))
     mockFetch(({ method, path }) => {
       if (method === 'GET' && path === '/v1/services') return jsonResponse({ services: [service] })
-      if (method === 'POST' && path === `/v1/services/${service.id}/archive`) {
-        return failArchive
-          ? jsonResponse({ title: 'Falha temporária ao arquivar' }, 500)
-          : jsonResponse({ service: { ...service, status: 'archived' } })
-      }
+      if (method === 'POST' && path === `/v1/services/${service.id}/archive`) return archive()
     })
 
     await renderPage()
@@ -232,7 +227,6 @@ describe('ServicesPage', () => {
     await expect.element(page.getByText('Erro ao arquivar')).toBeVisible()
     await expect.element(page.getByText('Falha temporária ao arquivar')).toBeVisible()
 
-    failArchive = false
     await page.getByRole('button', { name: 'Arquivar serviço', exact: true }).click()
     await expect.element(page.getByText('Serviço arquivado', { exact: true })).toBeVisible()
   })

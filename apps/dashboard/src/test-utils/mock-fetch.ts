@@ -14,35 +14,42 @@ export const jsonResponse = (body: unknown, status = 200): Response =>
     headers: { 'Content-Type': 'application/json' },
   })
 
+const toRecordedRequest = (input: string | URL | Request, init?: RequestInit): RecordedRequest => {
+  const rawUrl = typeof input === 'string' || input instanceof URL ? input : input.url
+  const url = new URL(String(rawUrl), 'http://dashboard.test')
+  const method = (init?.method ?? 'GET').toUpperCase()
+  const body =
+    typeof init?.body === 'string' && init.body !== '' ? (JSON.parse(init.body) as unknown) : undefined
+  return {
+    method,
+    path: `${url.pathname}${url.search}`,
+    ...(body !== undefined ? { body } : {}),
+  }
+}
+
 /**
- * Backend local dos testes de página: registra método, URL e JSON sem rede e
- * responde apenas às rotas explicitamente tratadas pelo cenário.
+ * Backend local dos testes de página. O histórico é derivado do spy, sem uma
+ * lista mutável paralela; cada leitura retorna um novo array imutável por convenção.
  */
-export const mockFetch = (handler: MockFetchHandler): RecordedRequest[] => {
-  const requests: RecordedRequest[] = []
+export const mockFetch = (handler: MockFetchHandler): (() => RecordedRequest[]) => {
+  const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+    const request = toRecordedRequest(input, init)
+    const response = await handler(request)
+    if (response === undefined) {
+      throw new Error(`Requisição não mockada: ${request.method} ${request.path}`)
+    }
+    return response
+  })
+  vi.stubGlobal('fetch', fetchMock)
 
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
-      const rawUrl = typeof input === 'string' || input instanceof URL ? input : input.url
-      const url = new URL(String(rawUrl), 'http://dashboard.test')
-      const method = (init?.method ?? 'GET').toUpperCase()
-      const body =
-        typeof init?.body === 'string' && init.body !== '' ? (JSON.parse(init.body) as unknown) : undefined
-      const request: RecordedRequest = {
-        method,
-        path: `${url.pathname}${url.search}`,
-        ...(body !== undefined ? { body } : {}),
-      }
-      requests.push(request)
+  return () => fetchMock.mock.calls.map(([input, init]) => toRecordedRequest(input, init))
+}
 
-      const response = await handler(request)
-      if (response === undefined) {
-        throw new Error(`Requisição não mockada: ${method} ${request.path}`)
-      }
-      return response
-    }),
-  )
-
-  return requests
+/** Promise controlada pelo teste sem variáveis mutáveis de release. */
+export const deferred = <T>(value: T) => {
+  const resolve = vi.fn()
+  const promise = new Promise<T>((resolvePromise) => {
+    resolve.mockImplementation(resolvePromise)
+  })
+  return { promise, release: () => resolve(value) }
 }

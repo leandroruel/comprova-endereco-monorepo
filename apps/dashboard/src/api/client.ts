@@ -768,12 +768,16 @@ export interface UpdatePlanInput {
   readonly idempotencyKey?: string
   /** Quando presente, substitui o conjunto de serviços do plano. */
   readonly services?: PlanServiceAssociationInput[]
-  /** Versão das associações lida ao abrir o editor; `null` = nenhum vínculo. */
-  readonly expectedServicesUpdatedAt?: string | null
+  /** Fingerprint das associações lido ao abrir o editor. */
+  readonly expectedServicesVersion?: string
 }
 
-export async function getPlanDetail(id: string): Promise<{ plan: PlanDto; services: PlanServiceLinkDto[] }> {
-  return catalogRequest<{ plan: PlanDto; services: PlanServiceLinkDto[] }>(`/plans/${id}`)
+export async function getPlanDetail(
+  id: string,
+): Promise<{ plan: PlanDto; services: PlanServiceLinkDto[]; servicesVersion: string }> {
+  return catalogRequest<{ plan: PlanDto; services: PlanServiceLinkDto[]; servicesVersion: string }>(
+    `/plans/${id}`,
+  )
 }
 
 export async function updatePlan(id: string, input: UpdatePlanInput): Promise<{ plan: PlanDto }> {

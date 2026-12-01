@@ -11,6 +11,7 @@ import type {
   UpdateProductInput,
 } from './provider.js'
 import { BillingPlanService, normalizePlanPriceMicros } from './plan.service.js'
+import { CatalogService } from './catalog.service.js'
 import { ProviderRegistry } from './provider-registry.js'
 
 const db = await startTestDb()
@@ -29,7 +30,9 @@ beforeEach(async () => {
     .insert(t.adminAuthUser)
     .values({ id: ADMIN_ID, name: 'Admin', email: ADMIN_EMAIL })
     .onConflictDoNothing()
-  // slug é UNIQUE: limpa planos de testes anteriores.
+  // slug é UNIQUE: limpa planos e catálogo de testes anteriores (FK primeiro).
+  await adminPool.db.delete(t.billingPlanService)
+  await adminPool.db.delete(t.catalogService)
   await adminPool.db.delete(t.billingPlan)
 })
 
@@ -48,7 +51,7 @@ interface ProviderCalls {
   activatedPrices: string[]
 }
 
-const makeProvider = (calls: ProviderCalls): BillingProvider => {
+const makeProvider = (calls: ProviderCalls, onUpdateProduct?: () => Promise<void>): BillingProvider => {
   let productSeq = 0
   const instance = {
     name: 'stripe',
@@ -69,6 +72,7 @@ const makeProvider = (calls: ProviderCalls): BillingProvider => {
     },
     async updateProduct(_id: string, input: UpdateProductInput): Promise<void> {
       calls.updatedProducts.push(input)
+      await onUpdateProduct?.()
     },
     async archiveProduct(id: string): Promise<void> {
       calls.archivedProducts.push(id)
@@ -99,9 +103,9 @@ const makeProvider = (calls: ProviderCalls): BillingProvider => {
   return instance as unknown as BillingProvider
 }
 
-const makeService = (calls: ProviderCalls) => {
+const makeService = (calls: ProviderCalls, onUpdateProduct?: () => Promise<void>) => {
   const registry = new ProviderRegistry()
-  registry.register(makeProvider(calls))
+  registry.register(makeProvider(calls, onUpdateProduct))
   return new BillingPlanService(adminPool.db, registry)
 }
 
@@ -300,6 +304,57 @@ describe('createPlan/updatePlan — normalização de nome (trim) e slug', () =>
 
     await expect(service.updatePlan(plan.id, { name: '   ' })).rejects.toThrow(/obrigatório/i)
     expect(calls.updatedProducts).toHaveLength(0)
+  })
+})
+
+describe('updatePlan — compensação após conflito transacional de associações', () => {
+  it('restaura Product e Price quando a segunda checagem de versão falha', async () => {
+    const calls: ProviderCalls = {
+      products: [],
+      prices: [],
+      updatedProducts: [],
+      archivedPrices: [],
+      archivedProducts: [],
+      activatedPrices: [],
+    }
+    const catalog = new CatalogService(adminPool.db)
+    const serviceA = await catalog.createService({ name: 'Serviço Provider A' })
+    const serviceB = await catalog.createService({ name: 'Serviço Provider B' })
+    const service = makeService(calls)
+    const plan = await service.createPlan({
+      ...baseInput,
+      name: 'Original Provider',
+      services: [{ serviceId: serviceA.id }],
+    })
+    const expectedServicesVersion = await catalog.getPlanServicesVersion(plan.id)
+
+    // O hook roda depois do preflight: a versão muda antes do UPDATE transacional.
+    const concurrentService = makeService(calls, async () => {
+      await catalog.addPlanService(plan.id, { serviceId: serviceB.id })
+    })
+
+    await expect(
+      concurrentService.updatePlan(plan.id, {
+        name: 'Nome Novo Provider',
+        monthlyPriceMicros: 199_990_000,
+        services: [{ serviceId: serviceA.id }],
+        expectedServicesVersion,
+      }),
+    ).rejects.toThrow(/alterados por outra operação/i)
+
+    expect(calls.archivedPrices).toEqual(expect.arrayContaining([plan.providerPriceId, 'price_2']))
+    expect(calls.activatedPrices).toContain(plan.providerPriceId)
+    expect(calls.updatedProducts.at(-1)).toMatchObject({
+      name: 'Original Provider',
+      description: '',
+    })
+
+    const persisted = await service.getPlanDetail(plan.id)
+    expect(persisted.plan.name).toBe('Original Provider')
+    expect(persisted.plan.providerPriceId).toBe(plan.providerPriceId)
+    expect(persisted.services.map((link) => link.service.id).toSorted()).toEqual(
+      [serviceA.id, serviceB.id].toSorted(),
+    )
   })
 })
 
