@@ -43,6 +43,12 @@ concessão administrativa de `keys:write` estão no
   pool de manutenção e roda com PDF textual; imagem retorna `unsupported` até
   existir OCR. Sem `DATABASE_ADMIN_URL` o loop não sobe e o worker registra um
   aviso.
+- **`DATABASE_ADMIN_URL`** também habilita as consultas administrativas globais
+  de organizações. Sem ela, a API continua disponível e registra um aviso no
+  boot, mas essas rotas respondem `503 ADMIN_DATABASE_UNAVAILABLE` após a
+  autenticação/autorização administrativa; não há fallback para `DATABASE_URL`,
+  pois o pool comum respeita o contexto de tenant e não deve executar essas
+  consultas globais. O loop de batch permanece desabilitado nessa configuração.
 
 ## Credenciais verificáveis
 

@@ -7,7 +7,13 @@ import { Spinner } from '@/components/ui'
 import { DashboardLayout } from '@/components/layout'
 import Dashboard from '@/pages/Dashboard'
 import { LoginPage } from '@/pages/Login'
-import { PAGE_PATHS, PATH_TO_PAGE, resolveAuthorizedPage, type PageKey } from '@/lib/navigation'
+import {
+  PAGE_PATHS,
+  pathForPage,
+  resolveAuthorizedPage,
+  resolveLocation,
+  type PageKey,
+} from '@/lib/navigation'
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -21,6 +27,7 @@ export default function App() {
 
 function AuthedApp() {
   const [page, setPageState] = useState<PageKey>('home')
+  const [organizationId, setOrganizationId] = useState<string | null>(null)
   const { data: session, isPending } = authClient.useSession()
   const user: SessionUser | undefined = session?.user
 
@@ -34,10 +41,11 @@ function AuthedApp() {
     if (isPending || !isAuthenticated) return
 
     const syncPageWithPath = () => {
-      const requestedPage = PATH_TO_PAGE[window.location.pathname] ?? 'home'
-      const authorizedPage = resolveAuthorizedPage(requestedPage, userRole)
+      const requested = resolveLocation(window.location.pathname)
+      const authorizedPage = resolveAuthorizedPage(requested.page, userRole)
       setPageState(authorizedPage)
-      if (authorizedPage !== requestedPage) {
+      setOrganizationId(authorizedPage === 'organization-detail' ? requested.organizationId : null)
+      if (authorizedPage !== requested.page) {
         window.history.replaceState(null, '', PAGE_PATHS.home)
       }
     }
@@ -50,16 +58,18 @@ function AuthedApp() {
   // Atualiza a URL quando a página muda internamente, aplicando a mesma guarda
   // usada no acesso direto e no histórico do navegador.
   const setPage = useCallback(
-    (nextPage: string) => {
+    (nextPage: string, nextOrganizationId?: string) => {
       const pageKey = nextPage as PageKey
       if (!(pageKey in PAGE_PATHS)) return
       const authorizedPage = resolveAuthorizedPage(pageKey, userRole)
+      const nextId = authorizedPage === 'organization-detail' ? (nextOrganizationId ?? null) : null
       setPageState(authorizedPage)
+      setOrganizationId(nextId)
       if (authorizedPage !== pageKey) {
         window.history.replaceState(null, '', PAGE_PATHS.home)
         return
       }
-      window.history.pushState(null, '', PAGE_PATHS[authorizedPage])
+      window.history.pushState(null, '', pathForPage(authorizedPage, nextId))
     },
     [userRole],
   )
@@ -99,7 +109,7 @@ function AuthedApp() {
                 .catch(() => window.location.reload())
             }}
           >
-            <Dashboard page={page} user={user} onNavigate={setPage} />
+            <Dashboard page={page} organizationId={organizationId} user={user} onNavigate={setPage} />
           </DashboardLayout>
         </QueryClientProvider>
       </ConsoleProvider>

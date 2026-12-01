@@ -27,6 +27,7 @@ describe('DashboardLayout', () => {
     await expect.element(page.getByRole('button', { name: 'Validações' })).toBeVisible()
     await expect.element(page.getByRole('button', { name: 'Busca em lote' })).toBeVisible()
     await expect(page.getByRole('button', { name: 'QRCode NF3e debugger' })).not.toBeInTheDocument()
+    await expect(page.getByRole('button', { name: 'Organizações' })).not.toBeInTheDocument()
     await expect(page.getByRole('button', { name: 'Serviços' })).not.toBeInTheDocument()
     await expect(page.getByRole('button', { name: 'Planos de billing' })).not.toBeInTheDocument()
   })
@@ -35,6 +36,7 @@ describe('DashboardLayout', () => {
     await render(<DashboardLayout userRole="admin">conteúdo</DashboardLayout>)
 
     await expect.element(page.getByRole('button', { name: 'QRCode NF3e debugger' })).toBeVisible()
+    await expect.element(page.getByRole('button', { name: 'Organizações' })).toBeVisible()
   })
 
   it('navega para Serviços e Planos pelo menu administrativo', async () => {
