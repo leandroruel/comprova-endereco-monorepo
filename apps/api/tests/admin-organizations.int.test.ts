@@ -80,7 +80,7 @@ await adminPool.db.execute(sql`
     (${INVOICE_OPEN}, ${ORG_A}, 'in_open', 'open', '2026-11-01T00:00:00Z', '2026-12-01T00:00:00Z', 'BRL', 50000, 20000, '2026-01-01T00:00:00Z', 'stripe', 'in_open_provider', '2026-11-01T00:00:00Z'),
     (${INVOICE_PAID}, ${ORG_A}, 'in_paid', 'paid', '2026-10-01T00:00:00Z', '2026-11-01T00:00:00Z', 'BRL', 10000, 10000, '2026-10-15T00:00:00Z', 'stripe', 'in_paid_provider', '2026-10-01T00:00:00Z'),
     (${INVOICE_VOID}, ${ORG_A}, 'in_void', 'void', '2026-11-01T00:00:00Z', '2026-12-01T00:00:00Z', 'BRL', 99999, 0, NULL, 'stripe', 'in_void_provider', '2026-11-01T00:00:00Z'),
-    (${INVOICE_USD}, ${ORG_A}, 'in_usd', 'open', '2026-11-01T00:00:00Z', '2026-12-01T00:00:00Z', 'USD', 7000, 2000, '2026-12-15T00:00:00Z', 'stripe', 'in_usd_provider', '2026-11-01T00:00:00Z')
+    (${INVOICE_USD}, ${ORG_A}, 'in_usd', 'open', '2026-11-01T00:00:00Z', '2026-12-01T00:00:00Z', 'USD', 7000, 2000, transaction_timestamp() + interval '30 days', 'stripe', 'in_usd_provider', '2026-11-01T00:00:00Z')
 `)
 await adminPool.db.execute(sql`
   INSERT INTO payment (
