@@ -7,7 +7,12 @@
 //   - Desenvolvimento: o proxy do Vite encaminha /api/* para http://localhost:3000
 //   - Produção: o Worker proxy encaminha /api/* para https://comprova-api.onrender.com
 // Isso evita qualquer dependência de VITE_API_URL ou de import.meta.env.PROD.
-const rawBase = import.meta.env.VITE_API_URL ?? '/api'
+/**
+ * Em produção, sempre usa o proxy same-origin `/api`, mesmo quando o build
+ * herda um `.env` local com `VITE_API_URL=http://localhost:3000`.
+ */
+export const resolveApiBase = (raw: string | undefined, isProduction: boolean): string =>
+  isProduction ? '/api' : normalizeApiBase(raw ?? '/api')
 
 /**
  * Normaliza a base da API:
@@ -22,7 +27,8 @@ export const normalizeApiBase = (raw: string): string => {
   return /^https?:\/\//i.test(raw) ? raw.replace(/\/+$/, '') : `/${raw.replace(/^\/+|\/+$/g, '')}`
 }
 
-export const API_BASE = normalizeApiBase(rawBase)
+export const API_BASE =
+  import.meta.env.MODE === 'production' ? '/api' : resolveApiBase(import.meta.env.VITE_API_URL, false)
 
 const apiKey = import.meta.env.VITE_API_KEY ?? ''
 if (apiKey === '' && import.meta.env.DEV && import.meta.env.MODE !== 'test') {

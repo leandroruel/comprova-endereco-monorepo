@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createValidation, getAddressByCep, normalizeApiBase, type AddressInput } from './client'
+import {
+  createValidation,
+  getAddressByCep,
+  normalizeApiBase,
+  resolveApiBase,
+  type AddressInput,
+} from './client'
 
 /**
  * Payload do `POST /v1/validations` montado pelo dashboard.
@@ -57,6 +63,16 @@ describe('normalizeApiBase', () => {
     expect(normalizeApiBase('')).toBe('')
     expect(normalizeApiBase('/')).toBe('')
     expect(`${normalizeApiBase('')}/v1/plans`).toBe('/v1/plans')
+  })
+})
+
+describe('resolveApiBase — proxy de produção', () => {
+  it('ignora uma URL localhost herdada do .env local em produção', () => {
+    expect(resolveApiBase('http://localhost:3000', true)).toBe('/api')
+  })
+
+  it('preserva a URL localhost durante desenvolvimento', () => {
+    expect(resolveApiBase('http://localhost:3000', false)).toBe('http://localhost:3000')
   })
 })
 
