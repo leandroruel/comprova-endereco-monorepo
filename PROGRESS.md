@@ -4,6 +4,70 @@ Estado: **F3.3 (medição de uso, idempotência, cotas e reconciliação) entreg
 
 ## Últimas entregas integradas
 
+## Billing, Stripe e Catálogo Comercial — PRs #85 a #91 (2026-11-28 a 2026-12-01)
+
+### [PR #85 — Provider Abstraction Layer e modelo financeiro inicial](https://github.com/leandroruel/comprova-endereco-monorepo/pull/85) (2026-11-28)
+
+- `BillingProvider` e `ProviderRegistry` desacoplam o domínio do Stripe: Products, Prices, Customers, Subscriptions, Invoices, Payments, uso/créditos e webhooks usam contratos do provider (`packages/billing-core/src/provider.ts`, `provider-registry.ts`).
+- `PlanService`, `CustomerService`, `SubscriptionService` e `InvoiceService` passam a existir no domínio. `CustomerService.ensureCustomer()` reutiliza/atualiza o Customer do tenant, e `SubscriptionService.activateBilling()` valida plano ativo, garante Customer, cria a Subscription no provider e persiste a assinatura local (`packages/billing-core/src/customer.service.ts`, `subscription.service.ts`).
+- `tenant.stripeCustomerId` identifica o Customer externo sem criar uma entidade Customer duplicada no domínio (`packages/db/src/schemas/tenancy.ts`). `tenantSubscription.tenantId` liga a assinatura à organização (`packages/db/src/schemas/billing.ts`).
+- `invoice`, `payment` e `provider_webhook_event` persistem dados financeiros e idempotência de webhooks. Isso é infraestrutura financeira, não um ledger/reconciliação financeira completa.
+- Limitação: esses serviços não foram conectados, por si só, a um fluxo administrativo de contratação. A ativação de billing por organização continua exigindo API, UI, RLS correto, idempotência e regras de duplicidade.
+
+### [PR #86 — Endpoint e processamento inicial do Stripe Webhook](https://github.com/leandroruel/comprova-endereco-monorepo/pull/86) (2026-11-28)
+
+- Novo `POST /v1/billing/webhooks`, registrado quando o provider está configurado. O endpoint recebe o corpo raw exigido pela verificação de assinatura e não depende de sessão de usuário (`apps/api/src/modules/billing/billing.routes.ts`, `apps/api/src/app.ts`).
+- `constructEvent` valida a assinatura com o segredo do webhook; payload inválido/ausente e assinatura ausente/inválida retornam 400. Falhas de processamento retornam 500 para permitir retry (`apps/api/src/modules/billing/billing.controller.ts`, `billing.service.ts`).
+- O processamento normalizado cobre apenas os handlers existentes: `subscription.created/updated/canceled/trial_will_end`, `invoice.created/finalized/paid/payment_failed`, `payment_intent.succeeded/payment_failed` e `payment_method.attached` (`packages/billing-core/src/subscription.service.ts`). Não há suporte genérico para todos os eventos Stripe.
+- Idempotência por `(provider_name, provider_event_id)` com claim transacional, marcação de processado/erro, retry e recuperação de claims antigos. O tenant é resolvido pelo Customer do provider, não por tenant informado no payload (`provider_webhook_event`, ADR-0046).
+- Subscriptions são ressincronizadas do provider; invoices e payments são inseridos/atualizados localmente, incluindo itens de invoice, status e dados de pagamento (`packages/billing-core/src/invoice.service.ts`).
+
+### [PR #87 — Correções no cadastro de planos e RLS dos workers](https://github.com/leandroruel/comprova-endereco-monorepo/pull/87) (2026-11-29)
+
+- Criação de planos passa a preencher defaults de `PlanFeatures`, validar nome vazio antes do slug e usar idempotency key única por requisição, evitando falhas de `currency.toLowerCase()` e reutilização incorreta de chaves no Stripe.
+- No dashboard, o preço em reais é convertido para micros, a listagem usa corretamente `data`/`getRowId` e o submit ganha loading/estados de erro. Também foram corrigidos proxy `/api`, ícone e props do botão.
+- Loops de manutenção global dos workers passam a executar scans com `row_security = off` em transação (`evidence-verification`, `fiscal-verification` e `holder-submission-processing`), evitando falhas do RLS em consultas que não pertencem a um tenant específico. Essa exceção é restrita aos workers; não habilita contratação por organizações.
+- A criação local de plano foi validada com preço R$ 149,99 convertido para `unit_amount: 14999`; a suíte do worker registrou 105 testes.
+
+### PRs #88 e #89 — Manutenção (2026-11-30)
+
+- **[#88](https://github.com/leandroruel/comprova-endereco-monorepo/pull/88):** remove o serviço legado `apps/ingestor` e adiciona `compose:up:essentials` para PostgreSQL, Redis e object storage. Schemas de referência continuam no banco. Não é uma entrega comercial.
+- **[#89](https://github.com/leandroruel/comprova-endereco-monorepo/pull/89):** corrige formatação Prettier em arquivos de billing e estabiliza o CI. A entrega funcional do catálogo é consolidada em #91; não se atribui uma funcionalidade comercial separada a esta manutenção.
+
+### [PR #90 — Ciclo de vida de Stripe Prices](https://github.com/leandroruel/comprova-endereco-monorepo/pull/90) (2026-11-30)
+
+- Testes comprovam `activatePrice` chamando `prices.update(id, { active: true })` e `archivePrice` chamando `prices.update(id, { active: false })`.
+- O teste de arquivamento também garante que nenhum novo Price é criado (`packages/billing-stripe/src/stripe-provider.test.ts`).
+- Arquivar um Price altera apenas seu ciclo de vida comercial no provider; **não cancela uma Subscription**.
+
+### [PR #91 — Administração do Catálogo Comercial](https://github.com/leandroruel/comprova-endereco-monorepo/pull/91) (2026-12-01)
+
+- Serviços: listagem com busca/filtro, criação, edição, detalhes, arquivamento e reativação (`apps/dashboard/src/pages/Services.tsx`, `apps/api/src/modules/billing/catalog.routes.ts`).
+- Planos: criação, edição, detalhes, arquivamento e reativação, com nome, descrição, preço por período, moeda (`BRL`/`USD`/`EUR`), intervalo mensal/anual, `intervalCount`, trial, validações incluídas, preço do excedente, `debitMode` e flags (`apps/dashboard/src/pages/Plans.tsx`).
+- Associação N:N `billing_plan_service`: serviços podem ser incluídos/removidos do plano, com `enabled`, `includedQuantity` e `maxUsage` por vínculo. Serviços arquivados não entram em novas associações, mas permanecem nos vínculos existentes (`packages/db/src/schemas/catalog.ts`, `packages/billing-core/src/catalog.service.ts`).
+- Alterações de preço/moeda/intervalo criam um novo Price e arquivam o anterior, sem alterar assinaturas existentes. Atualizações concorrentes usam fingerprint das associações, lock do plano e compensação de Product/Price em falhas tardias.
+- Rotas administrativas protegidas no backend por `requireAdmin` (401 sem sessão, 403 sem `admin`/`superadmin`) e no frontend por `ADMIN_PAGES`/`resolveAuthorizedPage`, incluindo acesso direto pela URL.
+- Testes de domínio, API e browser cobrem CRUD, autorização, associações, validações, arquivamento, reativação e erros. Na validação local final: 98 testes de dashboard e 157 testes de Billing/API passando.
+- `metadata` do serviço e `config` do vínculo permanecem preservados ao editar outros campos; a edição avançada de JSON não faz parte desta etapa.
+- **Limite explícito:** catálogo administrável não é contratação. Não foram adicionados Customer local, assinatura, invoice/payment ou fluxo de contratação por organização neste PR.
+
+### Estado consolidado de Billing
+
+| Área                                 | Situação                                      | Evidência                                                                                                                                                                                                         |
+| ------------------------------------ | --------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Catálogo comercial                   | **Implementado**                              | Serviços, planos e associação N:N administráveis na API e no dashboard, com autorização e testes (PR #91).                                                                                                        |
+| Integração inicial com Stripe        | **Parcialmente implementado**                 | Provider, Products/Prices e webhook específico funcionam; não existe cobertura genérica para todos os eventos nem todo o ciclo comercial conectado.                                                               |
+| Customer e assinaturas               | **Parcialmente implementado**                 | `ensureCustomer` e `activateBilling` existem no domínio, mas não são chamados por API/admin e ainda exigem RLS correto, duplicidade, compensação e testes de ativação.                                            |
+| Invoices e Payments                  | **Parcialmente implementado**                 | Persistência e sincronização por eventos específicos existem; consultas do domínio não formam uma gestão financeira administrativa completa.                                                                      |
+| Gestão financeira no admin           | **Pendente**                                  | Não há telas administrativas de assinaturas, invoices, payments ou reconciliação financeira.                                                                                                                      |
+| Medição de uso                       | **Implementado, com limitações operacionais** | `usage_event`, idempotência, cota hard e reconciliação estão entregues (PR #63/ADR-0044). O threshold soft de 80% é exposto na consulta, mas não emite alerta; administração auditada de cotas continua pendente. |
+| Cobrança financeira                  | **Parcialmente implementado**                 | Stripe e persistência inicial existem; contratação, cobrança recorrente e reconciliação completa continuam abertas.                                                                                               |
+| Contratação administrativa de planos | **Pendente de integração completa**           | Não há listagem administrativa global de organizações nem API/UI para ativar billing em uma organização existente.                                                                                                |
+
+### Próxima etapa recomendada
+
+**Contratação administrativa de planos por organizações existentes:** descoberta global de organizações por administrador (não por membership), escolha de plano ativo, contato de cobrança, ativação via `ensureCustomer()` + `activateBilling()`, proteção contra duplicidade, idempotência/compensação e exibição do estado real da assinatura. O próximo PR também precisa garantir contexto RLS do tenant e snapshot explícito de preço/moeda contratados.
+
 ### OpenAPI com descrições para o Scalar (2026-11-19)
 
 - `scalar/openapi.json` e `apps/api/tests/fixtures/openapi_api_main.json` sincronizados: summaries e descriptions em português adicionados a **todas as 84 operações** (64 paths), substituindo o genérico "Default Response"

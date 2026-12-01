@@ -1,9 +1,9 @@
 # Roadmap canônico — Comprova
 
 > **Status:** documento canônico a partir de 2026-10-22. Última revisão:
-> 2026-10-28 — sincronização do estado das fases com `PROGRESS.md` e o código
-> mergeado em `main`; reposicionamento para plataforma B2B de comprovação de endereço
-> para KYC.
+> 2026-11-30 — sincronização do estado das fases com `PROGRESS.md`, os PRs #85–#91
+> e o código mergeado em `main`; reposicionamento para plataforma B2B de comprovação
+> de endereço para KYC.
 > **Escopo:** produto, arquitetura e prioridades (não é changelog).
 > **Changelog:** [`PROGRESS.md`](../PROGRESS.md) continua sendo o log cronológico do
 > que foi entregue. Este arquivo diz **o que vem depois, em que ordem e por quê**.
@@ -11,29 +11,35 @@
 > atual) e [`docs/arquitetura-evidencias.md`](arquitetura-evidencias.md) (alvo de
 > evidências e fontes).
 
-## Snapshot de implementação (2026-10-28)
+## Snapshot de implementação (2026-11-30)
 
 O código mergeado em `main` está à frente do snapshot histórico deste documento:
 
 - **Entregues:** F0.1/F0.2; F1.1/F1.2a/F1.2b/F1.3; F2.1; F2.2a e a
   primeira fatia real da F2.2b (NF3-e/SVRS em produção para RS e SP); F3.1 e
-  o vertical slice F3.2 pelo dashboard; F3.3 (medição de uso, cotas e
-  reconciliação); F4.1 (link/token seguro público, interface pública do titular
-  com consentimento validado no servidor, upload com consent prévio, dados
-  reais do Holder no dashboard do Verifier); F4.2/F4.3
-  (intake do Holder, token de acesso público, processamento de submissão e
-  vínculo ao pipeline F1.1/F1.2/F1.3).
-- **Em andamento:** F0 (checklist de produção concluído), F1 (OCR de imagem
-  isolada via Tesseract 5 e pypdfium2 — substitui Marker/Surya; pendente), F2
-  (expansão/hardening da cobertura fiscal) e F6 (operação/segurança).
-- **Próximo passo:** a unidade de cobrança definitiva, o tratamento comercial de
-  indisponibilidade de fonte externa (hoje: não faturável, política provisória
-  do ADR-0044 §3b) e as regras de faturamento continuam decisões comerciais
-  abertas.
-- **Futuro:** F4.2+ (atualização de evidência, comparação improved/unchanged/diverged,
-  supersedes_validation_id), F7 (NFAg-e/outras fontes) e F8 (SSI).
-  F5 permanece parcialmente entregue: a camada de credencial existe, mas ainda
-  faltam decisões e o kit de verificação do produto.
+  o vertical slice F3.2 pelo dashboard; F3.3 (medição de uso, idempotência,
+  cota hard e reconciliação); F4.1 (link/token seguro público, interface pública
+  do titular com consentimento validado no servidor, upload com consent prévio e
+  dados reais do Holder no dashboard do Verifier); F4.2/F4.3 (intake do Holder,
+  token público, processamento de submissão e vínculo ao pipeline F1).
+- **Entregue também:** provider Stripe com Products/Prices, webhook específico e
+  persistência inicial de subscriptions/invoices/payments (PRs #85/#86/#90), e
+  administração do catálogo de serviços e planos com associação N:N e proteção
+  administrativa (PR #91).
+- **Parcial:** cota soft existe como indicador de 80%, sem alerta/administração
+  auditada; Customer e Subscription têm serviços de domínio, mas a ativação por
+  organização não está conectada a API/UI. Invoices e Payments sincronizam eventos
+  suportados, sem gestão financeira administrativa completa.
+- **Próximo passo:** contratação administrativa de planos por organizações
+  existentes, com listagem administrativa global (não limitada por membership),
+  ativação de Customer/Subscription, RLS correto, idempotência e exibição do
+  estado real da assinatura.
+- **Decisões abertas:** unidade de cobrança definitiva, tabela de preços,
+  excedente, falha de pagamento, assinaturas incompletas, trial/entitlement e
+  recuperação completa Stripe ↔ banco local.
+- **Futuro:** F4.2+ (atualização de evidência), F7 (NFAg-e/outras fontes) e F8
+  (SSI). F5 permanece parcialmente entregue: a camada de credencial existe, mas
+  o kit de verificação do produto continua incompleto.
 
 Este snapshot não transforma uma primeira fatia em cobertura nacional: a
 consulta fiscal continua explicitamente limitada ao autorizador SVRS e às UFs
@@ -805,10 +811,11 @@ efetivo de SP (SP não aparece como ambiente próprio na página de serviços).
 operar a consulta comercial com cobrança auditável. A policy não é fonte; a fonte
 não decide o veredito.
 
-**Estado:** F3.1, o vertical slice F3.2 e a F3.3 (medição de uso,
-cobrança, idempotência e reconciliação) estão entregues (PR #63). A
-**unidade de cobrança definitiva** e a tabela de preços seguem como
-decisão comercial aberta (ADR-0044).
+**Estado:** F3.1, o vertical slice F3.2 e a medição de uso estão entregues
+(PR #63). O catálogo comercial está implementado (PR #91); Stripe e o ciclo
+financeiro estão parcialmente integrados, e a contratação administrativa por
+organização está pendente. A **unidade de cobrança definitiva** e a tabela de
+preços seguem como decisão comercial aberta (ADR-0044).
 
 ### F3.1 — Policy engine e scoring (primeiro slice entregue em 2026-10-25)
 
@@ -848,77 +855,165 @@ O dashboard já executa criação, upload, análise, verificação, consulta fis
 reavaliação e polling até o resultado estabilizar. O fluxo ainda é single-tenant
 de desenvolvimento e não representa cobrança pronta para produção.
 
-### F3.3 — Medição de uso e cobrança
+### F3.3 — Medição de uso, catálogo comercial e billing
 
-**Estado:** entregue (PR #63) — idempotência e identidade comercial no banco,
-cotas soft/hard, consulta e reconciliação entregues; a **unidade de cobrança
-definitiva** e a tabela de preços seguem como decisão comercial aberta
-(ADR-0044).
+**Estado atual:** a medição de uso e o catálogo comercial estão implementados;
+Stripe e o modelo financeiro estão parcialmente integrados. A contratação
+administrativa de planos por organizações existentes ainda não está conectada a
+API/UI. A **unidade de cobrança definitiva** e a tabela de preços seguem abertas
+([ADR-0044](adr/0044-medição-de-uso-cotas-e-reconciliação.md)).
 
-**Estado atual comprovado**
+| Área                       | Situação                                      | Evidência atual                                                                                                          |
+| -------------------------- | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| Medição de uso             | **Implementado, com limitações operacionais** | Idempotência estrutural, cota hard e reconciliação; cota soft é apenas indicador e administração auditada está pendente. |
+| Catálogo comercial         | **Implementado**                              | Serviços, planos e associação N:N administráveis por API e dashboard (PR #91).                                           |
+| Provider Stripe            | **Parcialmente implementado**                 | Products/Prices, Customer/Subscription no domínio e webhook específico; sem ciclo comercial completo.                    |
+| Invoices e Payments        | **Parcialmente implementado**                 | Persistência/sincronização por eventos suportados, sem administração financeira ou reconciliação completa.               |
+| Contratação administrativa | **Pendente**                                  | Não há listagem administrativa global de organizações nem API/UI para ativar billing.                                    |
 
-| Item          | Evidência                                                                       | Situação                                                                                                                                                        |
-| ------------- | ------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Evento de uso | `packages/db/src/schemas/usage.ts` (`usage_event`)                              | Existe: tenant, ocorrido em, `kind`, `units`, `cost_micros`, `validation_id` + colunas F3.3 (`event_type`, `billable`, `source`, `idempotency_key`, `event_id`) |
-| Inserção      | `fastpath.ts` e `deep-enrich.persistence.ts` via `recordUsageEventInTx`         | Serviço transacional único; replay não insere; identidade comercial única por `tenantId + validationId` garantida por `usage_billing_unit` (banco)              |
-| Planos/cotas  | `tenant.monthly_quota` + `recordUsageEventInTx` (cota hard) + `/v1/usage/quota` | Cota soft/hard por tenant com `FOR UPDATE`; auditoria de alteração de cota fora de escopo (ADR-0044 §4)                                                         |
-| Ledger/fatura | busca no repo                                                                   | **Não existe** (fora de escopo)                                                                                                                                 |
-| Stats         | `apps/api/src/modules/stats/stats.service.ts`                                   | Deriva de `validation`, **não** de `usage_event`                                                                                                                |
+#### Medição de uso — implementado, não cobrança concluída
 
-**Lacunas**
+- `usage_event` possui `event_type`, `kind`, `units`, `cost_micros`, `validation_id`,
+  `billable`, `source` e `idempotency_key` ([`packages/db/src/schemas/usage.ts`](../packages/db/src/schemas/usage.ts)).
+  O vocabulário público inclui `technical_execution`, `processing_attempt` e
+  `usage_event`; `kind`/`source` continuam textos livres e nem todo checker emite
+  `technical_execution`.
+- `recordUsageEventInTx` usa `usage_event_idempotency` para replay antes da cota e
+  `usage_billing_unit` para garantir no máximo uma unidade faturável por
+  `tenantId + validationId`, inclusive entre fast/deep com chaves diferentes
+  ([`packages/db/src/usage-metering.ts`](../packages/db/src/usage-metering.ts)).
+- A regra provisória da ADR-0044 marca como não faturáveis conclusões com timeout,
+  fonte externa indisponível ou falha interna ([`packages/core/src/billability.ts`](../packages/core/src/billability.ts)).
+  Ela não é a decisão comercial definitiva.
+- Cota hard é transacional com lock do tenant e bloqueia consumo acima de
+  `monthly_quota`. Cota soft aparece como indicador fixo de 80% em
+  `GET /v1/usage/quota`, sem notificação ou configuração por tenant.
+  `tenant_quota_audit` existe, mas não há endpoint/admin para alterar cotas com
+  auditoria.
+- `/v1/usage/consumption`, `/v1/usage/quota`, `/v1/usage/events` e
+  `/v1/usage/reconcile` existem com sessão/membership ou M2M
+  ([`apps/api/src/modules/usage/usage.routes.ts`](../apps/api/src/modules/usage/usage.routes.ts)).
+  Reconciliação é somente leitura, sob demanda e na mesma janela; não corrige nem
+  emite alarme automático.
+- `validation` e evento de uso se relacionam logicamente, mas não há FK em
+  `usage_event.validation_id`; a regra de conclusão é aplicada pelos callers.
+  Stats continuam derivando de `validation`, não de `usage_event`
+  ([`apps/api/src/modules/stats/stats.service.ts`](../apps/api/src/modules/stats/stats.service.ts)),
+  portanto podem divergir da cobrança.
+- O débito em wallet é idempotente, mas atualmente usa valor fixo de 1_000_000
+  micros e pode ser ignorado quando não há wallet/saldo, sem cobrança posterior
+  automática. Não é enforcement financeiro concluído
+  ([`packages/db/src/wallet.ts`](../packages/db/src/wallet.ts)).
 
-1. `kind` é texto livre (`'fast'`/`'deep'`) — não há vocabulário estável de
-   evento faturável.
-2. Não há chave de idempotência/unique em `usage_event`; concorrência ou retry
-   pode duplicar em cenários futuros.
-3. Não há noção de "evento faturável" separada de "tentativa": fonte
-   indisponível, reprocessamento e contestação não têm regra.
-4. Cotas/limites por tenant não existem; rate limit não é cota comercial.
-5. Stats e cobrança olham fontes diferentes, então podem divergir.
+#### Catálogo comercial — implementado ([PR #91](https://github.com/leandroruel/comprova-endereco-monorepo/pull/91))
 
-**Escopo**
+- `billingPlan` continua sendo a entidade de plano; `catalog_service` e
+  `billing_plan_service` descrevem serviços e sua associação N:N com planos
+  ([`packages/db/src/schemas/catalog.ts`](../packages/db/src/schemas/catalog.ts),
+  migration `0097_catalog.sql`).
+- Serviços têm cadastro, edição, detalhes, arquivamento e reativação. Planos têm
+  preço por período, moeda (`BRL`/`USD`/`EUR`), intervalo mensal/anual,
+  `intervalCount`, trial, validações incluídas, excedente, `debitMode` e flags.
+- Cada vínculo aceita `enabled`, `includedQuantity` e `maxUsage`. Serviços
+  arquivados não entram em novas associações, mas permanecem nos vínculos
+  existentes. `metadata` e `config` são preservados quando não editados.
+- A administração está em [`apps/dashboard/src/pages/Services.tsx`](../apps/dashboard/src/pages/Services.tsx)
+  e [`apps/dashboard/src/pages/Plans.tsx`](../apps/dashboard/src/pages/Plans.tsx),
+  com APIs protegidas por `requireAdmin` e rotas frontend protegidas por
+  `ADMIN_PAGES`. Testes cobrem domínio, API, autorização e páginas.
+- Alterações de preço/moeda/intervalo criam novo Stripe Price e arquivam o
+  anterior, sem cancelar assinaturas. Associações concorrentes usam fingerprint,
+  lock do plano e compensação de Product/Price em falhas tardias
+  ([`packages/billing-core/src/plan.service.ts`](../packages/billing-core/src/plan.service.ts)).
+- **Limite:** esse catálogo não ativa billing para nenhuma organização e não
+  representa contratação, invoice ou payment.
 
-- Definir o evento canônico (por consulta concluída? por documento? por fonte?)
-  e documentar as regras de não cobrança.
-- Evoluir `usage_event` de forma aditiva: vocabulário de `kind`, chave de
-  idempotência/unique, metadados de fonte/tentativa, flag de faturável.
-- Cota por tenant (soft/hard) com auditoria.
-- Consulta/exportação de uso reconciliável com `validation`.
-- Alarme de divergência entre `usage_event` e consultas concluídas.
+#### Stripe e financeiro — parcial
 
-**Fora de escopo**
+- A organização/tenant é a entidade comercial cliente. Não há Customer local
+  duplicado: `tenant.stripeCustomerId` guarda a referência externa
+  ([`packages/db/src/schemas/tenancy.ts`](../packages/db/src/schemas/tenancy.ts)).
+- `CustomerService.ensureCustomer()` reutiliza/atualiza o Customer Stripe.
+  `SubscriptionService.activateBilling()` valida plano ativo, garante Customer,
+  cria a Subscription com `allow_incomplete` e persiste `tenantSubscription`
+  ([`packages/billing-core/src/customer.service.ts`](../packages/billing-core/src/customer.service.ts),
+  [`packages/billing-core/src/subscription.service.ts`](../packages/billing-core/src/subscription.service.ts)).
+  Esses métodos não são chamados por uma rota administrativa ou UI.
+- `invoice`, `payment` e `tenantSubscription` existem, mas isso não fecha um
+  ledger completo. `InvoiceService` sincroniza invoices/payments e itens, sem
+  conciliação automática entre uso, wallet e Stripe
+  ([`packages/billing-core/src/invoice.service.ts`](../packages/billing-core/src/invoice.service.ts)).
+- `POST /v1/billing/webhooks` valida assinatura sobre raw body e processa somente
+  `subscription.created/updated/canceled/trial_will_end`,
+  `invoice.created/finalized/paid/payment_failed`,
+  `payment_intent.succeeded/payment_failed` e `payment_method.attached`
+  ([`apps/api/src/modules/billing/billing.routes.ts`](../apps/api/src/modules/billing/billing.routes.ts),
+  [`packages/billing-core/src/subscription.service.ts`](../packages/billing-core/src/subscription.service.ts)).
+  Não há suporte genérico para todos os eventos Stripe.
+- O webhook usa claim idempotente por provider/event ID, persistência de
+  processado/erro, retry e resolução do tenant pelo Customer do provider
+  ([ADR-0046](adr/0046-provider-webhook-event-sem-rls-por-tenant.md)).
+- Prices podem ser ativados/arquivados com testes específicos; arquivar Price não
+  cancela Subscription ([`packages/billing-stripe/src/stripe-provider.test.ts`](../packages/billing-stripe/src/stripe-provider.test.ts)).
+- Franquia, excedente, `strict`/`grace`, trial e status de pagamento ainda não
+  controlam entitlement ou execução de validações. Não há produção usando
+  `reportUsage`, cobrança metered do excedente, nem reconciliação periódica
+  Stripe ↔ banco local.
 
-- Gateway de pagamento, nota fiscal, tabela de preços (decisão comercial).
-- Rate limit de proteção (já existe; não é cota).
+#### Correção das afirmações anteriores
 
-**Critérios de conclusão**
+| Afirmação obsoleta                     | Estado atual                                                                                       |
+| -------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| "Ledger/fatura não existe"             | Wallet, `invoice` e `payment` existem; a cobrança/reconciliação completa continua parcial.         |
+| "Cotas/limites por tenant não existem" | Cota hard está implementada; cota soft é indicador parcial e administração auditada está pendente. |
+| "Não há chave de idempotência"         | Existem `usage_event_idempotency` e `usage_billing_unit` para replay e identidade comercial.       |
+| "Não existe vocabulário faturável"     | `event_type`, `billable` e `source` existem; a unidade definitiva continua aberta.                 |
+| "Não há gateway de pagamento"          | Stripe é o provider inicial; ativação completa, excedente e gestão financeira continuam pendentes. |
 
-- Teste de concorrência: duas requisições simultâneas com a mesma
-  `idempotency-key` geram um evento. → Implementado e testado
-  (`usage-metering.int.test.ts`).
-- Reprocessamento e replay não geram evento. → Implementado e testado.
-- Consulta de reconciliação bate com `validation` para uma janela. →
-  Implementado (`/v1/usage/reconcile`) e testado.
-- Regra de fonte indisponível documentada e testada. → Implementada
-  (ADR-0044 §3b, `hasExternalUnavailability`) e testada.
-- Unidade de cobrança declarada (mesmo que a decisão seja "pendente" e o evento
-  use uma unidade provisória). → Declarada: "validação concluída faturável",
-  com a decisão definitiva pendente.
+#### Etapa seguinte — Contratação administrativa de planos por organizações existentes
 
-**Riscos**
+**Objetivo:** permitir que um administrador associe um plano ativo a uma
+organização já cadastrada, ativando billing pelos serviços de domínio existentes,
+sem duplicar entidades ou tabelas.
 
-- Cobrar por tentativa desalinhado com valor percebido; cobrar por validação
-  quando o cliente faz polling.
-- Migração de `usage_event` particionada exige cuidado.
-- Unidade de cobrança fechada cedo demais pode distorcer o produto.
+**Escopo inicial:**
 
-**Decisões abertas**
+1. API administrativa global para listar, buscar e detalhar organizações, separada
+   de membership de `verifier_user` e protegida por `requireAdmin`. A atual
+   `GET /v1/organizations` lista apenas organizações do usuário autenticado e não
+   atende esse requisito.
+2. Visualização dos dados comerciais da organização e do estado atual de
+   Customer/Subscription.
+3. API administrativa para ativar billing, com `CustomerService.ensureCustomer()`
+   e `SubscriptionService.activateBilling()`.
+4. Seleção de plano ativo com provider Price válido e coleta de contato de
+   cobrança: email, razão social, CNPJ e endereço.
+5. Contexto transacional/RLS correto para todas as escritas do tenant e retorno do
+   status real da assinatura (`incomplete`, `trialing`, `active`, etc.), sem
+   apresentar `allow_incomplete` como ativação garantida.
+6. Política explícita contra assinaturas duplicadas, idempotência e recuperação de
+   falhas entre Stripe e banco local.
+7. Snapshot explícito de preço e moeda contratados em `tenantSubscription`, sem
+   depender dos defaults zero/BRL.
+8. Interface administrativa para selecionar organização e plano e exibir o estado
+   resultante, reutilizando o catálogo já implementado.
+9. Testes unitários e de integração com a role real `app_user`, cobrindo RLS,
+   duplicidade, provider falhando e reconciliação do resultado.
 
-- Unidade de cobrança: consulta, validation, documento único, fonte consultada
-  ou relatório.
-- Fonte indisponível é faturável? Recomendação: **não**.
-- Revalidação do mesmo documento em 30 dias é nova cobrança?
-- Quem é o "cliente" no dashboard se todos usam a mesma API key? (ver F6)
+**Fora do escopo inicial:** checkout self-service, portal do cliente,
+upgrade/downgrade avançado, cancelamento/pausa/retomada pela interface, gestão
+financeira completa, reconciliação periódica e novos gateways.
+
+**Decisões abertas que continuam sem ADR novo:** unidade definitiva de cobrança,
+preço/tabela comercial, regras de excedente, falha de pagamento/dunning,
+assinaturas incompletas e expiração, trial/entitlement, conversão para pago e
+recuperação de subscriptions criadas no provider mas ausentes localmente. A
+compensação já usada para atualizar planos não resolve, sozinha, a recuperação da
+ativação de subscriptions.
+
+---
+
+## Fase 4 — Fluxo do titular e atualização (P1/P2)
 
 ---
 
@@ -1278,11 +1373,13 @@ Não confundir "SSI" com "credencial":
 | Contrato de verificador + taxonomia     | F1.3/F2 | Implementado; evita "booleano mágico" e duplicação                                                                                                 |
 | Verificação do documento contra o claim | F1.3    | **Entregue**; fecha a etapa de extração                                                                                                            |
 | Policy/scoring por dimensões            | F3      | **Primeiro slice entregue**; evolução por tenant pendente                                                                                          |
-| Fluxo comercial e cobrança por consulta | F3      | F3.3 entregue (PR #63); unidade de cobrança definitiva e tabela de preços em decisão comercial                                                     |
+| Fluxo comercial e cobrança por consulta | F3      | Medição entregue (PR #63); catálogo implementado (PR #91); contratação administrativa por organização e unidade/tabela de preços pendentes         |
 | Fluxo do titular por link seguro        | F4      | F4.1 entregue (interface pública, consentimento, upload, acompanhamento); F4.2/F4.3 entregues (intake, token, processamento, vínculo à Validation) |
 | Credencial como saída                   | F5      | Parcialmente entregue; kit/produto ainda evolui                                                                                                    |
 | Guarda de fetch (SSRF real)             | F0      | Entregue; expansão/hardening operacional continua                                                                                                  |
 | Medição faturável                       | F3      | **Entregue (PR #63)**; unidade de cobrança definitiva e tabela de preços em decisão comercial                                                      |
+| Catálogo comercial administrativo       | F3      | **Implementado (PR #91)**; serviços, planos e associação N:N protegidos por admin                                                                  |
+| Contratação administrativa de planos    | F3      | **Próxima etapa**; organizações globais, ativação de Customer/Subscription, RLS, idempotência e estado da assinatura                               |
 | Expansão de fontes (NFAg-e etc.)        | F7      | Futuro; adaptadores, não novos domínios                                                                                                            |
 
 ## Decisões de produto em aberto
@@ -1304,6 +1401,16 @@ Não confundir "SSI" com "credencial":
    expor PII?
 10. **Atualização**: nova consulta faturável ou continuidade da consulta
     original?
+11. **Excedente**: hard stop, grace paga ou cobrança metered; como franquia e
+    `overagePriceMicros` devem afetar execução e invoice.
+12. **Pagamento falhou**: retry/dunning, período de grace, suspensão e efeito
+    sobre uso já entregue.
+13. **Assinatura incompleta**: confirmação/3DS, expiração, retry e se o tenant
+    pode consumir enquanto estiver `incomplete`.
+14. **Trial e ativação**: franquia gratuita, cobrança durante trial, conversão
+    para pago e excedente.
+15. **Recuperação Stripe ↔ local**: reconciliação periódica, eventos fora de
+    ordem e subscriptions criadas no provider sem registro local.
 
 ## F0.2 — entregue (2026-10-22)
 
@@ -1338,4 +1445,4 @@ entendimento do comprovante, com `evidence_analysis` append-only e idempotente
 consulta real NF3-e SVRS para RS/SP entregues; cobertura adicional, cache,
 métricas e hardening continuam no backlog.
 
-**Próximo passo:** a decisão comercial sobre a unidade de cobrança e a tabela de preços permanece aberta (ADR-0044). O checklist de produção do P0 está concluído.
+**Próximo passo:** contratação administrativa de planos por organizações existentes, reutilizando o catálogo e os serviços de domínio, com RLS correto, idempotência e estado real da assinatura. A unidade de cobrança e a tabela de preços permanecem abertas (ADR-0044); o checklist de produção do P0 está concluído.
