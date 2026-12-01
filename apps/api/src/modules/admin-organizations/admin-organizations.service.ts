@@ -39,14 +39,15 @@ const iso = (value: Date | string): string =>
   value instanceof Date ? value.toISOString() : new Date(value).toISOString()
 const optionalIso = (value: Date | string | null): string | null => (value === null ? null : iso(value))
 const escapeLike = (value: string): string => value.replace(/[\\%_]/g, (char) => `\\${char}`)
-const currentPeriodStart = sql`date_trunc('month', transaction_timestamp())`
-const nextPeriodStart = sql`date_trunc('month', transaction_timestamp()) + interval '1 month'`
+const currentPeriodStart = sql`date_trunc('month', transaction_timestamp() AT TIME ZONE 'UTC')`
+const nextPeriodStart = sql`date_trunc('month', transaction_timestamp() AT TIME ZONE 'UTC') + interval '1 month'`
 
-const selectedSubscription = sql`
+const selectedSubscription = (tenantId: string | ReturnType<typeof sql>) => sql`
   SELECT DISTINCT ON (tenant_id)
     tenant_id, subscription_id AS id, plan_id, status, period_start, period_end, current_period_start,
     current_period_end, trial_start, trial_end, canceled_at, created_at
   FROM tenant_subscription
+  WHERE tenant_id = ${tenantId}
   ORDER BY tenant_id,
     CASE WHEN status IN ('active', 'trialing', 'incomplete', 'past_due', 'paused', 'unpaid') THEN 0 ELSE 1 END,
     created_at DESC
@@ -78,7 +79,7 @@ const listOrganizations = async (
   const [countRow] = await db.execute<{ readonly total: number }>(sql`
     SELECT count(*)::int AS total
     FROM tenant t
-    LEFT JOIN LATERAL (${selectedSubscription}) selected ON selected.tenant_id = t.tenant_id
+    LEFT JOIN LATERAL (${selectedSubscription(sql.raw('t.tenant_id'))}) selected ON selected.tenant_id = t.tenant_id
     LEFT JOIN billing_plan bp ON bp.plan_id = selected.plan_id
     WHERE ${and(...conditions)}
   `)
@@ -101,17 +102,16 @@ const listOrganizations = async (
       COALESCE(usage.units, 0)::int AS "usageUnits",
       COALESCE(usage.event_count, 0)::int AS "usageEventCount"
     FROM tenant t
-    LEFT JOIN LATERAL (${selectedSubscription}) selected ON selected.tenant_id = t.tenant_id
+    LEFT JOIN LATERAL (${selectedSubscription(sql.raw('t.tenant_id'))}) selected ON selected.tenant_id = t.tenant_id
     LEFT JOIN billing_plan bp ON bp.plan_id = selected.plan_id
     LEFT JOIN LATERAL (
       SELECT
-        tenant_id,
         SUM(units) FILTER (WHERE billable) AS units,
         COUNT(*) AS event_count
       FROM usage_event
-      WHERE occurred_at >= ${currentPeriodStart} AND occurred_at < ${nextPeriodStart}
-      GROUP BY tenant_id
-    ) usage ON usage.tenant_id = t.tenant_id
+      WHERE tenant_id = t.tenant_id
+        AND occurred_at >= ${currentPeriodStart} AND occurred_at < ${nextPeriodStart}
+    ) usage ON true
     WHERE ${and(...conditions)}
     ORDER BY t.created_at DESC, t.tenant_id ASC
     LIMIT ${query.pageSize} OFFSET ${(query.page - 1) * query.pageSize}
@@ -196,14 +196,14 @@ const getUsage = async (
     readonly eventCount: number
   }>(sql`
     SELECT
-      date_trunc('month', occurred_at) AS "periodStart",
+      date_trunc('month', occurred_at AT TIME ZONE 'UTC') AS "periodStart",
       COALESCE(sum(units) FILTER (WHERE billable), 0)::int AS units,
       count(*)::int AS "eventCount"
     FROM usage_event
     WHERE tenant_id = ${tenantId}
       AND occurred_at >= ${periodStart.toISOString()}
       AND occurred_at < ${periodEnd.toISOString()}
-    GROUP BY date_trunc('month', occurred_at)
+    GROUP BY date_trunc('month', occurred_at AT TIME ZONE 'UTC')
     ORDER BY "periodStart" ASC
   `)
 
@@ -267,15 +267,28 @@ const getUsage = async (
 }
 
 const getFinance = async (db: Db, tenantId: string): Promise<AdminFinance> => {
-  const [summary] = await db.execute<{
+  const totals = await db.execute<{
+    readonly currency: string
     readonly totalInvoicedMicros: number
     readonly totalPaidMicros: number
+    readonly totalPendingMicros: number
+  }>(sql`
+    SELECT
+      currency,
+      COALESCE(sum(amount_due_micros), 0) AS "totalInvoicedMicros",
+      COALESCE(sum(amount_paid_micros), 0) AS "totalPaidMicros",
+      COALESCE(sum(amount_due_micros - amount_paid_micros) FILTER (WHERE status IN ('open', 'pending')), 0) AS "totalPendingMicros"
+    FROM invoice
+    WHERE tenant_id = ${tenantId}
+    GROUP BY currency
+    ORDER BY currency ASC
+  `)
+
+  const [counts] = await db.execute<{
     readonly openInvoicesCount: number
     readonly overdueInvoicesCount: number
   }>(sql`
     SELECT
-      COALESCE(sum(amount_due_micros), 0) AS "totalInvoicedMicros",
-      COALESCE(sum(amount_paid_micros), 0) AS "totalPaidMicros",
       count(*) FILTER (WHERE status = 'open')::int AS "openInvoicesCount",
       count(*) FILTER (WHERE status = 'open' AND due_date < transaction_timestamp())::int AS "overdueInvoicesCount"
     FROM invoice
@@ -309,28 +322,34 @@ const getFinance = async (db: Db, tenantId: string): Promise<AdminFinance> => {
     LIMIT 20
   `)
 
-  const payments = await db.execute<{
-    readonly id: string
-    readonly invoiceId: string | null
-    readonly status: string
-    readonly amountMicros: number
-    readonly currency: string
-    readonly paidAt: Date | null
-    readonly receiptUrl: string | null
-  }>(sql`
-    SELECT
-      payment_id AS id,
-      invoice_id AS "invoiceId",
-      status,
-      amount_micros AS "amountMicros",
-      currency,
-      paid_at AS "paidAt",
-      receipt_url AS "receiptUrl"
-    FROM payment
-    WHERE tenant_id = ${tenantId}
-    ORDER BY created_at DESC, payment_id DESC
-    LIMIT 100
-  `)
+  const payments =
+    invoices.length === 0
+      ? []
+      : await db.execute<{
+          readonly id: string
+          readonly invoiceId: string | null
+          readonly status: string
+          readonly amountMicros: number
+          readonly currency: string
+          readonly paidAt: Date | null
+          readonly receiptUrl: string | null
+        }>(sql`
+          SELECT
+            payment_id AS id,
+            invoice_id AS "invoiceId",
+            status,
+            amount_micros AS "amountMicros",
+            currency,
+            paid_at AS "paidAt",
+            receipt_url AS "receiptUrl"
+          FROM payment
+          WHERE tenant_id = ${tenantId}
+            AND invoice_id IN (${sql.join(
+              invoices.map((invoice) => sql`${invoice.id}`),
+              sql`, `,
+            )})
+          ORDER BY created_at DESC, payment_id DESC
+        `)
 
   const paymentsByInvoice = Array.from(payments).reduce<Record<string, Array<(typeof payments)[number]>>>(
     (groups, payment) => ({
@@ -339,15 +358,15 @@ const getFinance = async (db: Db, tenantId: string): Promise<AdminFinance> => {
     }),
     {},
   )
-  const totalInvoicedMicros = Number(summary?.totalInvoicedMicros ?? 0)
-  const totalPaidMicros = Number(summary?.totalPaidMicros ?? 0)
-
   return {
-    totalInvoicedMicros,
-    totalPaidMicros,
-    totalPendingMicros: totalInvoicedMicros - totalPaidMicros,
-    openInvoicesCount: Number(summary?.openInvoicesCount ?? 0),
-    overdueInvoicesCount: Number(summary?.overdueInvoicesCount ?? 0),
+    totals: totals.map((total) => ({
+      currency: total.currency,
+      totalInvoicedMicros: Number(total.totalInvoicedMicros),
+      totalPaidMicros: Number(total.totalPaidMicros),
+      totalPendingMicros: Number(total.totalPendingMicros),
+    })),
+    openInvoicesCount: Number(counts?.openInvoicesCount ?? 0),
+    overdueInvoicesCount: Number(counts?.overdueInvoicesCount ?? 0),
     invoices: invoices.map((invoice) => ({
       id: invoice.id,
       number: invoice.number,
@@ -410,7 +429,7 @@ const getSubscription = async (db: Db, tenantId: string): Promise<AdminSubscript
       bp.interval,
       bp.interval_count AS "intervalCount",
       bp.trial_period_days AS "trialPeriodDays"
-    FROM (${selectedSubscription}) selected
+    FROM (${selectedSubscription(tenantId)}) selected
     INNER JOIN billing_plan bp ON bp.plan_id = selected.plan_id
     WHERE selected.tenant_id = ${tenantId}
     LIMIT 1

@@ -27,6 +27,10 @@ export const AdminUsagePeriodQuery = z
     periodStart: z.iso.datetime().optional(),
     periodEnd: z.iso.datetime().optional(),
   })
+  .refine((value) => value.periodEnd === undefined || value.periodStart !== undefined, {
+    message: 'periodEnd exige periodStart',
+    path: ['periodEnd'],
+  })
   .refine(
     (value) =>
       value.periodStart === undefined ||
@@ -126,9 +130,14 @@ export const AdminSubscription = z.object({
 export type AdminSubscription = z.infer<typeof AdminSubscription>
 
 export const AdminFinance = z.object({
-  totalInvoicedMicros: z.number(),
-  totalPaidMicros: z.number(),
-  totalPendingMicros: z.number(),
+  totals: z.array(
+    z.object({
+      currency: z.string(),
+      totalInvoicedMicros: z.number(),
+      totalPaidMicros: z.number(),
+      totalPendingMicros: z.number(),
+    }),
+  ),
   openInvoicesCount: z.number().int().nonnegative(),
   overdueInvoicesCount: z.number().int().nonnegative(),
   invoices: z.array(

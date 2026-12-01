@@ -334,6 +334,11 @@ export default function OrganizationsPage({
             >
               Cadastrar organização
             </Button>
+            {total > 0 && page > 1 && (
+              <div className="mt-4 w-full">
+                <Pagination page={page} totalPages={totalPages} onChange={setPage} />
+              </div>
+            )}
           </div>
         ) : (
           <>

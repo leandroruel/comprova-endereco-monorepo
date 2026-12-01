@@ -832,10 +832,15 @@ export interface AdminInvoiceDto {
   readonly payments: AdminInvoicePaymentDto[]
 }
 
-export interface AdminFinanceDto {
+export interface AdminFinanceTotalDto {
+  readonly currency: string
   readonly totalInvoicedMicros: number
   readonly totalPaidMicros: number
   readonly totalPendingMicros: number
+}
+
+export interface AdminFinanceDto {
+  readonly totals: AdminFinanceTotalDto[]
   readonly openInvoicesCount: number
   readonly overdueInvoicesCount: number
   readonly invoices: AdminInvoiceDto[]

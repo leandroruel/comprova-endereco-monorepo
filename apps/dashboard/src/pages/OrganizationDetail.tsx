@@ -36,7 +36,7 @@ const formatMoney = (micros: number | null, currency: string): string =>
     : new Intl.NumberFormat('pt-BR', { style: 'currency', currency }).format(micros / 1_000_000)
 
 const formatPeriod = (value: string): string =>
-  new Date(value).toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' })
+  new Date(value).toLocaleDateString('pt-BR', { month: 'long', year: 'numeric', timeZone: 'UTC' })
 
 function SubscriptionBadge({ status }: { readonly status: AdminSubscriptionStatus }) {
   return (
@@ -106,12 +106,12 @@ function UsageSection({ usage }: { readonly usage: AdminUsageDto }) {
           </dl>
 
           <div>
-            <h3 className="mb-2 text-body-medium text-text-primary">Consumo por serviço</h3>
+            <h3 className="mb-2 text-body-medium text-text-primary">Consumo por fonte</h3>
             <div className="overflow-hidden rounded-xl border border-border-table">
               <table className="w-full text-body-regular">
                 <thead className="bg-background-secondary-default text-caption-1-semibold text-text-tertiary">
                   <tr>
-                    <th className="px-3 py-2 text-start">Serviço</th>
+                    <th className="px-3 py-2 text-start">Fonte</th>
                     <th className="px-3 py-2 text-end">Unidades</th>
                     <th className="px-3 py-2 text-end">Eventos</th>
                   </tr>
@@ -157,7 +157,7 @@ function UsageSection({ usage }: { readonly usage: AdminUsageDto }) {
                   <tr>
                     <th className="px-3 py-2 text-start">Data</th>
                     <th className="px-3 py-2 text-start">Tipo</th>
-                    <th className="px-3 py-2 text-start">Serviço</th>
+                    <th className="px-3 py-2 text-start">Fonte</th>
                     <th className="px-3 py-2 text-end">Unidades</th>
                     <th className="px-3 py-2 text-end">Faturável</th>
                   </tr>
@@ -284,7 +284,9 @@ export default function OrganizationDetailPage({
                 >
                   <div>
                     <p className="text-body-medium text-text-primary">{member.name}</p>
-                    <p className="text-caption-1-semibold text-text-tertiary">{member.email}</p>
+                    <p className="text-caption-1-semibold text-text-tertiary" dir="ltr">
+                      {member.email}
+                    </p>
                   </div>
                   <Badge>{member.role}</Badge>
                 </li>
@@ -348,15 +350,26 @@ export default function OrganizationDetailPage({
       <UsageSection usage={usage} />
 
       <Section title="Financeiro">
-        <dl className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-          <Field label="Total faturado" value={formatMoney(finance.totalInvoicedMicros, 'BRL')} />
-          <Field label="Total pago" value={formatMoney(finance.totalPaidMicros, 'BRL')} />
-          <Field label="Pendente" value={formatMoney(finance.totalPendingMicros, 'BRL')} />
-          <Field
-            label="Invoices abertas / vencidas"
-            value={`${finance.openInvoicesCount} / ${finance.overdueInvoicesCount}`}
-          />
-        </dl>
+        {finance.totals.map((total) => (
+          <dl key={total.currency} className="grid grid-cols-2 gap-4 sm:grid-cols-4">
+            <Field
+              label={`Total faturado (${total.currency})`}
+              value={formatMoney(total.totalInvoicedMicros, total.currency)}
+            />
+            <Field
+              label={`Total pago (${total.currency})`}
+              value={formatMoney(total.totalPaidMicros, total.currency)}
+            />
+            <Field
+              label={`Pendente (${total.currency})`}
+              value={formatMoney(total.totalPendingMicros, total.currency)}
+            />
+            <Field
+              label="Invoices abertas / vencidas"
+              value={`${finance.openInvoicesCount} / ${finance.overdueInvoicesCount}`}
+            />
+          </dl>
+        ))}
         {finance.invoices.length === 0 ? (
           <p className="text-body-regular text-text-secondary">Nenhuma invoice registrada.</p>
         ) : (

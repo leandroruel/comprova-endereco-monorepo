@@ -4,12 +4,6 @@ import type { AdminOrganizationsDeps } from './admin-organizations.service.js'
 import { makeAdminOrganizationsService } from './admin-organizations.service.js'
 import type { AdminOrganizationsQuery, AdminUsagePeriodQuery } from './admin-organizations.schema.js'
 
-const internalError = (reply: FastifyReply) =>
-  reply
-    .code(500)
-    .type(PROBLEM_CONTENT_TYPE)
-    .send(problem(500, 'ADMIN_ORGANIZATIONS_QUERY_FAILED', 'Falha ao consultar organizações'))
-
 const notFound = (reply: FastifyReply) =>
   reply
     .code(404)
@@ -20,33 +14,19 @@ export const makeAdminOrganizationsController = (deps: AdminOrganizationsDeps) =
   const service = makeAdminOrganizationsService(deps)
 
   return {
-    list: async (query: AdminOrganizationsQuery, reply: FastifyReply) => {
-      try {
-        return reply.send(await service.list(query))
-      } catch (error) {
-        reply.log.error({ err: error }, 'Admin organizations list failed')
-        return internalError(reply)
-      }
-    },
+    // Erros de consulta sobem ao error handler central, que registra a causa
+    // com o logger real e mantém a resposta Problem+JSON.
+    list: async (query: AdminOrganizationsQuery, reply: FastifyReply) =>
+      reply.send(await service.list(query)),
 
     detail: async (tenantId: string, reply: FastifyReply) => {
-      try {
-        const detail = await service.detail(tenantId)
-        return detail === null ? notFound(reply) : reply.send(detail)
-      } catch (error) {
-        reply.log.error({ err: error }, 'Admin organization detail failed')
-        return internalError(reply)
-      }
+      const detail = await service.detail(tenantId)
+      return detail === null ? notFound(reply) : reply.send(detail)
     },
 
     usage: async (tenantId: string, query: AdminUsagePeriodQuery, reply: FastifyReply) => {
-      try {
-        const usage = await service.usage(tenantId, query)
-        return usage === null ? notFound(reply) : reply.send({ usage })
-      } catch (error) {
-        reply.log.error({ err: error }, 'Admin organization usage failed')
-        return internalError(reply)
-      }
+      const usage = await service.usage(tenantId, query)
+      return usage === null ? notFound(reply) : reply.send({ usage })
     },
   }
 }

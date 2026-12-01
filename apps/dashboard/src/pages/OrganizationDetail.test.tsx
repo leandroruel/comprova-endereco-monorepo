@@ -101,9 +101,14 @@ const makeDetail = (
     ],
   },
   finance: {
-    totalInvoicedMicros: 50_000,
-    totalPaidMicros: 20_000,
-    totalPendingMicros: 30_000,
+    totals: [
+      {
+        currency: 'BRL',
+        totalInvoicedMicros: 50_000,
+        totalPaidMicros: 20_000,
+        totalPendingMicros: 30_000,
+      },
+    ],
     openInvoicesCount: 1,
     overdueInvoicesCount: 1,
     invoices: [
@@ -163,6 +168,8 @@ describe('OrganizationDetailPage', () => {
     await expect.element(page.getByText('Alpha Corp Ltda', { exact: true })).toBeVisible()
     await expect.element(page.getByText('Membro Alpha', { exact: true })).toBeVisible()
     await expect.element(page.getByText('Plano Pro', { exact: true })).toBeVisible()
+    await expect.element(page.getByText('Consumo por fonte', { exact: true })).toBeVisible()
+    await expect.element(page.getByText(/novembro de 2026/).first()).toBeVisible()
     await expect.element(page.getByText('Validação de endereço', { exact: true })).toBeVisible()
     await expect.element(page.getByText('12', { exact: true }).first()).toBeVisible()
     await expect.element(page.getByText(/12[.,]0%/)).toBeVisible()
@@ -185,6 +192,7 @@ describe('OrganizationDetailPage', () => {
       finance: {
         ...makeDetail().finance,
         invoices: [],
+        totals: [],
       },
     })
     mockFetch(({ method, path }) => {

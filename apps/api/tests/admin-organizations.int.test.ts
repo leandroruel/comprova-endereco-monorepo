@@ -17,6 +17,8 @@ const SUB_OLD = 'abababab-abab-4bab-8bab-abababababab'
 const SUB_ACTIVE = 'cdcdcdcd-cdcd-4dcd-8dcd-cdcdcdcdcdcd'
 const INVOICE_OPEN = 'efefefef-efef-4fef-8fef-efefefefefef'
 const INVOICE_PAID = 'fafafafa-fafa-4faf-8faf-fafafafafafa'
+const INVOICE_VOID = 'acacacac-acac-4aca-8aca-acacacacacac'
+const INVOICE_USD = 'bcbcbcbc-bcbc-4bcb-8bcb-bcbcbcbcbcbc'
 
 const db = await startTestDb()
 await runMigrations({ adminUrl: db.adminUrl, rolePassword: TEST_APP_DB_PASSWORD })
@@ -25,6 +27,8 @@ const testRedis = await startTestRedis()
 const redis = new Redis(testRedis.url)
 await adminPool.db.execute(sql`GRANT USAGE ON SCHEMA public TO app_user`)
 await adminPool.db.execute(sql`GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO app_user`)
+// Força uma sessão não-UTC para provar que os buckets permanecem em UTC.
+await adminPool.db.execute(sql`SET TIME ZONE 'America/Sao_Paulo'`)
 
 await adminPool.db.execute(sql`
   INSERT INTO tenant (tenant_id, name, legal_name, document, status, monthly_quota, created_at)
@@ -74,7 +78,9 @@ await adminPool.db.execute(sql`
     amount_due_micros, amount_paid_micros, due_date, provider_name, provider_invoice_id, created_at
   ) VALUES
     (${INVOICE_OPEN}, ${ORG_A}, 'in_open', 'open', '2026-11-01T00:00:00Z', '2026-12-01T00:00:00Z', 'BRL', 50000, 20000, '2026-01-01T00:00:00Z', 'stripe', 'in_open_provider', '2026-11-01T00:00:00Z'),
-    (${INVOICE_PAID}, ${ORG_A}, 'in_paid', 'paid', '2026-10-01T00:00:00Z', '2026-11-01T00:00:00Z', 'BRL', 10000, 10000, '2026-10-15T00:00:00Z', 'stripe', 'in_paid_provider', '2026-10-01T00:00:00Z')
+    (${INVOICE_PAID}, ${ORG_A}, 'in_paid', 'paid', '2026-10-01T00:00:00Z', '2026-11-01T00:00:00Z', 'BRL', 10000, 10000, '2026-10-15T00:00:00Z', 'stripe', 'in_paid_provider', '2026-10-01T00:00:00Z'),
+    (${INVOICE_VOID}, ${ORG_A}, 'in_void', 'void', '2026-11-01T00:00:00Z', '2026-12-01T00:00:00Z', 'BRL', 99999, 0, NULL, 'stripe', 'in_void_provider', '2026-11-01T00:00:00Z'),
+    (${INVOICE_USD}, ${ORG_A}, 'in_usd', 'open', '2026-11-01T00:00:00Z', '2026-12-01T00:00:00Z', 'USD', 7000, 2000, '2026-12-15T00:00:00Z', 'stripe', 'in_usd_provider', '2026-11-01T00:00:00Z')
 `)
 await adminPool.db.execute(sql`
   INSERT INTO payment (
@@ -297,20 +303,35 @@ describe('Admin organizations API', () => {
     const res = await adminGet(`/v1/admin/organizations/${ORG_A}`)
     const { finance } = res.json() as {
       finance: {
-        totalInvoicedMicros: number
-        totalPaidMicros: number
-        totalPendingMicros: number
+        totals: Array<{
+          currency: string
+          totalInvoicedMicros: number
+          totalPaidMicros: number
+          totalPendingMicros: number
+        }>
         openInvoicesCount: number
         overdueInvoicesCount: number
         invoices: Array<{ payments: unknown[] }>
       }
     }
-    expect(finance.totalInvoicedMicros).toBe(60000)
-    expect(finance.totalPaidMicros).toBe(30000)
-    expect(finance.totalPendingMicros).toBe(30000)
-    expect(finance.openInvoicesCount).toBe(1)
+    expect(finance.totals).toEqual([
+      {
+        currency: 'BRL',
+        // Void entra no faturado histórico, mas nunca no pendente cobrável.
+        totalInvoicedMicros: 159999,
+        totalPaidMicros: 30000,
+        totalPendingMicros: 30000,
+      },
+      {
+        currency: 'USD',
+        totalInvoicedMicros: 7000,
+        totalPaidMicros: 2000,
+        totalPendingMicros: 5000,
+      },
+    ])
+    expect(finance.openInvoicesCount).toBe(2)
     expect(finance.overdueInvoicesCount).toBe(1)
-    expect(finance.invoices).toHaveLength(2)
+    expect(finance.invoices).toHaveLength(4)
     expect(finance.invoices.some((invoice) => invoice.payments.length === 1)).toBe(true)
   })
 
@@ -322,6 +343,10 @@ describe('Admin organizations API', () => {
           `/v1/admin/organizations/${ORG_A}/usage?periodStart=2026-02-01T00:00:00.000Z&periodEnd=2026-01-01T00:00:00.000Z`,
         )
       ).statusCode,
+    ).toBe(400)
+    expect(
+      (await adminGet(`/v1/admin/organizations/${ORG_A}/usage?periodEnd=2026-01-01T00:00:00.000Z`))
+        .statusCode,
     ).toBe(400)
   })
 })

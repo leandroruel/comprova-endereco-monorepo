@@ -151,6 +151,24 @@ describe('OrganizationsPage', () => {
     await expect.element(page.getByText('página 2 de 2', { exact: false })).toBeVisible()
   })
 
+  it('mantém a navegação disponível quando uma página fica vazia', async () => {
+    mockFetch(
+      vi
+        .fn()
+        .mockImplementationOnce(() =>
+          jsonResponse({ ...listResponse([makeOrganization()], 40), pageSize: 1 }),
+        )
+        .mockImplementation(() => jsonResponse({ organizations: [], total: 40, page: 2, pageSize: 1 })),
+    )
+
+    await renderPage()
+    await expect.element(page.getByText('Alpha Corp', { exact: true })).toBeVisible()
+    await page.getByRole('button', { name: 'Next', exact: true }).click()
+
+    await expect.element(page.getByText('Nenhuma organização encontrada')).toBeVisible()
+    await expect.element(page.getByRole('button', { name: 'Previous', exact: true })).toBeEnabled()
+  })
+
   it('apresenta estado sem resultados', async () => {
     mockFetch(commonRoutes(listResponse([], 0)))
 
