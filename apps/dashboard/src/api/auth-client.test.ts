@@ -1,4 +1,17 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
+import { resolveAdminAuthBaseUrl } from './auth-base-url'
+
+describe('resolveAdminAuthBaseUrl — proxy de produção', () => {
+  it('ignora localhost herdado do .env local em produção', async () => {
+    expect(resolveAdminAuthBaseUrl('http://localhost:3000/v1/auth/admin', true)).toBe('')
+  })
+
+  it('preserva a URL de auth localhost durante desenvolvimento', async () => {
+    expect(resolveAdminAuthBaseUrl('http://localhost:3000/v1/auth/admin', false)).toBe(
+      'http://localhost:3000/v1/auth/admin',
+    )
+  })
+})
 
 /**
  * Teste que reproduz o "404 silencioso" no login do dashboard admin.
@@ -30,6 +43,8 @@ describe('authClient real com fetch mockado (reprodução do 404)', () => {
 
   beforeEach(() => {
     mockFetch.mockClear()
+    // O cenário testa a ausência da variável, não o valor do .env da máquina.
+    vi.stubEnv('VITE_DASHBOARD_ADMIN_AUTH_URL', '')
 
     // Simula ambiente de navegador
     Object.defineProperty(globalThis, 'window', {
@@ -46,6 +61,7 @@ describe('authClient real com fetch mockado (reprodução do 404)', () => {
   })
 
   afterEach(() => {
+    vi.unstubAllEnvs()
     // Restaura o fetch original (se houver) e remove o window mockado
     ;(globalThis as unknown as { fetch?: typeof fetch }).fetch = undefined
     ;(globalThis as unknown as { window?: Window }).window = undefined

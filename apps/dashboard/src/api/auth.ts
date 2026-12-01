@@ -1,4 +1,5 @@
 import { createAuthClient } from 'better-auth/react'
+import { resolveAdminAuthBaseUrl } from './auth-base-url'
 
 /**
  * Resolve a base URL do cliente de auth do dashboard admin.
@@ -10,28 +11,13 @@ import { createAuthClient } from 'better-auth/react'
  * Em desenvolvimento (localhost), usamos a URL configurada ou vazio para
  * o proxy do Vite.
  */
-const resolveAdminAuthBaseUrl = (): string => {
-  const url = import.meta.env.VITE_DASHBOARD_ADMIN_AUTH_URL ?? ''
-  if (!url) return ''
-  // Em produção (não localhost), não usamos a URL configurada: as requisições
-  // de auth devem cair no mesmo domínio para serem interceptadas pelo Worker.
-  if (!url.includes('localhost')) {
-    return ''
-  }
-  try {
-    const parsed = new URL(url)
-    const hasAuthPath = /^\/v1\/auth\/(admin|verifier)/.test(parsed.pathname)
-    if (!hasAuthPath) {
-      return parsed.origin
-    }
-    return parsed.toString()
-  } catch {
-    return url
-  }
-}
+const adminAuthBaseUrl =
+  import.meta.env.MODE === 'production'
+    ? ''
+    : resolveAdminAuthBaseUrl(import.meta.env.VITE_DASHBOARD_ADMIN_AUTH_URL ?? '', false)
 
 export const authClient = createAuthClient({
-  baseURL: resolveAdminAuthBaseUrl(),
+  baseURL: adminAuthBaseUrl,
   // Requisições de auth caem em /api/auth/sign-in/email na mesma origem e
   // são interceptadas pelo Worker proxy (ou pelo proxy do Vite em dev).
   basePath: '/api/auth',
