@@ -16,7 +16,7 @@ services:
     plan: free
     runtime: docker
     dockerfilePath: apps/document-intelligence/Dockerfile
-    dockerContext: .
+    dockerContext: apps/document-intelligence
     envVars:
       - key: NODE_ENV
         value: production
