@@ -22,7 +22,10 @@ const toRecordedRequest = (input: string | URL | Request, init?: RequestInit): R
     typeof init?.body === 'string' && init.body !== '' ? (JSON.parse(init.body) as unknown) : undefined
   return {
     method,
-    path: `${url.pathname}${url.search}`,
+    // O proxy usa `/api` quando VITE_API_URL não está definido (CI/produção),
+    // enquanto o ambiente local pode usar base vazia. As rotas mockadas são as
+    // mesmas nos dois casos: normalize o prefixo antes de despachar/assertar.
+    path: `${url.pathname.replace(/^\/api(?=\/)/, '')}${url.search}`,
     ...(body !== undefined ? { body } : {}),
   }
 }
