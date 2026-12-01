@@ -31,11 +31,11 @@ await adminPool.db.execute(sql`GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA publ
 await adminPool.db.execute(sql`SET TIME ZONE 'America/Sao_Paulo'`)
 
 await adminPool.db.execute(sql`
-  INSERT INTO tenant (tenant_id, name, legal_name, document, status, monthly_quota, created_at)
+  INSERT INTO tenant (tenant_id, name, legal_name, document, status, onboarding_status, monthly_quota, created_at)
   VALUES
-    (${ORG_A}, 'Alpha Corp', 'Alpha Corp Ltda', '11111111000111', 'active', 100, '2026-09-01T00:00:00Z'),
-    (${ORG_B}, 'Beta Ltd', 'Beta Ltda', '22222222000122', 'pending', NULL, '2026-10-01T00:00:00Z'),
-    (${ORG_C}, 'Gamma S/A', NULL, NULL, 'suspended', NULL, '2026-11-01T00:00:00Z')
+    (${ORG_A}, 'Alpha Corp', 'Alpha Corp Ltda', '11111111000111', 'active', 'completed', 100, '2026-09-01T00:00:00Z'),
+    (${ORG_B}, 'Beta Ltd', 'Beta Ltda', '22222222000122', 'pending', 'pending', NULL, '2026-10-01T00:00:00Z'),
+    (${ORG_C}, 'Gamma S/A', NULL, NULL, 'suspended', 'suspended', NULL, '2026-11-01T00:00:00Z')
 `)
 await adminPool.db.execute(sql`
   INSERT INTO billing_plan (
@@ -70,7 +70,12 @@ await adminPool.db.execute(sql`
   VALUES
     (${randomUUID()}, ${ORG_A}, transaction_timestamp(), 'usage_event', 'validation', 3, true, 'validation', ${randomUUID()}),
     (${randomUUID()}, ${ORG_A}, transaction_timestamp(), 'technical_execution', 'ocr', 2, false, 'ocr', ${randomUUID()}),
-    (${randomUUID()}, ${ORG_A}, '2026-01-15T00:00:00Z', 'usage_event', 'validation', 4, true, 'validation', ${randomUUID()})
+    (${randomUUID()}, ${ORG_A}, '2026-01-01T00:00:00Z', 'usage_event', 'validation', 5, true, 'validation', ${randomUUID()}),
+    (${randomUUID()}, ${ORG_A}, '2026-01-15T00:00:00Z', 'usage_event', 'validation', 4, true, 'validation', ${randomUUID()}),
+    (${randomUUID()}, ${ORG_A}, '2026-01-31T23:59:59.999999Z', 'usage_event', 'validation', 7, true, 'validation', ${randomUUID()}),
+    (${randomUUID()}, ${ORG_A}, '2026-02-01T00:00:00Z', 'usage_event', 'validation', 11, true, 'validation', ${randomUUID()}),
+    (${randomUUID()}, ${ORG_C}, (date_trunc('month', transaction_timestamp() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'), 'usage_event', 'validation', 5, true, 'validation', ${randomUUID()}),
+    (${randomUUID()}, ${ORG_C}, (date_trunc('month', transaction_timestamp() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') + interval '1 month' - interval '1 microsecond', 'usage_event', 'validation', 7, true, 'validation', ${randomUUID()})
 `)
 await adminPool.db.execute(sql`
   INSERT INTO invoice (
@@ -101,23 +106,24 @@ await adminPool.db.execute(sql`
 `)
 
 const appPool = createDbPool(db.appUrl)
+const config = {
+  DATABASE_URL: db.appUrl,
+  REDIS_URL: testRedis.url,
+  API_KEY_PEPPER: 'test-pepper-admin-organizations',
+  CREDENTIAL_ISSUER_ORIGIN: 'https://issuer.test',
+  CREDENTIAL_SIGNING_KEYS: '[]',
+  SIGNING_KEY_PROVIDER: 'local',
+  PORT: 3000,
+  HOST: '127.0.0.1',
+  LOG_LEVEL: 'error',
+  POLICY_VERSION: '2026.11.1',
+  TERMS_VERSION: '1.0.0',
+  TERMS_APPROVED: 'true',
+  TERMS_DOCUMENT_HASH: 'sha256:abc123def456',
+  WORKER_LOOPS: false,
+} as const
 const app = await buildApp({
-  config: {
-    DATABASE_URL: db.appUrl,
-    REDIS_URL: testRedis.url,
-    API_KEY_PEPPER: 'test-pepper-admin-organizations',
-    CREDENTIAL_ISSUER_ORIGIN: 'https://issuer.test',
-    CREDENTIAL_SIGNING_KEYS: '[]',
-    SIGNING_KEY_PROVIDER: 'local',
-    PORT: 3000,
-    HOST: '127.0.0.1',
-    LOG_LEVEL: 'error',
-    POLICY_VERSION: '2026.11.1',
-    TERMS_VERSION: '1.0.0',
-    TERMS_APPROVED: 'true',
-    TERMS_DOCUMENT_HASH: 'sha256:abc123def456',
-    WORKER_LOOPS: false,
-  },
+  config,
   db: appPool.db,
   adminDb: adminPool.db,
   redis,
@@ -231,6 +237,30 @@ describe('Admin organizations API', () => {
     expect(body.organizations.map((org) => org.tenantId)).not.toContain(ORG_A)
   })
 
+  it('filtra status da organização e do onboarding independentemente', async () => {
+    const pendingOnboarding = await adminGet('/v1/admin/organizations?onboardingStatus=pending')
+    const pendingBody = pendingOnboarding.json() as {
+      total: number
+      organizations: Array<{ tenantId: string; status: string; onboardingStatus: string }>
+    }
+    expect(pendingBody.total).toBe(1)
+    expect(pendingBody.organizations[0]).toMatchObject({
+      tenantId: ORG_B,
+      status: 'pending',
+      onboardingStatus: 'pending',
+    })
+
+    const activeWithPendingOnboarding = await adminGet(
+      '/v1/admin/organizations?status=active&onboardingStatus=pending',
+    )
+    expect((activeWithPendingOnboarding.json() as { total: number }).total).toBe(0)
+
+    const pendingWithCompletedOnboarding = await adminGet(
+      '/v1/admin/organizations?status=pending&onboardingStatus=completed',
+    )
+    expect((pendingWithCompletedOnboarding.json() as { total: number }).total).toBe(0)
+  })
+
   it('pagina com total e ordenação estável', async () => {
     const first = await adminGet('/v1/admin/organizations?page=1&pageSize=1')
     const second = await adminGet('/v1/admin/organizations?page=2&pageSize=1')
@@ -280,13 +310,33 @@ describe('Admin organizations API', () => {
     expect(usage.bySource).toHaveLength(2)
   })
 
-  it('separa períodos de consumo', async () => {
+  it('usa os extremos do mês UTC mesmo em sessão com outro fuso', async () => {
+    const res = await adminGet('/v1/admin/organizations?search=Gamma')
+    const body = res.json() as {
+      organizations: Array<{ tenantId: string; usage: { units: number; eventCount: number } }>
+    }
+    expect(body.organizations[0]).toMatchObject({
+      tenantId: ORG_C,
+      usage: { units: 12, eventCount: 2 },
+    })
+  })
+
+  it('separa períodos de consumo incluindo o início e excluindo o fim', async () => {
     const res = await adminGet(
       `/v1/admin/organizations/${ORG_A}/usage?periodStart=2026-01-01T00:00:00.000Z&periodEnd=2026-02-01T00:00:00.000Z`,
     )
-    const { usage } = res.json() as { usage: { billableUnits: number; hasUsageData: boolean } }
-    expect(usage.billableUnits).toBe(4)
+    const { usage } = res.json() as {
+      usage: {
+        billableUnits: number
+        totalEvents: number
+        hasUsageData: boolean
+        history: Array<{ periodStart: string; units: number; eventCount: number }>
+      }
+    }
+    expect(usage.billableUnits).toBe(16)
+    expect(usage.totalEvents).toBe(3)
     expect(usage.hasUsageData).toBe(true)
+    expect(usage.history).toEqual([{ periodStart: '2026-01-01T00:00:00.000Z', units: 16, eventCount: 3 }])
   })
 
   it('distingue ausência de eventos de consumo zero', async () => {
@@ -317,8 +367,8 @@ describe('Admin organizations API', () => {
     expect(finance.totals).toEqual([
       {
         currency: 'BRL',
-        // Void entra no faturado histórico, mas nunca no pendente cobrável.
-        totalInvoicedMicros: 159999,
+        // Void permanece na listagem histórica, mas não compõe totais faturáveis.
+        totalInvoicedMicros: 60000,
         totalPaidMicros: 30000,
         totalPendingMicros: 30000,
       },
@@ -333,6 +383,46 @@ describe('Admin organizations API', () => {
     expect(finance.overdueInvoicesCount).toBe(1)
     expect(finance.invoices).toHaveLength(4)
     expect(finance.invoices.some((invoice) => invoice.payments.length === 1)).toBe(true)
+  })
+
+  it('retorna financeiro vazio quando não há invoices', async () => {
+    const res = await adminGet(`/v1/admin/organizations/${ORG_B}`)
+    const { finance } = res.json() as {
+      finance: {
+        totals: unknown[]
+        openInvoicesCount: number
+        overdueInvoicesCount: number
+        invoices: unknown[]
+      }
+    }
+    expect(finance).toEqual({ totals: [], openInvoicesCount: 0, overdueInvoicesCount: 0, invoices: [] })
+  })
+
+  it('responde 503 explícito sem DATABASE_ADMIN_URL, sem remover a autorização', async () => {
+    const appWithoutAdminDb = await buildApp({
+      config,
+      db: appPool.db,
+      redis,
+      logger: createLogger({ level: 'silent' }),
+      metrics: createMetrics(),
+    })
+    try {
+      const res = await appWithoutAdminDb.inject({
+        method: 'GET',
+        url: '/v1/admin/organizations',
+        headers: { cookie: adminCookie, origin: 'http://admin.localhost:5173' },
+      })
+      expect(res.statusCode).toBe(503)
+      expect(res.json()).toMatchObject({ code: 'ADMIN_DATABASE_UNAVAILABLE', status: 503 })
+
+      const unauthenticated = await appWithoutAdminDb.inject({
+        method: 'GET',
+        url: '/v1/admin/organizations',
+      })
+      expect(unauthenticated.statusCode).toBe(401)
+    } finally {
+      await appWithoutAdminDb.close()
+    }
   })
 
   it('rejeita parâmetros inválidos', async () => {

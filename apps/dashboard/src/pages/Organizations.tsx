@@ -89,6 +89,7 @@ export default function OrganizationsPage({
 
   const [search, setSearch] = useState('')
   const [status, setStatus] = useState('all')
+  const [onboardingStatus, setOnboardingStatus] = useState('all')
   const [planId, setPlanId] = useState('all')
   const [subscriptionStatus, setSubscriptionStatus] = useState('all')
   const [page, setPage] = useState(1)
@@ -103,11 +104,21 @@ export default function OrganizationsPage({
   const [dataRegion, setDataRegion] = useState('sa-east-1')
 
   const query = useQuery({
-    queryKey: ['admin-organizations', debouncedSearch, status, planId, subscriptionStatus, page, pageSize],
+    queryKey: [
+      'admin-organizations',
+      debouncedSearch,
+      status,
+      onboardingStatus,
+      planId,
+      subscriptionStatus,
+      page,
+      pageSize,
+    ],
     queryFn: () =>
       getAdminOrganizations({
         ...(debouncedSearch.trim() ? { search: debouncedSearch } : {}),
         ...(status !== 'all' ? { status } : {}),
+        ...(onboardingStatus !== 'all' ? { onboardingStatus } : {}),
         ...(planId !== 'all' ? { planId } : {}),
         ...(subscriptionStatus !== 'all'
           ? { subscriptionStatus: subscriptionStatus as AdminSubscriptionStatus | 'none' }
@@ -232,7 +243,7 @@ export default function OrganizationsPage({
         </Button>
       </div>
 
-      <div className="grid gap-3 rounded-3xl border border-border-button-default bg-background-primary-default p-4 shadow-xs sm:grid-cols-2 xl:grid-cols-[minmax(260px,1fr)_auto_auto_auto_auto]">
+      <div className="grid gap-3 rounded-3xl border border-border-button-default bg-background-primary-default p-4 shadow-xs sm:grid-cols-2 xl:grid-cols-[minmax(260px,1fr)_auto_auto_auto_auto_auto]">
         <Input
           aria-label="Buscar organizações"
           placeholder="Nome, identificador ou documento…"
@@ -256,7 +267,19 @@ export default function OrganizationsPage({
           <SelectItem id="pending">Pendente</SelectItem>
           <SelectItem id="inactive">Inativa</SelectItem>
           <SelectItem id="suspended">Suspensa</SelectItem>
-          <SelectItem id="onboarding">Onboarding</SelectItem>
+        </Select>
+        <Select
+          aria-label="Filtrar por status do onboarding"
+          selectedKey={onboardingStatus}
+          onSelectionChange={(key) => {
+            setOnboardingStatus(String(key ?? 'all'))
+            resetPage()
+          }}
+        >
+          <SelectItem id="all">Todo o onboarding</SelectItem>
+          <SelectItem id="pending">Onboarding pendente</SelectItem>
+          <SelectItem id="completed">Onboarding concluído</SelectItem>
+          <SelectItem id="suspended">Onboarding suspenso</SelectItem>
         </Select>
         <Select
           aria-label="Filtrar por plano"

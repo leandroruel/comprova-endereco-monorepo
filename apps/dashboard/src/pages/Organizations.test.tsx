@@ -119,19 +119,28 @@ describe('OrganizationsPage', () => {
     await expect.poll(() => requests().some((request) => request.path.includes('search=Beta'))).toBe(true)
   })
 
-  it('combina filtros de status, plano e assinatura', async () => {
+  it('combina filtros independentes de organização, onboarding, plano e assinatura', async () => {
     const requests = mockFetch(commonRoutes(listResponse([makeOrganization()])))
 
     await renderPage()
     await expect.element(page.getByText('Alpha Corp', { exact: true })).toBeVisible()
     await page.getByRole('button', { name: /Todos os status/ }).click()
     await page.getByRole('option', { name: 'Pendente' }).click()
+    await page.getByRole('button', { name: /Todo o onboarding/ }).click()
+    await page.getByRole('option', { name: 'Onboarding pendente' }).click()
     await page.getByRole('button', { name: /Todos os planos/ }).click()
     await page.getByRole('option', { name: 'Plano Pro' }).click()
     await page.getByRole('button', { name: /Todas as assinaturas/ }).click()
     await page.getByRole('option', { name: 'Sem assinatura' }).click()
 
-    await expect.poll(() => requests().some((request) => request.path.includes('status=pending'))).toBe(true)
+    await expect
+      .poll(() =>
+        requests().some(
+          (request) =>
+            request.path.includes('status=pending') && request.path.includes('onboardingStatus=pending'),
+        ),
+      )
+      .toBe(true)
     await expect
       .poll(() => requests().some((request) => request.path.includes(`planId=${PLAN_ID}`)))
       .toBe(true)

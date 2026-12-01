@@ -171,10 +171,91 @@ describe('OrganizationDetailPage', () => {
     await expect.element(page.getByText('Consumo por fonte', { exact: true })).toBeVisible()
     await expect.element(page.getByText(/novembro de 2026/).first()).toBeVisible()
     await expect.element(page.getByText('Validação de endereço', { exact: true })).toBeVisible()
+    await expect.element(page.getByText('Cota global da organização', { exact: true })).toBeVisible()
+    await expect.element(page.getByText('Cota global mensal', { exact: true })).toBeVisible()
+    await expect.element(page.getByText(/Franquia: 100 · Limite: 200/)).toBeVisible()
     await expect.element(page.getByText('12', { exact: true }).first()).toBeVisible()
     await expect.element(page.getByText(/12[.,]0%/)).toBeVisible()
     await expect.element(page.getByText('R$ 0,05', { exact: true }).first()).toBeVisible()
     await expect.element(page.getByText('succeeded (R$ 0,02)', { exact: true })).toBeVisible()
+  })
+
+  it('consulta o mês anterior com limites UTC e permite voltar ao mês atual', async () => {
+    const currentUsage = makeDetail().usage
+    const previousUsage = {
+      ...currentUsage,
+      periodStart: '2026-10-01T00:00:00.000Z',
+      periodEnd: '2026-11-01T00:00:00.000Z',
+      totalEvents: 1,
+      billableUnits: 4,
+      remainingUnits: 96,
+      utilizationPercent: 4,
+      bySource: [{ source: 'validation', units: 4, eventCount: 1 }],
+      history: [{ periodStart: '2026-10-01T00:00:00.000Z', units: 4, eventCount: 1 }],
+      events: [],
+    }
+    const requests = mockFetch(({ method, path }) => {
+      if (method === 'GET' && path === `/v1/admin/organizations/${TENANT_ID}`) {
+        return jsonResponse(makeDetail())
+      }
+      if (method === 'GET' && path.startsWith(`/v1/admin/organizations/${TENANT_ID}/usage?`)) {
+        return jsonResponse({ usage: previousUsage })
+      }
+    })
+
+    await renderPage()
+    await expect.element(page.getByRole('heading', { name: 'Alpha Corp', exact: true })).toBeVisible()
+    expect(requests().some((request) => request.path.includes('/usage?'))).toBe(false)
+
+    await page.getByRole('button', { name: /Mês atual/ }).click()
+    await page.getByRole('option', { name: 'Mês anterior', exact: true }).click()
+
+    await expect.element(page.getByText(/outubro de 2026/).first()).toBeVisible()
+    await expect.element(page.getByText('4 un.', { exact: true })).toBeVisible()
+    const usageRequest = requests().find((request) => request.path.includes('/usage?'))
+    const params = new URL(usageRequest?.path ?? '', 'http://dashboard.test').searchParams
+    expect(params.get('periodStart')).toBe('2026-10-01T00:00:00.000Z')
+    expect(params.get('periodEnd')).toBe('2026-11-01T00:00:00.000Z')
+
+    await page.getByRole('button', { name: /Mês anterior/ }).click()
+    await page.getByRole('option', { name: 'Mês atual', exact: true }).click()
+    await expect.element(page.getByText(/novembro de 2026/).first()).toBeVisible()
+    expect(requests().filter((request) => request.path.includes('/usage?'))).toHaveLength(1)
+  })
+
+  it('exibe erro da consulta histórica e permite tentar novamente', async () => {
+    const usageResponse = vi
+      .fn()
+      .mockImplementationOnce(() => jsonResponse({ title: 'Falha no consumo' }, 500))
+      .mockImplementation(() =>
+        jsonResponse({
+          usage: {
+            ...makeDetail().usage,
+            periodStart: '2026-10-01T00:00:00.000Z',
+            periodEnd: '2026-11-01T00:00:00.000Z',
+          },
+        }),
+      )
+    mockFetch(({ method, path }) => {
+      if (method === 'GET' && path === `/v1/admin/organizations/${TENANT_ID}`) {
+        return jsonResponse(makeDetail())
+      }
+      if (method === 'GET' && path.startsWith(`/v1/admin/organizations/${TENANT_ID}/usage?`)) {
+        return usageResponse()
+      }
+    })
+
+    await renderPage()
+    await expect.element(page.getByRole('heading', { name: 'Alpha Corp', exact: true })).toBeVisible()
+    await page.getByRole('button', { name: /Mês atual/ }).click()
+    await page.getByRole('option', { name: 'Mês anterior', exact: true }).click()
+
+    await expect.element(page.getByText('Não foi possível carregar o consumo do período')).toBeVisible()
+    await expect.element(page.getByText('Falha no consumo')).toBeVisible()
+    await expect.element(page.getByText('Plano Pro', { exact: true })).toBeVisible()
+    await page.getByRole('button', { name: 'Tentar novamente' }).click()
+    await expect.element(page.getByText(/outubro de 2026/).first()).toBeVisible()
+    expect(usageResponse).toHaveBeenCalledTimes(2)
   })
 
   it('distingue ausência de assinatura e ausência de eventos', async () => {

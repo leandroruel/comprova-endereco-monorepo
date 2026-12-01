@@ -15,7 +15,7 @@ import {
 
 export const registerAdminOrganizationsRoutes = (
   instance: FastifyInstance,
-  deps: AdminOrganizationsDeps,
+  deps: Partial<AdminOrganizationsDeps>,
 ): void => {
   const app = instance.withTypeProvider<ZodTypeProvider>()
   const controller = makeAdminOrganizationsController(deps)
@@ -26,7 +26,7 @@ export const registerAdminOrganizationsRoutes = (
       preHandler: requireAdmin,
       schema: {
         querystring: AdminOrganizationsQuery,
-        response: { 200: AdminOrganizationsResponse, 500: ProblemSchema },
+        response: { 200: AdminOrganizationsResponse, 500: ProblemSchema, 503: ProblemSchema },
       },
     },
     async (request, reply) => controller.list(request.query, reply),
@@ -38,7 +38,12 @@ export const registerAdminOrganizationsRoutes = (
       preHandler: requireAdmin,
       schema: {
         params: AdminTenantParams,
-        response: { 200: AdminOrganizationDetailResponse, 404: ProblemSchema, 500: ProblemSchema },
+        response: {
+          200: AdminOrganizationDetailResponse,
+          404: ProblemSchema,
+          500: ProblemSchema,
+          503: ProblemSchema,
+        },
       },
     },
     async (request, reply) => controller.detail(request.params.tenantId, reply),
@@ -51,7 +56,7 @@ export const registerAdminOrganizationsRoutes = (
       schema: {
         params: AdminTenantParams,
         querystring: AdminUsagePeriodQuery,
-        response: { 200: AdminUsageResponse, 404: ProblemSchema, 500: ProblemSchema },
+        response: { 200: AdminUsageResponse, 404: ProblemSchema, 500: ProblemSchema, 503: ProblemSchema },
       },
     },
     async (request, reply) => controller.usage(request.params.tenantId, request.query, reply),

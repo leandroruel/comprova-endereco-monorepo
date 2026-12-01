@@ -707,6 +707,7 @@ export interface AdminOrganizationsResponse {
 export interface AdminOrganizationsQuery {
   readonly search?: string
   readonly status?: string
+  readonly onboardingStatus?: string
   readonly planId?: string
   readonly subscriptionStatus?: AdminSubscriptionStatus | 'none'
   readonly page?: number
@@ -717,6 +718,7 @@ const adminOrganizationsPath = (query: AdminOrganizationsQuery): string => {
   const params = new URLSearchParams()
   if (query.search?.trim()) params.set('search', query.search.trim())
   if (query.status) params.set('status', query.status)
+  if (query.onboardingStatus) params.set('onboardingStatus', query.onboardingStatus)
   if (query.planId) params.set('planId', query.planId)
   if (query.subscriptionStatus) params.set('subscriptionStatus', query.subscriptionStatus)
   if (query.page) params.set('page', String(query.page))

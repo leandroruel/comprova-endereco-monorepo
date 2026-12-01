@@ -1,16 +1,19 @@
 'use client'
 
+import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { RiArrowLeftLine, RiBuildingLine, RiRefreshLine } from '@remixicon/react'
 import type { SessionUser } from '@/api/auth'
 import {
   getAdminOrganization,
+  getAdminOrganizationUsage,
   type AdminOrganizationDetailResponse,
   type AdminSubscriptionStatus,
   type AdminUsageDto,
 } from '@/api/client'
 import { Badge } from '@/components/base/badges/badge'
 import { Button } from '@/components/base/buttons/button'
+import { Select, SelectItem } from '@/components/base/select/select'
 import { Spinner } from '@/components/base/spinner/spinner'
 import { cx } from '@/utils/cx'
 
@@ -37,6 +40,13 @@ const formatMoney = (micros: number | null, currency: string): string =>
 
 const formatPeriod = (value: string): string =>
   new Date(value).toLocaleDateString('pt-BR', { month: 'long', year: 'numeric', timeZone: 'UTC' })
+
+type UsagePeriod = 'current' | 'previous'
+
+const shiftMonth = (value: string, months: number): string => {
+  const date = new Date(value)
+  return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + months, 1)).toISOString()
+}
 
 function SubscriptionBadge({ status }: { readonly status: AdminSubscriptionStatus }) {
   return (
@@ -70,116 +80,166 @@ function Section({ title, children }: { readonly title: string; readonly childre
   )
 }
 
-function UsageSection({ usage }: { readonly usage: AdminUsageDto }) {
+function UsageSection({
+  usage,
+  period,
+  onPeriodChange,
+  isLoading,
+  error,
+  onRetry,
+}: {
+  readonly usage: AdminUsageDto | undefined
+  readonly period: UsagePeriod
+  readonly onPeriodChange: (period: UsagePeriod) => void
+  readonly isLoading: boolean
+  readonly error: Error | null
+  readonly onRetry: () => void
+}) {
   return (
     <Section title="Consumo da plataforma">
-      <p className="text-body-regular text-text-secondary">
-        Período: {formatPeriod(usage.periodStart)} · somente eventos reais de `usage_event`.
-      </p>
-      {!usage.hasUsageData ? (
-        <div className="rounded-xl border border-border-button-default bg-background-secondary-default p-4 text-body-regular text-text-secondary">
-          Não há eventos de consumo registrados neste período.
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <p className="text-body-regular text-text-secondary">
+          Consulta de eventos reais de `usage_event`, com limites de período em UTC.
+        </p>
+        <Select
+          aria-label="Período do consumo"
+          selectedKey={period}
+          onSelectionChange={(key) => onPeriodChange(key === 'previous' ? 'previous' : 'current')}
+        >
+          <SelectItem id="current">Mês atual</SelectItem>
+          <SelectItem id="previous">Mês anterior</SelectItem>
+        </Select>
+      </div>
+      {isLoading ? (
+        <div className="flex h-40 flex-col items-center justify-center gap-3">
+          <Spinner />
+          <p className="text-caption-1-semibold text-text-tertiary">Carregando consumo…</p>
         </div>
-      ) : (
+      ) : error !== null ? (
+        <div className="flex flex-col items-start gap-3 rounded-xl border border-border-error-default p-4">
+          <p className="text-body-medium text-text-primary">Não foi possível carregar o consumo do período</p>
+          <p className="text-caption-1-semibold text-text-error-primary" role="alert">
+            {error.message}
+          </p>
+          <Button variant="secondary" size="small" leadingIcon={RiRefreshLine} onClick={onRetry}>
+            Tentar novamente
+          </Button>
+        </div>
+      ) : usage === undefined ? null : (
         <>
-          <dl className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-            <Field label="Unidades faturáveis" value={usage.billableUnits.toLocaleString('pt-BR')} />
-            <Field label="Eventos no período" value={usage.totalEvents.toLocaleString('pt-BR')} />
-            <Field
-              label="Franquia contratada"
-              value={
-                usage.monthlyQuota === null
-                  ? 'Sem cota configurada'
-                  : usage.monthlyQuota.toLocaleString('pt-BR')
-              }
-            />
-            <Field
-              label="Utilização"
-              value={usage.utilizationPercent === null ? '—' : `${usage.utilizationPercent.toFixed(1)}%`}
-            />
-            <Field
-              label="Restante"
-              value={usage.remainingUnits === null ? '—' : usage.remainingUnits.toLocaleString('pt-BR')}
-            />
-            <Field label="Soft limit (80%)" value={usage.isSoftLimitReached ? 'Atingido' : 'Não atingido'} />
-            <Field label="Hard limit" value={usage.isHardLimitReached ? 'Atingido' : 'Não atingido'} />
-          </dl>
-
-          <div>
-            <h3 className="mb-2 text-body-medium text-text-primary">Consumo por fonte</h3>
-            <div className="overflow-hidden rounded-xl border border-border-table">
-              <table className="w-full text-body-regular">
-                <thead className="bg-background-secondary-default text-caption-1-semibold text-text-tertiary">
-                  <tr>
-                    <th className="px-3 py-2 text-start">Fonte</th>
-                    <th className="px-3 py-2 text-end">Unidades</th>
-                    <th className="px-3 py-2 text-end">Eventos</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {usage.bySource.map((row) => (
-                    <tr key={row.source ?? 'unknown'} className="border-t border-border-table">
-                      <td className="px-3 py-2 text-text-primary">{row.source ?? 'Não identificado'}</td>
-                      <td className="px-3 py-2 text-end text-text-primary">
-                        {row.units.toLocaleString('pt-BR')}
-                      </td>
-                      <td className="px-3 py-2 text-end text-text-secondary">
-                        {row.eventCount.toLocaleString('pt-BR')}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+          <p className="text-body-regular text-text-secondary">Período: {formatPeriod(usage.periodStart)}</p>
+          {!usage.hasUsageData ? (
+            <div className="rounded-xl border border-border-button-default bg-background-secondary-default p-4 text-body-regular text-text-secondary">
+              Não há eventos de consumo registrados neste período.
             </div>
-          </div>
+          ) : (
+            <>
+              <dl className="grid grid-cols-2 gap-4 sm:grid-cols-4">
+                <Field label="Unidades faturáveis" value={usage.billableUnits.toLocaleString('pt-BR')} />
+                <Field label="Eventos no período" value={usage.totalEvents.toLocaleString('pt-BR')} />
+                <Field
+                  label="Cota global da organização"
+                  value={
+                    usage.monthlyQuota === null
+                      ? 'Sem cota configurada'
+                      : usage.monthlyQuota.toLocaleString('pt-BR')
+                  }
+                />
+                <Field
+                  label="Utilização"
+                  value={usage.utilizationPercent === null ? '—' : `${usage.utilizationPercent.toFixed(1)}%`}
+                />
+                <Field
+                  label="Restante"
+                  value={usage.remainingUnits === null ? '—' : usage.remainingUnits.toLocaleString('pt-BR')}
+                />
+                <Field
+                  label="Soft limit (80%)"
+                  value={usage.isSoftLimitReached ? 'Atingido' : 'Não atingido'}
+                />
+                <Field label="Hard limit" value={usage.isHardLimitReached ? 'Atingido' : 'Não atingido'} />
+              </dl>
 
-          <div>
-            <h3 className="mb-2 text-body-medium text-text-primary">Histórico mensal</h3>
-            <div className="flex flex-wrap gap-2">
-              {usage.history.map((row) => (
-                <div key={row.periodStart} className="rounded-xl bg-background-secondary-default px-3 py-2">
-                  <p className="text-caption-1-semibold text-text-tertiary">
-                    {formatPeriod(row.periodStart)}
-                  </p>
-                  <p className="text-body-medium text-text-primary">
-                    {row.units.toLocaleString('pt-BR')} un.
-                  </p>
+              <div>
+                <h3 className="mb-2 text-body-medium text-text-primary">Consumo por fonte</h3>
+                <div className="overflow-hidden rounded-xl border border-border-table">
+                  <table className="w-full text-body-regular">
+                    <thead className="bg-background-secondary-default text-caption-1-semibold text-text-tertiary">
+                      <tr>
+                        <th className="px-3 py-2 text-start">Fonte</th>
+                        <th className="px-3 py-2 text-end">Unidades</th>
+                        <th className="px-3 py-2 text-end">Eventos</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {usage.bySource.map((row) => (
+                        <tr key={row.source ?? 'unknown'} className="border-t border-border-table">
+                          <td className="px-3 py-2 text-text-primary">{row.source ?? 'Não identificado'}</td>
+                          <td className="px-3 py-2 text-end text-text-primary">
+                            {row.units.toLocaleString('pt-BR')}
+                          </td>
+                          <td className="px-3 py-2 text-end text-text-secondary">
+                            {row.eventCount.toLocaleString('pt-BR')}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
-              ))}
-            </div>
-          </div>
+              </div>
 
-          <div>
-            <h3 className="mb-2 text-body-medium text-text-primary">Eventos recentes</h3>
-            <div className="overflow-hidden rounded-xl border border-border-table">
-              <table className="w-full text-body-regular">
-                <thead className="bg-background-secondary-default text-caption-1-semibold text-text-tertiary">
-                  <tr>
-                    <th className="px-3 py-2 text-start">Data</th>
-                    <th className="px-3 py-2 text-start">Tipo</th>
-                    <th className="px-3 py-2 text-start">Fonte</th>
-                    <th className="px-3 py-2 text-end">Unidades</th>
-                    <th className="px-3 py-2 text-end">Faturável</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {usage.events.map((event) => (
-                    <tr key={event.eventId} className="border-t border-border-table">
-                      <td className="px-3 py-2 text-text-secondary">{formatDate(event.occurredAt)}</td>
-                      <td className="px-3 py-2 text-text-primary">{event.eventType}</td>
-                      <td className="px-3 py-2 text-text-primary">{event.source ?? '—'}</td>
-                      <td className="px-3 py-2 text-end text-text-primary">
-                        {event.units.toLocaleString('pt-BR')}
-                      </td>
-                      <td className="px-3 py-2 text-end text-text-primary">
-                        {event.billable ? 'Sim' : 'Não'}
-                      </td>
-                    </tr>
+              <div>
+                <h3 className="mb-2 text-body-medium text-text-primary">Histórico mensal</h3>
+                <div className="flex flex-wrap gap-2">
+                  {usage.history.map((row) => (
+                    <div
+                      key={row.periodStart}
+                      className="rounded-xl bg-background-secondary-default px-3 py-2"
+                    >
+                      <p className="text-caption-1-semibold text-text-tertiary">
+                        {formatPeriod(row.periodStart)}
+                      </p>
+                      <p className="text-body-medium text-text-primary">
+                        {row.units.toLocaleString('pt-BR')} un.
+                      </p>
+                    </div>
                   ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
+                </div>
+              </div>
+
+              <div>
+                <h3 className="mb-2 text-body-medium text-text-primary">Eventos recentes</h3>
+                <div className="overflow-hidden rounded-xl border border-border-table">
+                  <table className="w-full text-body-regular">
+                    <thead className="bg-background-secondary-default text-caption-1-semibold text-text-tertiary">
+                      <tr>
+                        <th className="px-3 py-2 text-start">Data</th>
+                        <th className="px-3 py-2 text-start">Tipo</th>
+                        <th className="px-3 py-2 text-start">Fonte</th>
+                        <th className="px-3 py-2 text-end">Unidades</th>
+                        <th className="px-3 py-2 text-end">Faturável</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {usage.events.map((event) => (
+                        <tr key={event.eventId} className="border-t border-border-table">
+                          <td className="px-3 py-2 text-text-secondary">{formatDate(event.occurredAt)}</td>
+                          <td className="px-3 py-2 text-text-primary">{event.eventType}</td>
+                          <td className="px-3 py-2 text-text-primary">{event.source ?? '—'}</td>
+                          <td className="px-3 py-2 text-end text-text-primary">
+                            {event.units.toLocaleString('pt-BR')}
+                          </td>
+                          <td className="px-3 py-2 text-end text-text-primary">
+                            {event.billable ? 'Sim' : 'Não'}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </>
+          )}
         </>
       )}
     </Section>
@@ -195,9 +255,22 @@ export default function OrganizationDetailPage({
   user?: SessionUser
   onNavigate?: (page: string) => void
 }) {
+  const [usagePeriod, setUsagePeriod] = useState<UsagePeriod>('current')
   const query = useQuery({
     queryKey: ['admin-organization', tenantId],
     queryFn: () => getAdminOrganization(tenantId),
+  })
+  const previousPeriodStart = query.data === undefined ? null : shiftMonth(query.data.usage.periodStart, -1)
+  const usageQuery = useQuery({
+    queryKey: ['admin-organization-usage', tenantId, previousPeriodStart],
+    queryFn: () => {
+      if (previousPeriodStart === null) throw new Error('Período anterior indisponível')
+      return getAdminOrganizationUsage(tenantId, {
+        periodStart: previousPeriodStart,
+        periodEnd: shiftMonth(previousPeriodStart, 1),
+      })
+    },
+    enabled: usagePeriod === 'previous' && previousPeriodStart !== null,
   })
 
   if (query.isPending) {
@@ -230,7 +303,8 @@ export default function OrganizationDetailPage({
   }
 
   const detail = query.data as AdminOrganizationDetailResponse
-  const { organization, subscription, usage, finance, members } = detail
+  const { organization, subscription, usage: currentUsage, finance, members } = detail
+  const usage = usagePeriod === 'current' ? currentUsage : usageQuery.data?.usage
 
   return (
     <div className="flex flex-col gap-6">
@@ -250,8 +324,11 @@ export default function OrganizationDetailPage({
         <Button
           variant="ghost"
           leadingIcon={RiRefreshLine}
-          onClick={() => void query.refetch()}
-          disabled={query.isFetching}
+          onClick={() => {
+            void query.refetch()
+            if (usagePeriod === 'previous') void usageQuery.refetch()
+          }}
+          disabled={query.isFetching || (usagePeriod === 'previous' && usageQuery.isFetching)}
         >
           Atualizar
         </Button>
@@ -266,7 +343,7 @@ export default function OrganizationDetailPage({
           <Field label="Onboarding" value={organization.onboardingStatus} />
           <Field label="Região de dados" value={organization.dataRegion} />
           <Field
-            label="Cota mensal"
+            label="Cota global mensal"
             value={organization.monthlyQuota?.toLocaleString('pt-BR') ?? 'Sem cota'}
           />
           <Field label="Rate limit / burst" value={`${organization.rateLimitRps} / ${organization.burst}`} />
@@ -324,6 +401,9 @@ export default function OrganizationDetailPage({
             </dl>
             <div>
               <h3 className="mb-2 text-body-medium text-text-primary">Serviços e franquias incluídos</h3>
+              <p className="mb-2 text-caption-1-semibold text-text-tertiary">
+                Franquia e limite são específicos de cada serviço e não alteram a cota global da organização.
+              </p>
               {subscription.services.length === 0 ? (
                 <p className="text-body-regular text-text-secondary">Nenhum serviço associado ao plano.</p>
               ) : (
@@ -347,7 +427,14 @@ export default function OrganizationDetailPage({
         )}
       </Section>
 
-      <UsageSection usage={usage} />
+      <UsageSection
+        usage={usage}
+        period={usagePeriod}
+        onPeriodChange={setUsagePeriod}
+        isLoading={usagePeriod === 'previous' && usageQuery.isPending}
+        error={usagePeriod === 'previous' && usageQuery.isError ? usageQuery.error : null}
+        onRetry={() => void usageQuery.refetch()}
+      />
 
       <Section title="Financeiro">
         {finance.totals.map((total) => (

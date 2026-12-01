@@ -22,6 +22,11 @@ if (config.STRIPE_SECRET_KEY && config.STRIPE_WEBHOOK_SECRET) {
 const logger = createLogger({ level: config.LOG_LEVEL, base: { service: 'api' }, file: config.LOG_FILE })
 const pool = createDbPool(config.DATABASE_URL)
 const adminPool = config.DATABASE_ADMIN_URL !== undefined ? createDbPool(config.DATABASE_ADMIN_URL) : null
+if (adminPool === null) {
+  logger.warn(
+    'DATABASE_ADMIN_URL not configured: admin organization routes will return 503 and batch loop is disabled',
+  )
+}
 const refPool =
   config.REFERENCE_DATABASE_URL !== undefined ? createDbPool(config.REFERENCE_DATABASE_URL) : null
 const redis = new Redis(config.REDIS_URL, { maxRetriesPerRequest: 1, lazyConnect: true })

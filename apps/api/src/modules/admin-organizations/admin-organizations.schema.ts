@@ -14,6 +14,7 @@ export const SUBSCRIPTION_STATUSES = [
 export const AdminOrganizationsQuery = z.object({
   search: z.string().trim().max(200).optional(),
   status: z.string().trim().max(40).optional(),
+  onboardingStatus: z.string().trim().max(40).optional(),
   planId: z.uuid().optional(),
   subscriptionStatus: z.enum([...SUBSCRIPTION_STATUSES, 'none']).optional(),
   page: z.coerce.number().int().positive().default(1),

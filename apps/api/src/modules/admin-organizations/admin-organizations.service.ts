@@ -39,8 +39,10 @@ const iso = (value: Date | string): string =>
   value instanceof Date ? value.toISOString() : new Date(value).toISOString()
 const optionalIso = (value: Date | string | null): string | null => (value === null ? null : iso(value))
 const escapeLike = (value: string): string => value.replace(/[\\%_]/g, (char) => `\\${char}`)
-const currentPeriodStart = sql`date_trunc('month', transaction_timestamp() AT TIME ZONE 'UTC')`
-const nextPeriodStart = sql`date_trunc('month', transaction_timestamp() AT TIME ZONE 'UTC') + interval '1 month'`
+// O segundo AT TIME ZONE devolve timestamptz: sem ele, o Postgres interpreta
+// o timestamp sem fuso na TimeZone da sessão ao comparar com occurred_at.
+const currentPeriodStart = sql`(date_trunc('month', transaction_timestamp() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')`
+const nextPeriodStart = sql`(date_trunc('month', transaction_timestamp() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') + interval '1 month'`
 
 const selectedSubscription = (tenantId: string | ReturnType<typeof sql>) => sql`
   SELECT DISTINCT ON (tenant_id)
@@ -69,6 +71,7 @@ const listOrganizations = async (
     )`)
   }
   if (query.status) conditions.push(sql`t.status = ${query.status}`)
+  if (query.onboardingStatus) conditions.push(sql`t.onboarding_status = ${query.onboardingStatus}`)
   if (query.planId) conditions.push(sql`selected.plan_id = ${query.planId}`)
   if (query.subscriptionStatus === 'none') {
     conditions.push(sql`selected.tenant_id IS NULL`)
@@ -196,14 +199,14 @@ const getUsage = async (
     readonly eventCount: number
   }>(sql`
     SELECT
-      date_trunc('month', occurred_at AT TIME ZONE 'UTC') AS "periodStart",
+      date_trunc('month', occurred_at AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AS "periodStart",
       COALESCE(sum(units) FILTER (WHERE billable), 0)::int AS units,
       count(*)::int AS "eventCount"
     FROM usage_event
     WHERE tenant_id = ${tenantId}
       AND occurred_at >= ${periodStart.toISOString()}
       AND occurred_at < ${periodEnd.toISOString()}
-    GROUP BY date_trunc('month', occurred_at AT TIME ZONE 'UTC')
+    GROUP BY date_trunc('month', occurred_at AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'
     ORDER BY "periodStart" ASC
   `)
 
@@ -277,9 +280,10 @@ const getFinance = async (db: Db, tenantId: string): Promise<AdminFinance> => {
       currency,
       COALESCE(sum(amount_due_micros), 0) AS "totalInvoicedMicros",
       COALESCE(sum(amount_paid_micros), 0) AS "totalPaidMicros",
-      COALESCE(sum(amount_due_micros - amount_paid_micros) FILTER (WHERE status IN ('open', 'pending')), 0) AS "totalPendingMicros"
+      COALESCE(sum(GREATEST(amount_due_micros - amount_paid_micros, 0)) FILTER (WHERE status IN ('open', 'pending')), 0) AS "totalPendingMicros"
     FROM invoice
     WHERE tenant_id = ${tenantId}
+      AND status <> 'void'
     GROUP BY currency
     ORDER BY currency ASC
   `)

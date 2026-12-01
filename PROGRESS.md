@@ -9,25 +9,26 @@ Estado: **F3.3 (medição de uso, idempotência, cotas e reconciliação) entreg
 ### Listagem administrativa global
 
 - Novo módulo `admin-organizations`, separado do onboarding/membership. `GET /v1/admin/organizations` exige `admin`/`superadmin` e usa o pool administrativo (`adminDb`), sem exigir que o administrador seja membro dos tenants.
-- Busca no backend por nome, nome legal, documento e `tenantId`, com debounce no frontend. Filtros por status da organização, plano atual e situação real da assinatura (`incomplete`, `trialing`, `active`, `past_due`, `canceled`, `unpaid`, `paused`, `incomplete_expired` e ausência de assinatura).
+- Busca no backend por nome, nome legal, documento e `tenantId`, com debounce no frontend. Filtros independentes por status da organização, status do onboarding, plano atual e situação real da assinatura (`incomplete`, `trialing`, `active`, `past_due`, `canceled`, `unpaid`, `paused`, `incomplete_expired` e ausência de assinatura).
 - Paginação real com `page`/`pageSize`, total, ordenação estável `created_at DESC, tenant_id ASC` e filtros preservados. Não há filtragem ou paginação simulada no frontend.
 - A listagem mostra status, plano atual, assinatura, data de criação e consumo faturável do mês. Um CTE com `DISTINCT ON (tenant_id)` escolhe a assinatura vigente priorizando estados não cancelados e depois `created_at DESC`, sem N+1.
 - A criação de organizações continua usando o endpoint existente e invalida a nova listagem após o sucesso.
 
 ### Detalhes da organização
 
-- `GET /v1/admin/organizations/:tenantId` reúne dados cadastrais, membros, assinatura vigente, serviços/franquias do plano, consumo e financeiro. `GET /v1/admin/organizations/:tenantId/usage` permite consultar outro período com `periodStart`/`periodEnd`.
+- `GET /v1/admin/organizations/:tenantId` reúne dados cadastrais, membros, assinatura vigente, serviços/franquias do plano, consumo e financeiro. `GET /v1/admin/organizations/:tenantId/usage` permite consultar outro período com `periodStart`/`periodEnd`; o detalhe oferece seleção entre mês atual e anterior, com loading, erro e retry próprios.
 - Visão geral apresenta documento, status, onboarding, região, cota, rate limit e membros. A seção de plano mostra preço, intervalo, trial, início, renovação, cancelamento, serviços e limites por vínculo. Ausência de assinatura é explícita.
-- Consumo por período: eventos totais, unidades faturáveis, agrupamento por `source`, histórico mensal e últimos 20 eventos. `hasUsageData` diferencia ausência de dados de zero real. Não há estimativas nem cobrança de excedentes.
-- Indicadores de cota: `monthlyQuota`, percentual utilizado, restante, soft 80% e hard 100%. Cota soft continua sendo apenas indicador; não há administração auditada de cotas.
-- Financeiro usa invoices/payments locais: total faturado, pago, pendente, invoices abertas/vencidas e últimas 20 invoices com pagamentos. Não há emissão, reconciliação nova ou chamadas ao Stripe para montar a visão.
+- Consumo por período: eventos totais, unidades faturáveis, agrupamento por `source`, histórico mensal e últimos 20 eventos. `hasUsageData` diferencia ausência de dados de zero real. Limites `[início, fim)` e buckets usam `timestamptz` em UTC mesmo em sessões com outro fuso. Não há estimativas nem cobrança de excedentes.
+- Indicadores de cota global da organização: `monthlyQuota`, percentual utilizado, restante, soft 80% e hard 100%. A UI separa essa cota das franquias (`includedQuantity`) e limites (`maxUsage`) específicos de cada serviço. Cota soft continua sendo apenas indicador; não há administração auditada de cotas.
+- Financeiro usa invoices/payments locais: total faturado, pago, pendente cobrável, invoices abertas/vencidas e últimas 20 invoices com pagamentos, separados por moeda. Invoices `void` permanecem no histórico, mas não entram nos totais; organizações sem invoices retornam coleções e contadores vazios. Não há emissão, reconciliação nova ou chamadas ao Stripe para montar a visão.
+- Sem `DATABASE_ADMIN_URL`, as rotas administrativas de organizações permanecem registradas e protegidas por `requireAdmin`, mas respondem `503 ADMIN_DATABASE_UNAVAILABLE`; o boot registra aviso e não há fallback para o pool tenant-scoped.
 - Detalhe navega pela URL `/organizations/:tenantId`, com estados de loading/erro/vazio e retorno à listagem. Organizações passa a ser uma rota administrativa também no menu/frontend.
 
 ### Verificação
 
-- Backend com PostgreSQL real: **13 testes** cobrindo acesso global, 401/403, busca, filtros, paginação, assinatura vigente, consumo por período, ausência de dados e financeiro.
-- Dashboard: **11 testes** cobrindo listagem, debounce, filtros, paginação, detalhes, consumo, ausência de assinatura/eventos, financeiro, erro e criação.
-- Suites relacionadas: **67 testes de API** e **109 testes de dashboard** passando; typechecks e build de produção do dashboard concluídos.
+- Backend com PostgreSQL real: **17 testes** cobrindo acesso global, 401/403, busca, filtros independentes, paginação, assinatura vigente, consumo atual/histórico, limites UTC fora de sessão UTC, ausência de dados, financeiro e indisponibilidade explícita do pool administrativo.
+- Dashboard: **14 testes** cobrindo listagem, debounce, filtros, paginação, detalhes, distinção entre cota global e franquias de serviço, consumo atual/anterior, retry, ausência de assinatura/eventos, financeiro, erro e criação.
+- Suites relacionadas: **71 testes de API** e **112 testes de dashboard** passando; typechecks, lint, Prettier, `db:fence` e build de produção do dashboard concluídos.
 - **Fora de escopo:** contratação, alteração, cancelamento, pausa/retomada, checkout, portal do cliente, cobrança de excedentes e novos gateways permanecem para etapas posteriores.
 
 ## Billing, Stripe e Catálogo Comercial — PRs #85 a #91 (2026-11-28 a 2026-12-01)
