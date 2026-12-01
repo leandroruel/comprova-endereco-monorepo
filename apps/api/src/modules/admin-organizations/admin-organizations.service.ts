@@ -41,8 +41,10 @@ const optionalIso = (value: Date | string | null): string | null => (value === n
 const escapeLike = (value: string): string => value.replace(/[\\%_]/g, (char) => `\\${char}`)
 // O segundo AT TIME ZONE devolve timestamptz: sem ele, o Postgres interpreta
 // o timestamp sem fuso na TimeZone da sessão ao comparar com occurred_at.
+// O intervalo do limite final é somado antes dessa conversão para que a
+// aritmética de meses não use o calendário/offset da sessão.
 const currentPeriodStart = sql`(date_trunc('month', transaction_timestamp() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')`
-const nextPeriodStart = sql`(date_trunc('month', transaction_timestamp() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') + interval '1 month'`
+const nextPeriodStart = sql`((date_trunc('month', transaction_timestamp() AT TIME ZONE 'UTC') + interval '1 month') AT TIME ZONE 'UTC')`
 
 const selectedSubscription = (tenantId: string | ReturnType<typeof sql>) => sql`
   SELECT DISTINCT ON (tenant_id)

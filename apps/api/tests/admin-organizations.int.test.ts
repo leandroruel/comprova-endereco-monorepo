@@ -30,6 +30,13 @@ await adminPool.db.execute(sql`GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA publ
 // Força uma sessão não-UTC para provar que os buckets permanecem em UTC.
 await adminPool.db.execute(sql`SET TIME ZONE 'America/Sao_Paulo'`)
 
+// Limites calculados fora do SQL de produção para o teste não reproduzir o
+// mesmo erro de timezone que pretende detectar.
+const now = new Date()
+const currentMonthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1))
+const nextMonthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1))
+const currentMonthLastInstant = new Date(nextMonthStart.getTime() - 1)
+
 await adminPool.db.execute(sql`
   INSERT INTO tenant (tenant_id, name, legal_name, document, status, onboarding_status, monthly_quota, created_at)
   VALUES
@@ -74,8 +81,9 @@ await adminPool.db.execute(sql`
     (${randomUUID()}, ${ORG_A}, '2026-01-15T00:00:00Z', 'usage_event', 'validation', 4, true, 'validation', ${randomUUID()}),
     (${randomUUID()}, ${ORG_A}, '2026-01-31T23:59:59.999999Z', 'usage_event', 'validation', 7, true, 'validation', ${randomUUID()}),
     (${randomUUID()}, ${ORG_A}, '2026-02-01T00:00:00Z', 'usage_event', 'validation', 11, true, 'validation', ${randomUUID()}),
-    (${randomUUID()}, ${ORG_C}, (date_trunc('month', transaction_timestamp() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'), 'usage_event', 'validation', 5, true, 'validation', ${randomUUID()}),
-    (${randomUUID()}, ${ORG_C}, (date_trunc('month', transaction_timestamp() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') + interval '1 month' - interval '1 microsecond', 'usage_event', 'validation', 7, true, 'validation', ${randomUUID()})
+    (${randomUUID()}, ${ORG_C}, ${currentMonthStart.toISOString()}, 'usage_event', 'validation', 5, true, 'validation', ${randomUUID()}),
+    (${randomUUID()}, ${ORG_C}, ${currentMonthLastInstant.toISOString()}, 'usage_event', 'validation', 7, true, 'validation', ${randomUUID()}),
+    (${randomUUID()}, ${ORG_C}, ${nextMonthStart.toISOString()}, 'usage_event', 'validation', 13, true, 'validation', ${randomUUID()})
 `)
 await adminPool.db.execute(sql`
   INSERT INTO invoice (
