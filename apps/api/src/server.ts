@@ -30,6 +30,7 @@ const metrics = createMetrics()
 const app = await buildApp({
   config,
   db: pool.db,
+  ...(adminPool !== null ? { adminDb: adminPool.db } : {}),
   ...(refPool !== null ? { referenceDb: refPool.db } : {}),
   redis,
   logger,

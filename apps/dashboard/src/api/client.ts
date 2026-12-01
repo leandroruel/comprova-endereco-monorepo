@@ -666,6 +666,220 @@ const catalogRequest = async <T>(path: string, init?: RequestInit): Promise<T> =
   return (await res.json()) as T
 }
 
+// ---------------------------------------------------------------------------
+// Administração global de organizações (etapas 2.1/2.2)
+// ---------------------------------------------------------------------------
+
+export type AdminSubscriptionStatus =
+  'incomplete' | 'trialing' | 'active' | 'past_due' | 'canceled' | 'unpaid' | 'paused' | 'incomplete_expired'
+
+export interface AdminOrganizationPlanDto {
+  readonly id: string
+  readonly name: string
+  readonly slug: string
+}
+
+export interface AdminOrganizationListItemDto {
+  readonly tenantId: string
+  readonly name: string
+  readonly legalName: string | null
+  readonly document: string | null
+  readonly type: string
+  readonly status: string
+  readonly onboardingStatus: string
+  readonly createdAt: string
+  readonly plan: AdminOrganizationPlanDto | null
+  readonly subscriptionStatus: AdminSubscriptionStatus | null
+  readonly currentPeriodEnd: string | null
+  readonly usage: {
+    readonly units: number
+    readonly eventCount: number
+  }
+}
+
+export interface AdminOrganizationsResponse {
+  readonly organizations: AdminOrganizationListItemDto[]
+  readonly total: number
+  readonly page: number
+  readonly pageSize: number
+}
+
+export interface AdminOrganizationsQuery {
+  readonly search?: string
+  readonly status?: string
+  readonly planId?: string
+  readonly subscriptionStatus?: AdminSubscriptionStatus | 'none'
+  readonly page?: number
+  readonly pageSize?: number
+}
+
+const adminOrganizationsPath = (query: AdminOrganizationsQuery): string => {
+  const params = new URLSearchParams()
+  if (query.search?.trim()) params.set('search', query.search.trim())
+  if (query.status) params.set('status', query.status)
+  if (query.planId) params.set('planId', query.planId)
+  if (query.subscriptionStatus) params.set('subscriptionStatus', query.subscriptionStatus)
+  if (query.page) params.set('page', String(query.page))
+  if (query.pageSize) params.set('pageSize', String(query.pageSize))
+  const suffix = params.size > 0 ? `?${params.toString()}` : ''
+  return `/admin/organizations${suffix}`
+}
+
+export async function getAdminOrganizations(
+  query: AdminOrganizationsQuery = {},
+): Promise<AdminOrganizationsResponse> {
+  return catalogRequest<AdminOrganizationsResponse>(adminOrganizationsPath(query))
+}
+
+export interface AdminOrganizationMemberDto {
+  readonly userId: string
+  readonly name: string
+  readonly email: string
+  readonly role: string
+  readonly joinedAt: string
+}
+
+export interface AdminPlanServiceDto {
+  readonly service: {
+    readonly id: string
+    readonly name: string
+    readonly slug: string
+  }
+  readonly enabled: boolean
+  readonly includedQuantity: number | null
+  readonly maxUsage: number | null
+}
+
+export interface AdminSubscriptionDto {
+  readonly id: string
+  readonly status: AdminSubscriptionStatus
+  readonly periodStart: string
+  readonly periodEnd: string
+  readonly currentPeriodStart: string | null
+  readonly currentPeriodEnd: string | null
+  readonly trialStart: string | null
+  readonly trialEnd: string | null
+  readonly canceledAt: string | null
+  readonly createdAt: string
+  readonly plan: AdminOrganizationPlanDto & {
+    readonly currency: string
+    readonly monthlyPriceMicros: number
+    readonly interval: string
+    readonly intervalCount: number
+    readonly trialPeriodDays: number | null
+  }
+  readonly services: AdminPlanServiceDto[]
+}
+
+export interface AdminUsageBySourceDto {
+  readonly source: string | null
+  readonly units: number
+  readonly eventCount: number
+}
+
+export interface AdminUsageHistoryDto {
+  readonly periodStart: string
+  readonly units: number
+  readonly eventCount: number
+}
+
+export interface AdminUsageEventDto {
+  readonly eventId: string
+  readonly occurredAt: string
+  readonly eventType: string
+  readonly kind: string
+  readonly units: number
+  readonly billable: boolean
+  readonly source: string | null
+}
+
+export interface AdminUsageDto {
+  readonly periodStart: string
+  readonly periodEnd: string
+  readonly totalEvents: number
+  readonly billableUnits: number
+  readonly hasUsageData: boolean
+  readonly monthlyQuota: number | null
+  readonly softThresholdPercent: number
+  readonly isSoftLimitReached: boolean
+  readonly isHardLimitReached: boolean
+  readonly remainingUnits: number | null
+  readonly utilizationPercent: number | null
+  readonly bySource: AdminUsageBySourceDto[]
+  readonly history: AdminUsageHistoryDto[]
+  readonly events: AdminUsageEventDto[]
+}
+
+export interface AdminInvoicePaymentDto {
+  readonly id: string
+  readonly status: string
+  readonly amountMicros: number
+  readonly currency: string
+  readonly paidAt: string | null
+  readonly receiptUrl: string | null
+}
+
+export interface AdminInvoiceDto {
+  readonly id: string
+  readonly number: string
+  readonly status: string
+  readonly amountDueMicros: number | null
+  readonly amountPaidMicros: number | null
+  readonly currency: string
+  readonly dueDate: string | null
+  readonly paidAt: string | null
+  readonly createdAt: string
+  readonly payments: AdminInvoicePaymentDto[]
+}
+
+export interface AdminFinanceDto {
+  readonly totalInvoicedMicros: number
+  readonly totalPaidMicros: number
+  readonly totalPendingMicros: number
+  readonly openInvoicesCount: number
+  readonly overdueInvoicesCount: number
+  readonly invoices: AdminInvoiceDto[]
+}
+
+export interface AdminOrganizationDetailResponse {
+  readonly organization: {
+    readonly tenantId: string
+    readonly name: string
+    readonly legalName: string | null
+    readonly document: string | null
+    readonly type: string
+    readonly status: string
+    readonly onboardingStatus: string
+    readonly termsAcceptedAt: string | null
+    readonly termsAcceptedBy: string | null
+    readonly termsVersion: string | null
+    readonly dataRegion: string
+    readonly rateLimitRps: number
+    readonly burst: number
+    readonly monthlyQuota: number | null
+    readonly createdAt: string
+  }
+  readonly members: AdminOrganizationMemberDto[]
+  readonly subscription: AdminSubscriptionDto | null
+  readonly usage: AdminUsageDto
+  readonly finance: AdminFinanceDto
+}
+
+export async function getAdminOrganization(tenantId: string): Promise<AdminOrganizationDetailResponse> {
+  return catalogRequest<AdminOrganizationDetailResponse>(`/admin/organizations/${tenantId}`)
+}
+
+export async function getAdminOrganizationUsage(
+  tenantId: string,
+  period?: { readonly periodStart?: string; readonly periodEnd?: string },
+): Promise<{ usage: AdminUsageDto }> {
+  const params = new URLSearchParams()
+  if (period?.periodStart) params.set('periodStart', period.periodStart)
+  if (period?.periodEnd) params.set('periodEnd', period.periodEnd)
+  const suffix = params.size > 0 ? `?${params.toString()}` : ''
+  return catalogRequest<{ usage: AdminUsageDto }>(`/admin/organizations/${tenantId}/usage${suffix}`)
+}
+
 export type ServiceStatus = 'active' | 'archived'
 
 /** Serviço comercial do catálogo (global, sem tenant). */

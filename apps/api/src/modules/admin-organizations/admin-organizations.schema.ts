@@ -1,0 +1,196 @@
+import { z } from 'zod'
+
+export const SUBSCRIPTION_STATUSES = [
+  'incomplete',
+  'trialing',
+  'active',
+  'past_due',
+  'canceled',
+  'unpaid',
+  'paused',
+  'incomplete_expired',
+] as const
+
+export const AdminOrganizationsQuery = z.object({
+  search: z.string().trim().max(200).optional(),
+  status: z.string().trim().max(40).optional(),
+  planId: z.uuid().optional(),
+  subscriptionStatus: z.enum([...SUBSCRIPTION_STATUSES, 'none']).optional(),
+  page: z.coerce.number().int().positive().default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(20),
+})
+
+export const AdminTenantParams = z.object({ tenantId: z.uuid() })
+
+export const AdminUsagePeriodQuery = z
+  .object({
+    periodStart: z.iso.datetime().optional(),
+    periodEnd: z.iso.datetime().optional(),
+  })
+  .refine(
+    (value) =>
+      value.periodStart === undefined ||
+      value.periodEnd === undefined ||
+      Date.parse(value.periodStart) < Date.parse(value.periodEnd),
+    { message: 'periodStart deve ser anterior a periodEnd' },
+  )
+
+export type AdminOrganizationsQuery = z.infer<typeof AdminOrganizationsQuery>
+export type AdminTenantParams = z.infer<typeof AdminTenantParams>
+export type AdminUsagePeriodQuery = z.infer<typeof AdminUsagePeriodQuery>
+
+const AdminPlan = z.object({ id: z.uuid(), name: z.string(), slug: z.string() })
+
+export const AdminOrganizationListItem = z.object({
+  tenantId: z.uuid(),
+  name: z.string(),
+  legalName: z.string().nullable(),
+  document: z.string().nullable(),
+  type: z.string(),
+  status: z.string(),
+  onboardingStatus: z.string(),
+  createdAt: z.iso.datetime(),
+  plan: AdminPlan.nullable(),
+  subscriptionStatus: z.enum(SUBSCRIPTION_STATUSES).nullable(),
+  currentPeriodEnd: z.iso.datetime().nullable(),
+  usage: z.object({ units: z.number(), eventCount: z.number() }),
+})
+
+export const AdminOrganizationsResponse = z.object({
+  organizations: z.array(AdminOrganizationListItem),
+  total: z.number().int().nonnegative(),
+  page: z.number().int().positive(),
+  pageSize: z.number().int().positive(),
+})
+
+export type AdminOrganizationListItem = z.infer<typeof AdminOrganizationListItem>
+export type AdminOrganizationsResponse = z.infer<typeof AdminOrganizationsResponse>
+
+export const AdminUsage = z.object({
+  periodStart: z.iso.datetime(),
+  periodEnd: z.iso.datetime(),
+  totalEvents: z.number().int().nonnegative(),
+  billableUnits: z.number().int().nonnegative(),
+  hasUsageData: z.boolean(),
+  monthlyQuota: z.number().nullable(),
+  softThresholdPercent: z.number(),
+  isSoftLimitReached: z.boolean(),
+  isHardLimitReached: z.boolean(),
+  remainingUnits: z.number().nullable(),
+  utilizationPercent: z.number().nullable(),
+  bySource: z.array(z.object({ source: z.string().nullable(), units: z.number(), eventCount: z.number() })),
+  history: z.array(z.object({ periodStart: z.iso.datetime(), units: z.number(), eventCount: z.number() })),
+  events: z.array(
+    z.object({
+      eventId: z.uuid(),
+      occurredAt: z.iso.datetime(),
+      eventType: z.string(),
+      kind: z.string(),
+      units: z.number(),
+      billable: z.boolean(),
+      source: z.string().nullable(),
+    }),
+  ),
+})
+
+export type AdminUsage = z.infer<typeof AdminUsage>
+
+export const AdminSubscription = z.object({
+  id: z.uuid(),
+  status: z.enum(SUBSCRIPTION_STATUSES),
+  periodStart: z.iso.datetime(),
+  periodEnd: z.iso.datetime(),
+  currentPeriodStart: z.iso.datetime().nullable(),
+  currentPeriodEnd: z.iso.datetime().nullable(),
+  trialStart: z.iso.datetime().nullable(),
+  trialEnd: z.iso.datetime().nullable(),
+  canceledAt: z.iso.datetime().nullable(),
+  createdAt: z.iso.datetime(),
+  plan: AdminPlan.extend({
+    currency: z.string(),
+    monthlyPriceMicros: z.number(),
+    interval: z.string(),
+    intervalCount: z.number(),
+    trialPeriodDays: z.number().nullable(),
+  }),
+  services: z.array(
+    z.object({
+      service: z.object({ id: z.uuid(), name: z.string(), slug: z.string() }),
+      enabled: z.boolean(),
+      includedQuantity: z.number().nullable(),
+      maxUsage: z.number().nullable(),
+    }),
+  ),
+})
+
+export type AdminSubscription = z.infer<typeof AdminSubscription>
+
+export const AdminFinance = z.object({
+  totalInvoicedMicros: z.number(),
+  totalPaidMicros: z.number(),
+  totalPendingMicros: z.number(),
+  openInvoicesCount: z.number().int().nonnegative(),
+  overdueInvoicesCount: z.number().int().nonnegative(),
+  invoices: z.array(
+    z.object({
+      id: z.uuid(),
+      number: z.string(),
+      status: z.string(),
+      amountDueMicros: z.number().nullable(),
+      amountPaidMicros: z.number().nullable(),
+      currency: z.string(),
+      dueDate: z.iso.datetime().nullable(),
+      paidAt: z.iso.datetime().nullable(),
+      createdAt: z.iso.datetime(),
+      payments: z.array(
+        z.object({
+          id: z.uuid(),
+          status: z.string(),
+          amountMicros: z.number(),
+          currency: z.string(),
+          paidAt: z.iso.datetime().nullable(),
+          receiptUrl: z.string().nullable(),
+        }),
+      ),
+    }),
+  ),
+})
+
+export type AdminFinance = z.infer<typeof AdminFinance>
+
+export const AdminOrganizationDetailResponse = z.object({
+  organization: z.object({
+    tenantId: z.uuid(),
+    name: z.string(),
+    legalName: z.string().nullable(),
+    document: z.string().nullable(),
+    type: z.string(),
+    status: z.string(),
+    onboardingStatus: z.string(),
+    termsAcceptedAt: z.iso.datetime().nullable(),
+    termsAcceptedBy: z.string().nullable(),
+    termsVersion: z.string().nullable(),
+    dataRegion: z.string(),
+    rateLimitRps: z.number(),
+    burst: z.number(),
+    monthlyQuota: z.number().nullable(),
+    createdAt: z.iso.datetime(),
+  }),
+  members: z.array(
+    z.object({
+      userId: z.string(),
+      name: z.string(),
+      email: z.string().email(),
+      role: z.string(),
+      joinedAt: z.iso.datetime(),
+    }),
+  ),
+  subscription: AdminSubscription.nullable(),
+  usage: AdminUsage,
+  finance: AdminFinance,
+})
+
+export type AdminOrganizationDetailResponse = z.infer<typeof AdminOrganizationDetailResponse>
+
+export const AdminUsageResponse = z.object({ usage: AdminUsage })
+export type AdminUsageResponse = z.infer<typeof AdminUsageResponse>

@@ -1,336 +1,428 @@
 'use client'
 
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
-import { createOrganization, getOrganizations, getTermsVersion, type OrganizationDto } from '@/api/client'
+import { useMemo, useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { RiAddLine, RiBuildingLine, RiExternalLinkLine, RiRefreshLine, RiSearchLine } from '@remixicon/react'
 import type { SessionUser } from '@/api/auth'
+import {
+  createOrganization,
+  getAdminOrganizations,
+  getPlans,
+  getTermsVersion,
+  type AdminOrganizationListItemDto,
+  type AdminSubscriptionStatus,
+} from '@/api/client'
 import { DataGrid, type DataGridColumn } from '@/components/application/data-grid/data-grid'
-import { BUIBadge } from '@/components/ui'
-import { Modal, ModalBody, ModalFooter, ModalHeader } from '@/components/base/modal/modal'
-import { Input } from '@/components/base/input/input'
+import { Badge } from '@/components/base/badges/badge'
 import { Button } from '@/components/base/buttons/button'
-import { Card, CardContent } from '@/components/ui'
-import { cn } from '@/lib/utils'
-import { Building2, Users, Clock, CircleAlert, FileText } from 'lucide-react'
+import { Input } from '@/components/base/input/input'
+import { Modal, ModalBody, ModalFooter, ModalHeader } from '@/components/base/modal/modal'
+import { Pagination } from '@/components/base/pagination/pagination'
+import { Select, SelectItem } from '@/components/base/select/select'
+import { Spinner } from '@/components/base/spinner/spinner'
 import { useAlerts } from '@/components/base/alert/alert-context'
+import { useDebouncedValue } from '@/lib/use-debounced-value'
+import { cx } from '@/utils/cx'
+
+type OrganizationRow = AdminOrganizationListItemDto & { readonly actions: string }
 
 const STATUS_LABELS: Record<string, string> = {
-  active: 'Ativo',
+  active: 'Ativa',
   pending: 'Pendente',
-  inactive: 'Inativo',
-  suspended: 'Suspenso',
+  inactive: 'Inativa',
+  suspended: 'Suspensa',
   onboarding: 'Onboarding',
 }
 
-const STATUS_CLASS: Record<string, string> = {
-  active: 'bg-emerald-100 text-emerald-800 border-emerald-200',
-  pending: 'bg-amber-100 text-amber-800 border-amber-200',
-  inactive: 'bg-muted text-muted-foreground border-muted',
-  suspended: 'bg-red-100 text-red-800 border-red-200',
-  onboarding: 'bg-blue-100 text-blue-800 border-blue-200',
+const SUBSCRIPTION_LABELS: Record<AdminSubscriptionStatus, string> = {
+  incomplete: 'Incompleta',
+  trialing: 'Em trial',
+  active: 'Ativa',
+  past_due: 'Vencida',
+  canceled: 'Cancelada',
+  unpaid: 'Não paga',
+  paused: 'Pausada',
+  incomplete_expired: 'Incompleta expirada',
 }
 
-function StatCard({
-  icon,
-  label,
-  value,
-  accent,
-}: {
-  readonly icon: React.ReactNode
-  readonly label: string
-  readonly value: string
-  readonly accent?: string
-}) {
+const formatDate = (value: string): string =>
+  new Date(value).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric' })
+
+function StatusBadge({ status }: { readonly status: string }) {
   return (
-    <Card>
-      <CardContent className="p-4">
-        <div className="flex items-center gap-3">
-          <div
-            className={cn(
-              'flex h-9 w-9 shrink-0 items-center justify-center rounded-lg',
-              accent ?? 'bg-muted',
-            )}
-          >
-            {icon}
-          </div>
-          <div className="min-w-0 flex-1">
-            <p className="text-[10px] font-medium uppercase tracking-wider text-muted-foreground">{label}</p>
-            <p className="font-mono text-2xl font-bold tabular-nums leading-tight text-foreground">{value}</p>
-          </div>
-        </div>
-      </CardContent>
-    </Card>
+    <Badge
+      className={cx(
+        status === 'active'
+          ? 'bg-notification-success-background text-notification-success-foreground'
+          : 'bg-background-secondary-default text-text-secondary',
+      )}
+    >
+      {STATUS_LABELS[status] ?? status}
+    </Badge>
   )
 }
 
-const COLUMNS: DataGridColumn<OrganizationDto>[] = [
-  { key: 'tenantId', header: 'ID', width: 200, format: (value) => String(value ?? '').slice(0, 8) + '…' },
-  { key: 'name', header: 'Nome', width: 260 },
-  {
-    key: 'document',
-    header: 'Documento',
-    width: 180,
-    format: (value) => {
-      const v = String(value ?? '').trim()
-      return v ? v : '—'
-    },
-  },
-  {
-    key: 'createdAt',
-    header: 'Criado em',
-    width: 160,
-    format: (value) => new Date(String(value)).toLocaleDateString('pt-BR'),
-  },
-  {
-    key: 'status',
-    header: 'Status',
-    format: (value) => {
-      const status = String(value ?? '')
-      return (
-        <BUIBadge color="neutral" className={STATUS_CLASS[status] ?? ''}>
-          {STATUS_LABELS[status] ?? status}
-        </BUIBadge>
-      )
-    },
-  },
-]
+function SubscriptionBadge({ status }: { readonly status: AdminSubscriptionStatus | null }) {
+  if (status === null) return <Badge>Sem assinatura</Badge>
+  return (
+    <Badge
+      className={cx(
+        status === 'active' || status === 'trialing'
+          ? 'bg-notification-success-background text-notification-success-foreground'
+          : 'bg-background-secondary-default text-text-secondary',
+      )}
+    >
+      {SUBSCRIPTION_LABELS[status]}
+    </Badge>
+  )
+}
 
 export default function OrganizationsPage({
   user: _user,
-  onNavigate: _onNavigate,
+  onNavigate,
 }: {
   user?: SessionUser
-  onNavigate?: (page: string) => void
+  onNavigate?: (page: string, organizationId?: string) => void
 }) {
-  useEffect(() => {}, [])
-
-  const [isCreateOpen, setIsCreateOpen] = useState(false)
-  const [createError, setCreateError] = useState<string | null>(null)
-  const [isCreating, setIsCreating] = useState(false)
-  const [toastPhase, setToastPhase] = useState<'hidden' | 'shown' | 'leaving'>('hidden')
-  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
-
-  const nameRef = useRef<HTMLInputElement>(null)
-  const legalNameRef = useRef<HTMLInputElement>(null)
-  const documentRef = useRef<HTMLInputElement>(null)
-  const dataRegionRef = useRef<HTMLInputElement>(null)
-  const organizationsErroredRef = useRef(false)
   const { add } = useAlerts()
+  const queryClient = useQueryClient()
 
-  const showSuccessToast = () => {
-    if (toastTimer.current) clearTimeout(toastTimer.current)
-    setToastPhase('shown')
-    toastTimer.current = setTimeout(() => {
-      setToastPhase('leaving')
-      toastTimer.current = setTimeout(() => setToastPhase('hidden'), 220)
-    }, 2000)
-  }
+  const [search, setSearch] = useState('')
+  const [status, setStatus] = useState('all')
+  const [planId, setPlanId] = useState('all')
+  const [subscriptionStatus, setSubscriptionStatus] = useState('all')
+  const [page, setPage] = useState(1)
+  const [pageSize] = useState(20)
+  const debouncedSearch = useDebouncedValue(search)
 
-  const organizationsQuery = useQuery({
-    queryKey: ['organizations'],
-    queryFn: getOrganizations,
-    staleTime: 30_000,
-    enabled: !!_user,
+  const [createOpen, setCreateOpen] = useState(false)
+  const [createError, setCreateError] = useState<string | null>(null)
+  const [name, setName] = useState('')
+  const [legalName, setLegalName] = useState('')
+  const [document, setDocument] = useState('')
+  const [dataRegion, setDataRegion] = useState('sa-east-1')
+
+  const query = useQuery({
+    queryKey: ['admin-organizations', debouncedSearch, status, planId, subscriptionStatus, page, pageSize],
+    queryFn: () =>
+      getAdminOrganizations({
+        ...(debouncedSearch.trim() ? { search: debouncedSearch } : {}),
+        ...(status !== 'all' ? { status } : {}),
+        ...(planId !== 'all' ? { planId } : {}),
+        ...(subscriptionStatus !== 'all'
+          ? { subscriptionStatus: subscriptionStatus as AdminSubscriptionStatus | 'none' }
+          : {}),
+        page,
+        pageSize,
+      }),
   })
 
-  const termsQuery = useQuery({
-    queryKey: ['terms-version'],
-    queryFn: getTermsVersion,
-    staleTime: 5 * 60_000,
-  })
+  const plansQuery = useQuery({ queryKey: ['plans'], queryFn: getPlans })
+  const termsQuery = useQuery({ queryKey: ['terms-version'], queryFn: getTermsVersion })
+  const organizations = useMemo<OrganizationRow[]>(
+    () =>
+      (query.data?.organizations ?? []).map((organization) => ({
+        ...organization,
+        actions: organization.tenantId,
+      })),
+    [query.data],
+  )
+  const total = query.data?.total ?? 0
+  const totalPages = Math.max(1, Math.ceil(total / pageSize))
 
-  const { data: organizations = [], isLoading, error } = organizationsQuery
-
-  // Dispara o alerta global uma vez quando a consulta de organizações falha,
-  // sem duplicar o alerta a cada renderização enquanto o erro persiste.
-  useEffect(() => {
-    if (error && !organizationsErroredRef.current) {
-      organizationsErroredRef.current = true
+  const createMutation = useMutation({
+    mutationFn: () =>
+      createOrganization({
+        name: name.trim(),
+        legalName: legalName.trim() || null,
+        document: document.trim() || null,
+        termsVersion: termsQuery.data?.version ?? '',
+        dataRegion: dataRegion.trim() || 'sa-east-1',
+      }),
+    onSuccess: () => {
+      setCreateOpen(false)
+      setName('')
+      setLegalName('')
+      setDocument('')
+      setDataRegion('sa-east-1')
+      void queryClient.invalidateQueries({ queryKey: ['admin-organizations'] })
       add({
-        variant: 'error',
-        title: 'Falha ao carregar organizações',
-        message: error instanceof Error ? error.message : 'Erro desconhecido',
+        variant: 'info',
+        title: 'Organização criada',
+        message: 'A organização foi cadastrada com sucesso.',
       })
-    }
-    if (!error) organizationsErroredRef.current = false
-  }, [error, add])
+    },
+    onError: (error: Error) => setCreateError(error.message),
+  })
 
-  const total = organizations.length
-  const activeCount = organizations.filter((o) => o.status === 'active').length
-  const pendingCount = organizations.filter((o) => o.status === 'pending').length
-  const suspendedCount = organizations.filter((o) => o.status === 'suspended').length
+  const columns: DataGridColumn<OrganizationRow>[] = useMemo(
+    () => [
+      { key: 'name', header: 'Nome', width: 220 },
+      {
+        key: 'tenantId',
+        header: 'Identificador',
+        width: 130,
+        format: (value) => `${String(value).slice(0, 8)}…`,
+      },
+      {
+        key: 'createdAt',
+        header: 'Criada em',
+        width: 120,
+        format: (value) => formatDate(String(value)),
+      },
+      {
+        key: 'status',
+        header: 'Status',
+        width: 115,
+        format: (value) => <StatusBadge status={String(value)} />,
+      },
+      {
+        key: 'plan',
+        header: 'Plano atual',
+        width: 160,
+        format: (value) => (value as OrganizationRow['plan'])?.name ?? 'Sem plano',
+      },
+      {
+        key: 'subscriptionStatus',
+        header: 'Assinatura',
+        width: 160,
+        format: (value) => <SubscriptionBadge status={value as AdminSubscriptionStatus | null} />,
+      },
+      {
+        key: 'usage',
+        header: 'Consumo no mês',
+        width: 135,
+        format: (value) => {
+          const usage = value as OrganizationRow['usage']
+          return usage.eventCount > 0 ? `${usage.units.toLocaleString('pt-BR')} un.` : 'Sem dados'
+        },
+      },
+      {
+        key: 'actions',
+        header: 'Ações',
+        width: 105,
+        format: (value) => (
+          <Button
+            size="xs"
+            variant="ghost"
+            leadingIcon={RiExternalLinkLine}
+            onClick={() => onNavigate?.('organization-detail', String(value))}
+          >
+            Detalhes
+          </Button>
+        ),
+      },
+    ],
+    [onNavigate],
+  )
 
-  const columns = useMemo(() => COLUMNS, [])
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault()
-    setCreateError(null)
-    setIsCreating(true)
-    try {
-      const termsVersion = termsQuery.data?.version ?? null
-      if (!termsVersion) {
-        throw new Error('Versão dos termos não disponível. Tente novamente mais tarde.')
-      }
-      await createOrganization({
-        name: nameRef.current?.value.trim() ?? '',
-        legalName: legalNameRef.current?.value.trim() || null,
-        document: documentRef.current?.value.trim() || null,
-        termsVersion,
-        dataRegion: dataRegionRef.current?.value.trim() || 'sa-east-1',
-      })
-      setCreateError(null)
-      setIsCreateOpen(false)
-      showSuccessToast()
-      void organizationsQuery.refetch()
-    } catch (err) {
-      setCreateError(err instanceof Error ? err.message : 'Erro ao criar organização.')
-    } finally {
-      setIsCreating(false)
-    }
-  }
+  const resetPage = () => setPage(1)
 
   return (
-    <div className="space-y-6">
-      {/* Toast de sucesso */}
-      {toastPhase !== 'hidden' && (
-        <div
-          className={cn(
-            'fixed top-6 left-1/2 -translate-x-1/2 z-100 flex w-[420px] flex-col items-center gap-2 rounded-xl border border-border-button-default bg-background-primary-default p-4 shadow-xl transition-all duration-300 ease-out',
-            toastPhase === 'shown' && 'opacity-100 translate-y-0',
-            toastPhase === 'leaving' && 'opacity-0 translate-y-[-12px] pointer-events-none',
-          )}
-        >
-          <div className="flex items-center gap-2">
-            <Building2 className="size-5 shrink-0 text-emerald-600" />
-            <p className="text-body-regular text-text-primary">Organização criada com sucesso.</p>
-          </div>
-        </div>
-      )}
-
-      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+    <div className="flex flex-col gap-6">
+      <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
         <div>
-          <h1 className="text-lg font-semibold tracking-tight">Organizações</h1>
-          <p className="text-sm text-muted-foreground">Gerencie as organizações do sistema</p>
+          <h1 className="text-title-2-medium text-text-primary">Organizações</h1>
+          <p className="text-body-regular text-text-secondary">
+            Gestão administrativa global de tenants, dados comerciais, assinaturas e consumo.
+          </p>
         </div>
-
-        <div className="flex items-center gap-2 w-full lg:w-auto">
-          <Button
-            variant="primary"
-            leadingIcon={Building2}
-            onClick={() => {
-              setCreateError(null)
-              setIsCreateOpen(true)
-            }}
-          >
-            Nova organização
-          </Button>
-          <Modal isOpen={isCreateOpen} onOpenChange={setIsCreateOpen} size="md">
-            {({ close }) => (
-              <>
-                <ModalHeader
-                  title="Nova organização"
-                  description="Cadastre os dados básicos da empresa. O onboarding completo será finalizado pela própria empresa pelo dashboard do verifier."
-                  icon={Building2}
-                  showCloseButton
-                />
-                <ModalBody>
-                  <form onSubmit={handleSubmit}>
-                    <Input
-                      ref={nameRef}
-                      label="Nome da organização"
-                      placeholder="Ex: Comprova Endereço"
-                      defaultValue=""
-                    />
-                    <Input
-                      ref={legalNameRef}
-                      label="Nome legal (opcional)"
-                      placeholder="Ex: Comprova Endereço Ltda."
-                      defaultValue=""
-                    />
-                    <Input
-                      ref={documentRef}
-                      label="Documento CNPJ (opcional)"
-                      placeholder="Ex: 12.345.678/0001-90"
-                      defaultValue=""
-                    />
-                    <Input ref={dataRegionRef} label="Região de dados" defaultValue="sa-east-1" />
-                    <Input
-                      label="Versão dos termos"
-                      defaultValue={termsQuery.data?.version ?? '—'}
-                      isDisabled
-                    />
-                    {createError && <p className="mt-2 text-sm text-text-error-primary">{createError}</p>}
-                    <ModalFooter>
-                      <Button variant="secondary" onClick={() => close()}>
-                        Cancelar
-                      </Button>
-                      <Button
-                        variant="primary"
-                        type="submit"
-                        disabled={isCreating || !termsQuery.data?.version}
-                      >
-                        {isCreating ? 'Criando…' : 'Criar organização'}
-                      </Button>
-                    </ModalFooter>
-                  </form>
-                </ModalBody>
-              </>
-            )}
-          </Modal>
-        </div>
+        <Button variant="primary" leadingIcon={RiAddLine} onClick={() => setCreateOpen(true)}>
+          Nova organização
+        </Button>
       </div>
 
-      <div className="grid gap-4 lg:grid-cols-4">
-        <StatCard
-          icon={<Users className="h-4 w-4 text-foreground/60" />}
-          label="Total"
-          value={String(total)}
-          accent="bg-muted"
+      <div className="grid gap-3 rounded-3xl border border-border-button-default bg-background-primary-default p-4 shadow-xs sm:grid-cols-2 xl:grid-cols-[minmax(260px,1fr)_auto_auto_auto_auto]">
+        <Input
+          aria-label="Buscar organizações"
+          placeholder="Nome, identificador ou documento…"
+          value={search}
+          onChange={(value) => {
+            setSearch(value)
+            resetPage()
+          }}
+          leadingIcon={RiSearchLine}
         />
-        <StatCard
-          icon={<Clock className="h-4 w-4 text-emerald-600" />}
-          label="Ativas"
-          value={String(activeCount)}
-          accent="bg-emerald-50"
-        />
-        <StatCard
-          icon={<CircleAlert className="h-4 w-4 text-amber-600" />}
-          label="Pendentes"
-          value={String(pendingCount)}
-          accent="bg-amber-50"
-        />
-        <StatCard
-          icon={<FileText className="h-4 w-4 text-red-600" />}
-          label="Suspensas"
-          value={String(suspendedCount)}
-          accent="bg-red-50"
-        />
+        <Select
+          aria-label="Filtrar por status da organização"
+          selectedKey={status}
+          onSelectionChange={(key) => {
+            setStatus(String(key ?? 'all'))
+            resetPage()
+          }}
+        >
+          <SelectItem id="all">Todos os status</SelectItem>
+          <SelectItem id="active">Ativa</SelectItem>
+          <SelectItem id="pending">Pendente</SelectItem>
+          <SelectItem id="inactive">Inativa</SelectItem>
+          <SelectItem id="suspended">Suspensa</SelectItem>
+          <SelectItem id="onboarding">Onboarding</SelectItem>
+        </Select>
+        <Select
+          aria-label="Filtrar por plano"
+          selectedKey={planId}
+          onSelectionChange={(key) => {
+            setPlanId(String(key ?? 'all'))
+            resetPage()
+          }}
+        >
+          <SelectItem id="all">Todos os planos</SelectItem>
+          {(plansQuery.data?.plans ?? []).map((plan) => (
+            <SelectItem key={plan.id} id={plan.id}>
+              {plan.name}
+            </SelectItem>
+          ))}
+        </Select>
+        <Select
+          aria-label="Filtrar por situação da assinatura"
+          selectedKey={subscriptionStatus}
+          onSelectionChange={(key) => {
+            setSubscriptionStatus(String(key ?? 'all'))
+            resetPage()
+          }}
+        >
+          <SelectItem id="all">Todas as assinaturas</SelectItem>
+          <SelectItem id="none">Sem assinatura</SelectItem>
+          <SelectItem id="active">Ativa</SelectItem>
+          <SelectItem id="trialing">Em trial</SelectItem>
+          <SelectItem id="incomplete">Incompleta</SelectItem>
+          <SelectItem id="past_due">Vencida</SelectItem>
+          <SelectItem id="paused">Pausada</SelectItem>
+          <SelectItem id="unpaid">Não paga</SelectItem>
+          <SelectItem id="canceled">Cancelada</SelectItem>
+          <SelectItem id="incomplete_expired">Incompleta expirada</SelectItem>
+        </Select>
+        <Button
+          variant="ghost"
+          leadingIcon={RiRefreshLine}
+          onClick={() => void query.refetch()}
+          disabled={query.isFetching}
+        >
+          Atualizar
+        </Button>
       </div>
 
-      <div className="rounded-2xl border border-border-button-default bg-background-primary-default shadow-sm">
-        {isLoading ? (
-          <div className="flex h-[520px] items-center justify-center">
-            <div className="flex flex-col items-center gap-2">
-              <div className="h-8 w-8 rounded-full border-2 border-border border-t-transparent animate-spin" />
-              <p className="text-xs text-muted-foreground">Carregando organizações…</p>
-            </div>
+      <div className="rounded-3xl border border-border-button-default bg-background-primary-default shadow-xs">
+        {query.isPending ? (
+          <div className="flex h-[420px] flex-col items-center justify-center gap-3">
+            <Spinner />
+            <p className="text-caption-1-semibold text-text-tertiary">Carregando organizações…</p>
+          </div>
+        ) : query.isError ? (
+          <div className="flex h-[320px] flex-col items-center justify-center gap-2 p-8 text-center">
+            <RiBuildingLine className="size-6 text-text-tertiary" aria-hidden />
+            <p className="text-body-medium text-text-primary">Não foi possível carregar as organizações</p>
+            <p className="text-caption-1-semibold text-text-error-primary">
+              {query.error instanceof Error ? query.error.message : 'Erro desconhecido'}
+            </p>
+            <Button variant="secondary" size="small" onClick={() => void query.refetch()}>
+              Tentar novamente
+            </Button>
           </div>
         ) : organizations.length === 0 ? (
-          <div className="flex h-[300px] flex-col items-center justify-center rounded-xl border border-dashed border-border bg-background-secondary p-8 text-center">
-            <Building2 className="mb-2 size-6 text-muted-foreground/40" />
-            <p className="text-sm font-medium text-muted-foreground">Nenhuma organização cadastrada</p>
-            <p className="mt-1 text-xs text-muted-foreground/70">Ainda não há organizações no sistema.</p>
+          <div className="flex h-[320px] flex-col items-center justify-center gap-2 p-8 text-center">
+            <RiBuildingLine className="size-6 text-text-tertiary" aria-hidden />
+            <p className="text-body-medium text-text-primary">Nenhuma organização encontrada</p>
+            <p className="text-caption-1-semibold text-text-tertiary">
+              Ajuste a busca e os filtros ou cadastre uma nova organização.
+            </p>
+            <Button
+              variant="secondary"
+              size="small"
+              leadingIcon={RiAddLine}
+              onClick={() => setCreateOpen(true)}
+            >
+              Cadastrar organização
+            </Button>
           </div>
         ) : (
-          <DataGrid
-            aria-label="Organizações"
-            data={organizations}
-            columns={columns}
-            getRowId={(row) => row.tenantId}
-            height={520}
-          />
+          <>
+            <DataGrid<OrganizationRow>
+              aria-label="Organizações administradas"
+              data={organizations}
+              columns={columns}
+              getRowId={(row) => row.tenantId}
+              height={480}
+            />
+            <div className="flex flex-col gap-3 border-t border-separator-border p-4 sm:flex-row sm:items-center sm:justify-between">
+              <p className="text-caption-1-semibold text-text-tertiary">
+                {total.toLocaleString('pt-BR')} resultado(s) · página {page} de {totalPages}
+              </p>
+              <Pagination page={page} totalPages={totalPages} onChange={setPage} />
+            </div>
+          </>
         )}
       </div>
+
+      <Modal isOpen={createOpen} onOpenChange={setCreateOpen} size="md">
+        {({ close }) => (
+          <>
+            <ModalHeader
+              title="Nova organização"
+              description="Cadastre os dados básicos da empresa. O onboarding completo será finalizado pela própria empresa pelo dashboard do verifier."
+              icon={RiBuildingLine}
+              showCloseButton
+            />
+            <ModalBody>
+              <form
+                onSubmit={(event) => {
+                  event.preventDefault()
+                  setCreateError(null)
+                  if (!termsQuery.data?.version) {
+                    setCreateError('Versão dos termos não disponível. Tente novamente mais tarde.')
+                    return
+                  }
+                  if (name.trim() === '') {
+                    setCreateError('Informe o nome da organização.')
+                    return
+                  }
+                  createMutation.mutate()
+                }}
+                className="flex flex-col gap-4"
+              >
+                <Input
+                  label="Nome da organização"
+                  placeholder="Ex: Comprova Endereço"
+                  value={name}
+                  isRequired
+                  onChange={setName}
+                />
+                <Input
+                  label="Nome legal (opcional)"
+                  placeholder="Ex: Comprova Endereço Ltda."
+                  value={legalName}
+                  onChange={setLegalName}
+                />
+                <Input
+                  label="Documento CNPJ (opcional)"
+                  placeholder="Ex: 12.345.678/0001-90"
+                  value={document}
+                  onChange={setDocument}
+                />
+                <Input label="Região de dados" value={dataRegion} onChange={setDataRegion} />
+                <Input label="Versão dos termos" value={termsQuery.data?.version ?? '—'} isDisabled />
+                {createError !== null && (
+                  <p className="text-caption-1-semibold text-text-error-primary" role="alert">
+                    {createError}
+                  </p>
+                )}
+                <ModalFooter>
+                  <Button type="button" variant="secondary" onClick={() => close()}>
+                    Cancelar
+                  </Button>
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    disabled={createMutation.isPending || !termsQuery.data?.version}
+                  >
+                    {createMutation.isPending ? 'Criando…' : 'Criar organização'}
+                  </Button>
+                </ModalFooter>
+              </form>
+            </ModalBody>
+          </>
+        )}
+      </Modal>
     </div>
   )
 }

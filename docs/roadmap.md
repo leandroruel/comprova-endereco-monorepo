@@ -23,9 +23,10 @@ O código mergeado em `main` está à frente do snapshot histórico deste docume
   dados reais do Holder no dashboard do Verifier); F4.2/F4.3 (intake do Holder,
   token público, processamento de submissão e vínculo ao pipeline F1).
 - **Entregue também:** provider Stripe com Products/Prices, webhook específico e
-  persistência inicial de subscriptions/invoices/payments (PRs #85/#86/#90), e
-  administração do catálogo de serviços e planos com associação N:N e proteção
-  administrativa (PR #91).
+  persistência inicial de subscriptions/invoices/payments (PRs #85/#86/#90);
+  administração do catálogo de serviços e planos (PR #91); e gestão global de
+  organizações com busca, filtros, paginação, detalhes, assinatura, consumo e
+  financeiro (etapas 2.1/2.2).
 - **Parcial:** cota soft existe como indicador de 80%, sem alerta/administração
   auditada; Customer e Subscription têm serviços de domínio, mas a ativação por
   organização não está conectada a API/UI. Invoices e Payments sincronizam eventos
@@ -970,6 +971,30 @@ API/UI. A **unidade de cobrança definitiva** e a tabela de preços seguem abert
 | "Não existe vocabulário faturável"     | `event_type`, `billable` e `source` existem; a unidade definitiva continua aberta.                 |
 | "Não há gateway de pagamento"          | Stripe é o provider inicial; ativação completa, excedente e gestão financeira continuam pendentes. |
 
+#### Gestão administrativa de organizações — implementado (etapas 2.1/2.2)
+
+- `GET /v1/admin/organizations` oferece listagem global administrativa com busca
+  por nome/nome legal/documento/`tenantId`, filtros por status, plano e situação
+  da assinatura, paginação e total. Não depende de membership e não altera a
+  listagem por usuário usada no onboarding.
+- A listagem mostra plano atual, assinatura e consumo faturável do mês. Um CTE com
+  `DISTINCT ON (tenant_id)` escolhe a assinatura vigente priorizando estados não
+  cancelados e depois `created_at DESC`, evitando N+1.
+- `GET /v1/admin/organizations/:tenantId` reúne dados cadastrais, membros, plano,
+  assinatura, consumo e financeiro. `GET /v1/admin/organizations/:tenantId/usage`
+  permite filtrar outro período com validação de datas.
+- Consumo por `source`, histórico mensal e eventos recentes são agregados em SQL;
+  `hasUsageData` diferencia ausência de dados de zero. Percentual, restante, soft
+  80% e hard 100% são calculados somente quando a cota existe.
+- Financeiro usa invoices/payments locais com total faturado, pago, pendente,
+  abertas/vencidas e últimas invoices com pagamentos. Não há chamadas ao Stripe,
+  emissão de invoices, reconciliação nova ou cobrança de excedentes.
+- Dashboard inclui busca com debounce, filtros combináveis, paginação real e
+  detalhe `/organizations/:tenantId`, com seções de visão geral, plano/assinatura,
+  consumo e financeiro. A criação existente continua funcionando.
+- **Pendências mantidas:** cota soft não emite alerta nem administração auditada;
+  reconciliação financeira e entitlement de execução continuam fora desta etapa.
+
 #### Etapa seguinte — Contratação administrativa de planos por organizações existentes
 
 **Objetivo:** permitir que um administrador associe um plano ativo a uma
@@ -1379,7 +1404,8 @@ Não confundir "SSI" com "credencial":
 | Guarda de fetch (SSRF real)             | F0      | Entregue; expansão/hardening operacional continua                                                                                                  |
 | Medição faturável                       | F3      | **Entregue (PR #63)**; unidade de cobrança definitiva e tabela de preços em decisão comercial                                                      |
 | Catálogo comercial administrativo       | F3      | **Implementado (PR #91)**; serviços, planos e associação N:N protegidos por admin                                                                  |
-| Contratação administrativa de planos    | F3      | **Próxima etapa**; organizações globais, ativação de Customer/Subscription, RLS, idempotência e estado da assinatura                               |
+| Gestão administrativa de organizações   | F3      | **Implementado (2.1/2.2)**; listagem global, busca, filtros, paginação, detalhes, assinatura, consumo e financeiro                                 |
+| Contratação administrativa de planos    | F3      | **Próxima etapa (2.3)**; ativação de Customer/Subscription, RLS, idempotência e estado da assinatura                                               |
 | Expansão de fontes (NFAg-e etc.)        | F7      | Futuro; adaptadores, não novos domínios                                                                                                            |
 
 ## Decisões de produto em aberto

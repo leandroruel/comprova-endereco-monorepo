@@ -71,6 +71,7 @@ import { registerCatalogRoutes } from './modules/billing/catalog.routes.js'
 import { registerDebugNf3eQrCodeRoute } from './modules/debug/nf3e-qrcode.js'
 import { registerMeRoute } from './modules/me/me.route.js'
 import { registerOrganizationsRoutes } from './modules/organizations/organizations.routes.js'
+import { registerAdminOrganizationsRoutes } from './modules/admin-organizations/admin-organizations.routes.js'
 import { registerM2MRoutes } from './modules/m2m/m2m.routes.js'
 import { registerHolderRoutes } from './modules/holder/holder.routes.js'
 import { registerHolderInformationRequestRoutes } from './modules/holder/holder-information-request.routes.js'
@@ -118,6 +119,8 @@ export const buildFastPathDeps = (
 export interface AppDeps {
   readonly config: AppConfig
   readonly db: Db
+  /** Pool administrativo usado apenas por rotas globais com requireAdmin. */
+  readonly adminDb?: Db
   /**
    * Conexão do database de referência (CNEFE/Receita). Quando presente, os
    * readers de referência deixam de consultar o `db` operacional. Opcional:
@@ -466,6 +469,9 @@ export const buildApp = async (deps: AppDeps): Promise<FastifyInstance> => {
         termsApproved,
         termsDocumentHash,
       })
+      if (deps.adminDb) {
+        registerAdminOrganizationsRoutes(v1, { adminDb: deps.adminDb })
+      }
       registerM2MRoutes(v1, { db: deps.db, apiKeyPepper: deps.config.API_KEY_PEPPER })
       registerHolderRoutes(v1, { db: deps.db })
       registerHolderInformationRequestRoutes(v1, {

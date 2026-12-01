@@ -18,10 +18,10 @@ const baseNavItems: readonly DashboardNavItem[] = [
   { key: 'home', label: 'Principal', icon: RiHomeLine },
   { key: 'validations', label: 'Validações', icon: RiFileSearchLine },
   { key: 'bulk', label: 'Busca em lote', icon: RiChatAiLine },
-  { key: 'organizations', label: 'Organizações', icon: RiBuildingLine },
 ]
 
 const adminNavItems: readonly DashboardNavItem[] = [
+  { key: 'organizations', label: 'Organizações', icon: RiBuildingLine },
   { key: 'services', label: 'Serviços', icon: RiStackLine },
   { key: 'plans', label: 'Planos de billing', icon: RiBankCardLine },
   { key: 'debug-nf3e-qrcode', label: 'QRCode NF3e debugger', icon: RiQrCodeLine },
