@@ -94,7 +94,9 @@ export function DashboardTeamMenu({
           >
             <span className="text-body-medium whitespace-nowrap text-text-primary">{displayName}</span>
             {showEmail && (
-              <span className="text-body-regular whitespace-nowrap text-text-secondary">{user.email}</span>
+              <span dir="ltr" className="text-body-regular whitespace-nowrap text-text-secondary">
+                {user.email}
+              </span>
             )}
           </span>
         </span>
@@ -126,7 +128,9 @@ export function DashboardTeamMenu({
           <div className="flex min-w-0 flex-col items-start justify-center">
             <span className="text-body-medium whitespace-nowrap text-text-primary">{displayName}</span>
             {showEmail && (
-              <span className="text-body-regular whitespace-nowrap text-text-secondary">{user.email}</span>
+              <span dir="ltr" className="text-body-regular whitespace-nowrap text-text-secondary">
+                {user.email}
+              </span>
             )}
           </div>
         </div>
@@ -134,11 +138,21 @@ export function DashboardTeamMenu({
         <DropdownDivider />
 
         <DropdownGroup label="Conta">
-          <DropdownItem onSelect={() => onNavigate?.('profile')}>
+          <DropdownItem
+            onSelect={() => {
+              setMenuOpen(false)
+              onNavigate?.('profile')
+            }}
+          >
             <RiUserSmileLine className="size-5 shrink-0 text-foreground-icon-secondary" aria-hidden />
             <span className="truncate text-body-medium text-text-primary">Perfil</span>
           </DropdownItem>
-          <DropdownItem onSelect={onOpenSettings}>
+          <DropdownItem
+            onSelect={() => {
+              setMenuOpen(false)
+              onOpenSettings?.()
+            }}
+          >
             <RiSettings4Line className="size-5 shrink-0 text-foreground-icon-secondary" aria-hidden />
             <span className="truncate text-body-medium text-text-primary">Configurações</span>
           </DropdownItem>

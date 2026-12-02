@@ -56,7 +56,7 @@ export function ConsoleFixedBottom({ className }: ConsoleFixedBottomProps) {
   const { logs, setStatus, status } = useConsole()
   const [isExpanded, setIsExpanded] = useState(false)
   const scrollRef = useRef<HTMLDivElement>(null)
-  const fade = useScrollFade()
+  const { reset: resetFade, ...fade } = useScrollFade()
 
   const scrollToBottom = useCallback(() => {
     const el = scrollRef.current
@@ -72,7 +72,10 @@ export function ConsoleFixedBottom({ className }: ConsoleFixedBottomProps) {
     navigator.clipboard.writeText(text)
   }, [logs])
 
-  const toggleExpand = useCallback(() => setIsExpanded((prev) => !prev), [])
+  const toggleExpand = useCallback(() => {
+    setIsExpanded((prev) => !prev)
+    resetFade()
+  }, [resetFade])
 
   const headerHeight = 44
   const expandedHeight = 340

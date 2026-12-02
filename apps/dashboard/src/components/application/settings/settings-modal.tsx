@@ -66,6 +66,7 @@ const PAGE_TITLES: Record<SettingsPage, string> = {
 
 export function SettingsModal({ isOpen, onClose, defaultPage = 'profile' }: SettingsModalProps) {
   const [page, setPage] = useState<SettingsPage>(defaultPage)
+  const contentRef = useRef<HTMLDivElement>(null)
   const { reset: resetContentFade, ...contentFade } = useScrollFade()
   const { reset: resetNavFade, ...navFade } = useScrollFade()
 
@@ -141,6 +142,7 @@ export function SettingsModal({ isOpen, onClose, defaultPage = 'profile' }: Sett
                         onClick={() => {
                           if (!item.page) return
                           setPage(item.page)
+                          if (contentRef.current) contentRef.current.scrollTop = 0
                           resetContentFade()
                         }}
                         className={cx(
@@ -177,7 +179,11 @@ export function SettingsModal({ isOpen, onClose, defaultPage = 'profile' }: Sett
             <CloseButton size="sm" aria-label="Close settings" onClick={onClose} />
           </div>
           <div className="relative min-h-0 flex-1">
-            <div className="h-full overflow-y-auto px-8 pb-8" onScroll={contentFade.onScroll}>
+            <div
+              ref={contentRef}
+              className="h-full overflow-y-auto px-8 pb-8"
+              onScroll={contentFade.onScroll}
+            >
               {page === 'profile' ? (
                 <SettingsProfile onSaved={showSavedToast} />
               ) : page === 'security' ? (

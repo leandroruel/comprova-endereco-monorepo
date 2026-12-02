@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { useCallback, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { RiPulseLine, RiSearchLine } from '@remixicon/react'
 import type { DebugTraceEventDto } from '@/api/client'
 import { Button } from '@/components/base/buttons/button'
@@ -81,8 +81,20 @@ export function ExecutionTrace({ events, loading = false, elapsedMs }: Execution
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle')
   const [announcement, setAnnouncement] = useState('')
   const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const timelineFade = useScrollFade()
-  const detailFade = useScrollFade()
+  const { sync: syncTimelineFade, ...timelineFade } = useScrollFade()
+  const { sync: syncDetailFade, ...detailFade } = useScrollFade()
+  const setTimelineScrollElement = useCallback(
+    (element: HTMLDivElement | null) => {
+      if (element) syncTimelineFade(element.scrollTop)
+    },
+    [syncTimelineFade],
+  )
+  const setDetailScrollElement = useCallback(
+    (element: HTMLDivElement | null) => {
+      if (element) syncDetailFade(element.scrollTop)
+    },
+    [syncDetailFade],
+  )
 
   const entries = useMemo<TraceEntry[]>(() => events.map((event, index) => ({ event, index })), [events])
   const counts = useMemo(() => countByLevel(events), [events])
@@ -156,6 +168,9 @@ export function ExecutionTrace({ events, loading = false, elapsedMs }: Execution
         moveSelection(-1)
         break
       case 'Enter':
+        if (!(event.target instanceof HTMLElement) || event.target.closest('[role="tablist"]') === null) {
+          return
+        }
         event.preventDefault()
         setExpansion((current) => (current === 'all' ? 'none' : 'all'))
         break
@@ -266,6 +281,7 @@ export function ExecutionTrace({ events, loading = false, elapsedMs }: Execution
               do app, o header sticky do card e a folga inferior. */}
           <div className="relative min-w-0 border-b border-separator-border lg:border-b-0 lg:border-e">
             <div
+              ref={setTimelineScrollElement}
               data-testid="trace-timeline-scroll"
               onScroll={timelineFade.onScroll}
               className="min-w-0 lg:max-h-[calc(100dvh-15rem)] lg:overflow-y-auto lg:overscroll-contain"
@@ -293,6 +309,7 @@ export function ExecutionTrace({ events, loading = false, elapsedMs }: Execution
 
           <div className="relative hidden min-w-0 lg:block">
             <div
+              ref={setDetailScrollElement}
               data-testid="trace-detail-scroll"
               onScroll={detailFade.onScroll}
               className="min-w-0 lg:max-h-[calc(100dvh-15rem)] lg:overflow-y-auto lg:overscroll-contain"

@@ -27,13 +27,13 @@ export const SCROLL_FADE_DISTANCE = 24
 
 export function useScrollFade(distance = SCROLL_FADE_DISTANCE) {
   const [progress, setProgress] = useState(0)
-  const onScroll = useCallback(
-    (event: UIEvent<HTMLElement>) =>
-      setProgress(Math.min(1, Math.max(0, event.currentTarget.scrollTop) / distance)),
+  const sync = useCallback(
+    (scrollTop: number) => setProgress(Math.min(1, Math.max(0, scrollTop) / distance)),
     [distance],
   )
+  const onScroll = useCallback((event: UIEvent<HTMLElement>) => sync(event.currentTarget.scrollTop), [sync])
   const reset = useCallback(() => setProgress(0), [])
-  return { progress, onScroll, reset }
+  return { progress, onScroll, reset, sync }
 }
 
 export interface ScrollFadeProps {

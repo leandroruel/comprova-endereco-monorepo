@@ -255,7 +255,11 @@ export default function Validations({
                   className="flex-1"
                 />
                 <div className="flex items-end gap-3">
-                  <Button type="submit" disabled={simpleMutation.isPending || !document.trim()}>
+                  <Button
+                    type="submit"
+                    aria-label={simpleMutation.isPending ? 'Validando…' : undefined}
+                    disabled={simpleMutation.isPending || !document.trim()}
+                  >
                     {simpleMutation.isPending ? (
                       <Spinner size="sm" aria-hidden className="text-text-white" />
                     ) : (
@@ -398,7 +402,11 @@ export default function Validations({
                     </div>
                   )}
                   <div className="flex justify-end">
-                    <Button type="submit" disabled={completeMutation.isPending || !document.trim()}>
+                    <Button
+                      type="submit"
+                      aria-label={completeMutation.isPending ? 'Validando…' : undefined}
+                      disabled={completeMutation.isPending || !document.trim()}
+                    >
                       {completeMutation.isPending ? (
                         <Spinner size="sm" aria-hidden className="text-text-white" />
                       ) : (

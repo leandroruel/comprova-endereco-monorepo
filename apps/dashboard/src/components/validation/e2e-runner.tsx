@@ -453,7 +453,11 @@ export function E2eRunner({ deps }: { deps?: E2eRunnerDeps }) {
           </p>
         )}
         <div className="flex justify-end">
-          <Button type="submit" disabled={running || !canSubmit}>
+          <Button
+            type="submit"
+            aria-label={running ? 'Iniciando validação…' : undefined}
+            disabled={running || !canSubmit}
+          >
             {running ? <Spinner size="sm" aria-hidden className="text-text-white" /> : 'Iniciar validação'}
           </Button>
         </div>

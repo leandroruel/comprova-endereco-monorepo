@@ -173,16 +173,8 @@ export function currentTheme(): ThemeMode {
 
 function subscribe(onStoreChange: () => void) {
   const onThemeChange = () => onStoreChange()
-  const onStorage = (event: StorageEvent) => {
-    if (event.key !== THEME_STORAGE_KEY) return
-    applyTheme(event.newValue === 'dark' ? 'dark' : 'light', { persist: false })
-  }
   window.addEventListener(THEME_CHANGE_EVENT, onThemeChange)
-  window.addEventListener('storage', onStorage)
-  return () => {
-    window.removeEventListener(THEME_CHANGE_EVENT, onThemeChange)
-    window.removeEventListener('storage', onStorage)
-  }
+  return () => window.removeEventListener(THEME_CHANGE_EVENT, onThemeChange)
 }
 
 export function useThemeMode(): ThemeMode {

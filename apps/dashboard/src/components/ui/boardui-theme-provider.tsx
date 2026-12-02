@@ -1,6 +1,7 @@
 'use client'
 
 import { type ReactNode, createContext, useCallback, useContext, useEffect, useState } from 'react'
+import { applyTheme, THEME_STORAGE_KEY } from '@/components/application/theme/theme-toggle'
 
 /**
  * BoardUI theme provider.
@@ -31,6 +32,19 @@ export function BoardUIThemeProvider({ children, defaultDark = false }: BoardUIT
       document.documentElement.classList.remove('dark')
     }
   }, [dark])
+
+  // Cross-tab updates belong to the app-level provider, not ThemeToggle's
+  // mount lifecycle: the account menu is usually closed when storage changes.
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== THEME_STORAGE_KEY) return
+      const theme = event.newValue === 'dark' ? 'dark' : 'light'
+      setDark(theme === 'dark')
+      applyTheme(theme, { persist: false })
+    }
+    window.addEventListener('storage', onStorage)
+    return () => window.removeEventListener('storage', onStorage)
+  }, [])
 
   const toggle = useCallback(() => setDark((d) => !d), [])
 

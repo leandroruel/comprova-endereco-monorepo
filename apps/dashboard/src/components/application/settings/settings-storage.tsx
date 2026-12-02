@@ -553,7 +553,7 @@ export function SettingsStorage() {
 
         <Table aria-label="Stored files" containerClassName="mt-2">
           <TableHeader>
-            <TableColumn>
+            <TableColumn isRowHeader>
               <div className="flex min-w-0 items-center gap-2">
                 <Checkbox
                   isSelected={allOnPageSelected}
@@ -574,6 +574,7 @@ export function SettingsStorage() {
           </TableHeader>
           <TableBody
             items={rows}
+            dependencies={[selected, deletingIds, justAddedId]}
             renderEmptyState={() => (
               <div className="flex w-full items-center justify-center py-10">
                 <span className="text-body-medium text-text-tertiary">No files match your filters.</span>

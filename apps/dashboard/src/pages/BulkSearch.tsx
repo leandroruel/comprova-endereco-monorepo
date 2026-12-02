@@ -167,23 +167,14 @@ export function BulkSearchPage({
         <section className={panelClassName}>
           <div className="p-5">
             <div
-              role="button"
-              tabIndex={0}
-              aria-label="Selecionar arquivo CSV ou TXT"
               onDragOver={(e) => e.preventDefault()}
               onDrop={(e) => {
                 e.preventDefault()
                 const file = e.dataTransfer.files[0]
                 if (file) void handleFile(file)
               }}
-              className="flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed border-border-button-default py-12 text-center outline-none transition-colors hover:border-border-button-hover hover:bg-background-secondary-hover focus-visible:ring-2 focus-visible:ring-border-focus-ring"
+              className="flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed border-border-button-default py-12 text-center transition-colors hover:border-border-button-hover hover:bg-background-secondary-hover"
               onClick={() => fileRef.current?.click()}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault()
-                  fileRef.current?.click()
-                }
-              }}
             >
               {uploading ? (
                 <Spinner aria-label="Lendo arquivo" />
@@ -191,9 +182,18 @@ export function BulkSearchPage({
                 <RiUploadCloud2Line className="mb-3 size-8 text-foreground-icon-quaternary" aria-hidden />
               )}
               <p className="text-body-medium text-text-primary">Arraste um arquivo CSV aqui</p>
-              <p className="mt-1 text-caption-1-regular text-text-secondary">
+              <Button
+                variant="ghost"
+                size="xs"
+                aria-label="Selecionar arquivo CSV ou TXT"
+                onClick={(event) => {
+                  event.stopPropagation()
+                  fileRef.current?.click()
+                }}
+                className="mt-1 h-auto whitespace-normal bg-transparent px-0 py-0 text-caption-1-regular text-text-secondary hover:bg-transparent hover:text-text-primary active:bg-transparent"
+              >
                 ou clique para selecionar (.csv, .txt — um CNPJ/CPF por linha)
-              </p>
+              </Button>
               <input
                 ref={fileRef}
                 type="file"

@@ -196,9 +196,21 @@ function NavRows({
   onSelect?: (key: string) => void
 }) {
   const localize = useTemplateCopy()
+  const seenSectionKeys = useRef<Set<Key>>(new Set(sections.map((section) => section.key)))
   const [expandedKeys, setExpandedKeys] = useState<Set<Key>>(
     () => new Set(sections.map((section) => section.key)),
   )
+
+  useEffect(() => {
+    const addedKeys = sections
+      .map((section) => section.key)
+      .filter((key) => !seenSectionKeys.current.has(key))
+    if (addedKeys.length === 0) return
+
+    for (const key of addedKeys) seenSectionKeys.current.add(key)
+    setExpandedKeys((current) => new Set([...current, ...addedKeys]))
+  }, [sections])
+
   const shown = items.filter((item) => item.label.toLocaleLowerCase().includes(query))
   const shownSections = sections
     .map((section) => {
