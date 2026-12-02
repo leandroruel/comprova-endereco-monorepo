@@ -132,8 +132,14 @@ def inspect_pdf(path: str, max_pages: int | None = None) -> int:
 def temporary_pdf_path(
     data: bytes, prefix: str = "di-", dir: str | None = None
 ) -> Iterator[str]:
-    """Cria um arquivo temporário com nome aleatório e garante a limpeza."""
+    """Cria um arquivo temporário com nome aleatório e garante a limpeza.
 
+    O diretório pode não existir quando ``/tmp`` é montado como filesystem
+    temporário no runtime, ocultando os diretórios criados no build da imagem.
+    """
+
+    if dir is not None:
+        os.makedirs(dir, exist_ok=True)
     fd, path = tempfile.mkstemp(prefix=prefix, suffix=".pdf", dir=dir)
     try:
         with os.fdopen(fd, "wb") as f:

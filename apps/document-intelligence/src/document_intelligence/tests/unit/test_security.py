@@ -87,6 +87,16 @@ def test_temporary_pdf_path_limpa_apos_uso() -> None:
     assert not os.path.exists(caminho)  # noqa: PTH112 (teste intencional)
 
 
+def test_temporary_pdf_path_cria_diretorio_quando_ausente(tmp_path) -> None:
+    directory = tmp_path / "runtime" / "document-intelligence"
+
+    with temporary_pdf_path(b"%PDF-1.4\nteste", dir=str(directory)) as path:
+        assert directory.is_dir()
+        assert os.path.exists(path)  # noqa: PTH112 (teste intencional)
+
+    assert not os.path.exists(path)  # noqa: PTH112 (teste intencional)
+
+
 def test_inspect_pdf_conta_paginas(sample_text_pdf) -> None:
     from document_intelligence.security import inspect_pdf
 
