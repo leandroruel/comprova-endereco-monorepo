@@ -33,6 +33,15 @@ import { billingPlan, tenantSubscription, invoice, payment, providerWebhookEvent
 export { billingPlan, tenantSubscription, invoice, payment, providerWebhookEvent }
 import { billingPlanService, catalogService } from './catalog.js'
 export { billingPlanService, catalogService }
+import { tenantPlanAssignment } from './assignment.js'
+export { tenantPlanAssignment }
+export type {
+  TenantPlanAssignment,
+  NewTenantPlanAssignment,
+  AssignmentSource,
+  AssignmentProviderSyncStatus,
+  AssignmentEndReason,
+} from './assignment.js'
 export type {
   CatalogService,
   NewCatalogService,
@@ -164,4 +173,6 @@ export const schema = {
   // Catálogo comercial (migration 0097)
   catalogService,
   billingPlanService,
+  // Atribuição de plano (migration 0098)
+  tenantPlanAssignment,
 } as const
