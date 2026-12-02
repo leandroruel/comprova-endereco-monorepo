@@ -2,7 +2,6 @@
 
 import { useEffect, useRef, useState, type ComponentType } from 'react'
 import { RiCheckboxCircleFill, RiLockPasswordLine, RiPaletteLine, RiSchoolLine } from '@remixicon/react'
-import { Button } from '@/components/base/buttons/button'
 import { CloseButton } from '@/components/base/buttons/close-button'
 import { Modal } from '@/components/base/modal/modal'
 import { ScrollFade, useScrollFade } from '@/components/foundations/scroll-fade/scroll-fade'
@@ -126,12 +125,16 @@ export function SettingsModal({ isOpen, onClose, defaultPage = 'profile' }: Sett
                 <div className="flex w-full flex-col gap-1">
                   {group.items.map((item) => {
                     const selected = item.page !== undefined && item.page === page
+                    const Icon = item.icon
                     return (
-                      <Button
+                      // Plain <button>, not the ghost Button variant: ghost is
+                      // the accent-tinted action style (accent-100 background /
+                      // accent-700 label), while the settings rail is a neutral
+                      // navigation list. This is the official settings-modal
+                      // row recipe, so the rail stays neutral in light and dark.
+                      <button
                         key={`${group.label}:${item.label}`}
-                        variant="ghost"
-                        size="small"
-                        leadingIcon={item.icon}
+                        type="button"
                         aria-label={item.label}
                         title={item.label}
                         aria-current={selected ? 'page' : undefined}
@@ -141,12 +144,14 @@ export function SettingsModal({ isOpen, onClose, defaultPage = 'profile' }: Sett
                           resetContentFade()
                         }}
                         className={cx(
-                          'w-full justify-start text-start',
+                          'flex w-full cursor-pointer items-center gap-2 rounded-2lg p-2 text-start',
+                          'outline-none transition-colors duration-150 ease focus-visible:ring-2 focus-visible:ring-border-focus-ring',
                           selected
                             ? 'bg-background-secondary-hover'
                             : 'hover:bg-background-secondary-hover/60',
                         )}
                       >
+                        <Icon className="size-5 shrink-0 text-foreground-icon-secondary" aria-hidden />
                         <span
                           className={cx(
                             'hidden truncate text-body-medium sm:block',
@@ -155,7 +160,7 @@ export function SettingsModal({ isOpen, onClose, defaultPage = 'profile' }: Sett
                         >
                           {item.label}
                         </span>
-                      </Button>
+                      </button>
                     )
                   })}
                 </div>
