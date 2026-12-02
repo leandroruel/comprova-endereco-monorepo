@@ -1,4 +1,3 @@
-import { CircleCheck, CircleX, Info, TriangleAlert, type LucideIcon } from 'lucide-react'
 import type { DebugTraceEventDto } from '@/api/client'
 
 export type TraceLevel = DebugTraceEventDto['level']
@@ -8,49 +7,20 @@ export interface TraceEntry {
   readonly index: number
 }
 
-export type TraceBadgeVariant = 'success' | 'info' | 'warning' | 'destructive'
-
 export interface LevelMeta {
   readonly label: string
-  readonly icon: LucideIcon
-  readonly badge: TraceBadgeVariant
-  readonly iconClass: string
-  readonly textClass: string
 }
 
 /**
- * Um único lugar define ícone, rótulo e cor de cada status. O texto acompanha
- * sempre o ícone: a timeline nunca depende só de cor para comunicar o estado.
+ * Um único lugar define o rótulo de cada status. Ícone e cor vêm dos tokens
+ * semânticos da BoardUI em `trace-boardui.ts`, sempre acompanhados de texto:
+ * a timeline nunca depende só de cor para comunicar o estado.
  */
 export const LEVEL_META: Readonly<Record<TraceLevel, LevelMeta>> = {
-  success: {
-    label: 'Sucesso',
-    icon: CircleCheck,
-    badge: 'success',
-    iconClass: 'text-emerald-600',
-    textClass: 'text-emerald-800',
-  },
-  info: {
-    label: 'Info',
-    icon: Info,
-    badge: 'info',
-    iconClass: 'text-blue-600',
-    textClass: 'text-blue-800',
-  },
-  warning: {
-    label: 'Alerta',
-    icon: TriangleAlert,
-    badge: 'warning',
-    iconClass: 'text-amber-600',
-    textClass: 'text-amber-800',
-  },
-  error: {
-    label: 'Erro',
-    icon: CircleX,
-    badge: 'destructive',
-    iconClass: 'text-red-600',
-    textClass: 'text-red-800',
-  },
+  success: { label: 'Sucesso' },
+  info: { label: 'Info' },
+  warning: { label: 'Alerta' },
+  error: { label: 'Erro' },
 }
 
 export const LEVELS: readonly TraceLevel[] = ['success', 'info', 'warning', 'error']

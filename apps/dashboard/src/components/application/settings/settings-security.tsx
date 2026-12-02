@@ -160,7 +160,7 @@ export function SettingsSecurity() {
             <Button variant="primary" type="submit" disabled={!canSubmit} leadingIcon={RiShieldKeyholeLine}>
               {loading ? (
                 <>
-                  <SpinnerGlyph size="sm" className="text-white" />
+                  <SpinnerGlyph size="sm" className="text-current" />
                   <span>Salvando…</span>
                 </>
               ) : (

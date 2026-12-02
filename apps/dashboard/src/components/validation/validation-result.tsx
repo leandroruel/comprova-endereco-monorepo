@@ -1,21 +1,21 @@
 import type { ValidationDto } from '@/api/client'
-import { Button, Card } from '@/components/ui'
-import { cn } from '@/lib/utils'
+import { Chip } from '@/components/base/badges/chip'
+import { Button } from '@/components/base/buttons/button'
+import { cx } from '@/utils/cx'
 import {
-  AlertTriangle,
-  Check,
-  CheckCircle2,
-  ChevronDown,
-  ChevronsUpDown,
-  CircleHelp,
-  CircleMinus,
-  Copy,
-  Info,
-  ShieldAlert,
-  ShieldCheck,
-  ShieldX,
-  XCircle,
-} from 'lucide-react'
+  RiAlertLine,
+  RiCheckLine,
+  RiCheckboxCircleLine,
+  RiCloseCircleLine,
+  RiExpandUpDownLine,
+  RiFileCopyLine,
+  RiInformationLine,
+  RiQuestionLine,
+  RiShieldFlashLine,
+  RiShieldCheckLine,
+  RiShieldCrossLine,
+  RiSubtractLine,
+} from '@remixicon/react'
 import { useMemo, useState, type ReactNode } from 'react'
 import { EvidenceSections } from './evidence-sections'
 import {
@@ -51,63 +51,65 @@ interface ToneStyle {
 
 const TONES: Readonly<Record<Tone, ToneStyle>> = {
   success: {
-    hero: 'border-emerald-200 bg-emerald-50',
-    text: 'text-emerald-800',
-    icon: 'text-emerald-600',
-    fill: 'bg-emerald-500',
-    stroke: 'stroke-emerald-500',
-    chip: 'bg-emerald-100 text-emerald-800',
+    hero: 'border-notification-success-background bg-notification-success-background',
+    text: 'text-notification-success-foreground',
+    icon: 'text-notification-success-foreground',
+    fill: 'bg-notification-success-foreground',
+    stroke: 'stroke-notification-success-foreground',
+    chip: 'bg-status-lime-background text-status-lime-text',
   },
   warning: {
-    hero: 'border-amber-200 bg-amber-50',
-    text: 'text-amber-800',
-    icon: 'text-amber-600',
-    fill: 'bg-amber-500',
-    stroke: 'stroke-amber-500',
-    chip: 'bg-amber-100 text-amber-800',
+    hero: 'border-status-yellow-background bg-status-yellow-background',
+    text: 'text-status-yellow-text',
+    icon: 'text-status-yellow-text',
+    fill: 'bg-status-yellow-text',
+    stroke: 'stroke-status-yellow-text',
+    chip: 'bg-status-yellow-background text-status-yellow-text',
   },
   danger: {
-    hero: 'border-red-200 bg-red-50',
-    text: 'text-red-800',
-    icon: 'text-red-600',
-    fill: 'bg-red-500',
-    stroke: 'stroke-red-500',
-    chip: 'bg-red-100 text-red-800',
+    hero: 'border-notification-error-background bg-notification-error-background',
+    text: 'text-notification-error-foreground',
+    icon: 'text-notification-error-foreground',
+    fill: 'bg-notification-error-foreground',
+    stroke: 'stroke-notification-error-foreground',
+    chip: 'bg-status-rose-background text-status-rose-text',
   },
   info: {
-    hero: 'border-blue-200 bg-blue-50',
-    text: 'text-blue-800',
-    icon: 'text-blue-600',
-    fill: 'bg-blue-500',
-    stroke: 'stroke-blue-500',
-    chip: 'bg-blue-100 text-blue-800',
+    hero: 'border-status-cyan-background bg-status-cyan-background',
+    text: 'text-status-cyan-text',
+    icon: 'text-status-cyan-text',
+    fill: 'bg-status-cyan-text',
+    stroke: 'stroke-status-cyan-text',
+    chip: 'bg-status-cyan-background text-status-cyan-text',
   },
   neutral: {
-    hero: 'border-zinc-200 bg-zinc-50',
-    text: 'text-zinc-700',
-    icon: 'text-zinc-500',
-    fill: 'bg-zinc-400',
-    stroke: 'stroke-zinc-400',
-    chip: 'bg-zinc-100 text-zinc-700',
+    hero: 'border-border-button-default bg-background-secondary-default',
+    text: 'text-text-primary',
+    icon: 'text-foreground-icon-secondary',
+    fill: 'bg-foreground-icon-quaternary',
+    stroke: 'stroke-foreground-icon-quaternary',
+    chip: 'bg-status-neutral-background text-status-neutral-text',
   },
 }
 
-const STANCE_ICON: Readonly<Record<Stance, typeof CheckCircle2>> = {
-  supports: CheckCircle2,
-  contradicts: XCircle,
-  neutral: CircleMinus,
-  unknown: CircleHelp,
+const STANCE_ICON: Readonly<Record<Stance, typeof RiCheckboxCircleLine>> = {
+  supports: RiCheckboxCircleLine,
+  contradicts: RiCloseCircleLine,
+  neutral: RiSubtractLine,
+  unknown: RiQuestionLine,
 }
 
-const HERO_ICON: Readonly<Record<Tone, typeof ShieldCheck>> = {
-  success: ShieldCheck,
-  warning: ShieldAlert,
-  danger: ShieldX,
-  info: Info,
-  neutral: CircleHelp,
+const HERO_ICON: Readonly<Record<Tone, typeof RiShieldCheckLine>> = {
+  success: RiShieldCheckLine,
+  warning: RiShieldFlashLine,
+  danger: RiShieldCrossLine,
+  info: RiInformationLine,
+  neutral: RiQuestionLine,
 }
 
 const rowId = (validationId: string, checker: string): string => `sig-${validationId}-${checker}`
+const panelClass =
+  'overflow-hidden rounded-3xl border border-border-button-default bg-background-primary-default text-text-primary shadow-xs'
 
 function ConfidenceRing({ value, tone }: { value: number; tone: Tone }) {
   const radius = 22
@@ -115,12 +117,12 @@ function ConfidenceRing({ value, tone }: { value: number; tone: Tone }) {
   const level = confidenceLevel(value)
   return (
     <div
-      className="relative h-14 w-14 shrink-0"
+      className="relative size-14 shrink-0"
       role="img"
       aria-label={`Confiança ${level.label}: ${formatPercent(value)}`}
     >
-      <svg viewBox="0 0 56 56" className="h-14 w-14 -rotate-90">
-        <circle cx="28" cy="28" r={radius} fill="none" strokeWidth="5" className="stroke-black/10" />
+      <svg viewBox="0 0 56 56" className="size-14 -rotate-90">
+        <circle cx="28" cy="28" r={radius} fill="none" strokeWidth="5" className="stroke-separator-border" />
         <circle
           cx="28"
           cy="28"
@@ -133,7 +135,7 @@ function ConfidenceRing({ value, tone }: { value: number; tone: Tone }) {
           className={TONES[tone].stroke}
         />
       </svg>
-      <span className="absolute inset-0 flex items-center justify-center font-mono text-[13px] font-bold tabular-nums">
+      <span className="absolute inset-0 flex items-center justify-center font-mono text-caption-1-semibold tabular-nums">
         {Math.round(value * 100)}
       </span>
     </div>
@@ -143,10 +145,10 @@ function ConfidenceRing({ value, tone }: { value: number; tone: Tone }) {
 function EvidenceBar({ counts }: { counts: StanceCounts }) {
   const total = counts.supports + counts.contradicts + counts.neutral + counts.unknown
   const segments: readonly { key: Stance; value: number; className: string }[] = [
-    { key: 'supports', value: counts.supports, className: 'bg-emerald-500' },
-    { key: 'neutral', value: counts.neutral, className: 'bg-amber-400' },
-    { key: 'contradicts', value: counts.contradicts, className: 'bg-red-500' },
-    { key: 'unknown', value: counts.unknown, className: 'bg-zinc-300' },
+    { key: 'supports', value: counts.supports, className: 'bg-notification-success-foreground' },
+    { key: 'neutral', value: counts.neutral, className: 'bg-status-yellow-text' },
+    { key: 'contradicts', value: counts.contradicts, className: 'bg-notification-error-foreground' },
+    { key: 'unknown', value: counts.unknown, className: 'bg-foreground-icon-quaternary' },
   ]
   return (
     <div>
@@ -156,20 +158,22 @@ function EvidenceBar({ counts }: { counts: StanceCounts }) {
         aria-label={segments.map((s) => `${s.value} ${STANCES[s.key].label.toLowerCase()}`).join(', ')}
       >
         {total === 0 ? (
-          <div className="h-full w-full bg-muted" />
+          <div className="h-full w-full bg-background-tertiary-default" />
         ) : (
           segments
             .filter((s) => s.value > 0)
             .map((s) => (
-              <div key={s.key} className={cn('h-full', s.className)} style={{ flexGrow: s.value }} />
+              <div key={s.key} className={cx('h-full', s.className)} style={{ flexGrow: s.value }} />
             ))
         )}
       </div>
-      <ul className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+      <ul className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-caption-1-regular text-text-secondary">
         {segments.map((s) => (
           <li key={s.key} className="flex items-center gap-1.5">
-            <span className={cn('h-2 w-2 rounded-full', s.className)} aria-hidden />
-            <span className="font-mono font-semibold tabular-nums text-foreground">{s.value}</span>
+            <span className={cx('size-2 rounded-full', s.className)} aria-hidden />
+            <span className="font-mono text-caption-1-semibold tabular-nums text-text-primary">
+              {s.value}
+            </span>
             {STANCES[s.key].label.toLowerCase()}
           </li>
         ))}
@@ -203,34 +207,36 @@ function SignalItem({
         onClick={onToggle}
         aria-expanded={open}
         aria-controls={`${id}-panel`}
-        className="group flex w-full items-start gap-3 rounded-lg px-3 py-2.5 text-left transition-colors hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="group flex w-full items-start gap-3 rounded-xl px-3 py-2.5 text-start transition-colors hover:bg-background-secondary-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
       >
-        <Icon className={cn('mt-0.5 h-4 w-4 shrink-0', tone.icon)} aria-hidden />
+        <Icon className={cx('mt-0.5 size-4 shrink-0', tone.icon)} aria-hidden />
         <span className="min-w-0 flex-1">
           <span className="flex flex-wrap items-baseline gap-x-2">
-            <span className="text-[13px] font-medium text-foreground">{view.label}</span>
-            <span className={cn('text-[11px] font-medium', tone.icon)}>{stance.label}</span>
+            <span className="text-body-medium text-text-primary">{view.label}</span>
+            <span className={cx('text-caption-1-medium', tone.icon)}>{stance.label}</span>
           </span>
-          <span className="mt-0.5 block text-[13px] leading-snug text-muted-foreground">{view.summary}</span>
+          <span className="mt-0.5 block text-caption-1-regular leading-snug text-text-secondary">
+            {view.summary}
+          </span>
         </span>
         <span
           className="mt-1 hidden w-24 shrink-0 sm:block"
           title={`Força ${formatPercent(signal.strength)} × confiança ${formatPercent(signal.confidence)}`}
         >
-          <span className="flex items-center justify-between text-[10px] text-muted-foreground">
+          <span className="flex items-center justify-between text-caption-2-regular text-text-secondary">
             <span>peso</span>
             <span className="font-mono tabular-nums">{formatPercent(view.impact)}</span>
           </span>
-          <span className="mt-0.5 block h-1 overflow-hidden rounded-full bg-muted">
+          <span className="mt-0.5 block h-1 overflow-hidden rounded-full bg-background-tertiary-default">
             <span
-              className={cn('block h-full rounded-full', tone.fill)}
+              className={cx('block h-full rounded-full', tone.fill)}
               style={{ width: `${view.impact * 100}%` }}
             />
           </span>
         </span>
-        <ChevronDown
-          className={cn(
-            'mt-0.5 h-4 w-4 shrink-0 text-muted-foreground transition-transform',
+        <RiExpandUpDownLine
+          className={cx(
+            'mt-0.5 size-4 shrink-0 text-foreground-icon-secondary transition-transform motion-reduce:transition-none',
             open && 'rotate-180',
           )}
           aria-hidden
@@ -240,21 +246,23 @@ function SignalItem({
       {open && (
         <div
           id={`${id}-panel`}
-          className="mb-1 ml-10 mr-3 space-y-3 rounded-lg bg-muted/40 p-3 animate-fade-in"
+          className="mb-1 me-3 ms-10 space-y-3 rounded-xl bg-background-secondary-default p-3"
         >
           {view.facts.length > 0 ? (
-            <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-xs">
+            <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-caption-1-regular">
               {view.facts.map((fact) => (
                 <div key={fact.label} className="contents">
-                  <dt className="text-muted-foreground">{fact.label}</dt>
-                  <dd className="break-words font-mono text-foreground">{fact.value}</dd>
+                  <dt className="text-text-secondary">{fact.label}</dt>
+                  <dd className="break-words font-mono text-text-primary">{fact.value}</dd>
                 </div>
               ))}
             </dl>
           ) : (
-            <p className="text-xs text-muted-foreground">Sem detalhes adicionais para esta verificação.</p>
+            <p className="text-caption-1-regular text-text-secondary">
+              Sem detalhes adicionais para esta verificação.
+            </p>
           )}
-          <p className="border-t border-border/60 pt-2 text-[11px] leading-relaxed text-muted-foreground">
+          <p className="border-t border-separator-border pt-2 text-caption-2-regular leading-relaxed text-text-secondary">
             Fonte <span className="font-mono">{signal.source}</span> · v{signal.checker_version} · força{' '}
             {formatPercent(signal.strength)} × confiança {formatPercent(signal.confidence)} · observado{' '}
             {formatRelative(observed, now)} · válido por {formatTtl(signal.ttl_seconds)}
@@ -271,8 +279,7 @@ function CopyButton({ label, value }: { label: string; value: string }) {
     <Button
       type="button"
       variant="ghost"
-      size="sm"
-      className="h-7 gap-1.5 px-2 text-xs"
+      size="small"
       onClick={() => {
         void navigator.clipboard
           ?.writeText(value)
@@ -284,9 +291,9 @@ function CopyButton({ label, value }: { label: string; value: string }) {
       }}
     >
       {done ? (
-        <Check className="h-3.5 w-3.5 text-emerald-600" aria-hidden />
+        <RiCheckLine className="size-3.5 text-notification-success-foreground" aria-hidden />
       ) : (
-        <Copy className="h-3.5 w-3.5" aria-hidden />
+        <RiFileCopyLine className="size-3.5" aria-hidden />
       )}
       {done ? 'Copiado' : label}
     </Button>
@@ -295,9 +302,9 @@ function CopyButton({ label, value }: { label: string; value: string }) {
 
 function Section({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
   return (
-    <section className="space-y-3">
+    <section className="flex flex-col gap-3">
       <div className="flex items-center justify-between gap-3">
-        <h4 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">{title}</h4>
+        <h4 className="text-caption-1-semibold text-text-secondary">{title}</h4>
         {action}
       </div>
       {children}
@@ -369,50 +376,51 @@ export function ValidationResult({
   const shortId = validation.validation_id.slice(0, 8)
 
   return (
-    <Card className="animate-fade-in overflow-hidden">
-      <header className={cn('flex flex-wrap items-center gap-x-5 gap-y-3 border-b px-6 py-5', tone.hero)}>
+    <section className={panelClass}>
+      <header
+        className={cx(
+          'flex flex-wrap items-center gap-x-5 gap-y-3 border-b border-separator-border px-6 py-5',
+          tone.hero,
+        )}
+      >
         <div
-          className={cn(
-            'flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-white/70 ring-1 ring-black/5',
+          className={cx(
+            'flex size-11 shrink-0 items-center justify-center rounded-xl bg-background-primary-default ring-1 ring-separator-border',
             tone.icon,
           )}
         >
-          <HeroIcon className="h-6 w-6" aria-hidden />
+          <HeroIcon className="size-6" aria-hidden />
         </div>
         <div className="min-w-0 flex-1 basis-64">
           <div className="flex flex-wrap items-center gap-2">
-            <h3 className={cn('text-lg font-semibold leading-tight tracking-tight', tone.text)}>
-              {verdict.label}
-            </h3>
+            <h3 className={cx('text-title-3-semibold leading-tight', tone.text)}>{verdict.label}</h3>
             {validation.claim && (
-              <span className="rounded-full bg-white/70 px-2 py-0.5 text-[11px] font-medium text-muted-foreground ring-1 ring-black/5">
+              <Chip variant="caption" color="neutral">
                 {CLAIM_LABELS[validation.claim.type] ?? validation.claim.type}
-              </span>
+              </Chip>
             )}
             {partial && (
-              <span className="rounded-full bg-white/70 px-2 py-0.5 text-[11px] font-medium text-amber-700 ring-1 ring-black/5">
+              <Chip variant="caption" color="yellow">
                 resultado parcial
-              </span>
+              </Chip>
             )}
           </div>
-          <p className="mt-1 text-sm leading-snug text-foreground/70">{message}</p>
+          <p className="mt-1 text-body-regular leading-snug text-text-secondary">{message}</p>
         </div>
         <div className="flex items-center gap-5">
           <div className="flex items-center gap-3">
             <ConfidenceRing value={confidence} tone={verdict.tone} />
             <div className="leading-tight">
-              <p className="text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
-                Confiança
-              </p>
-              <p className={cn('text-sm font-semibold capitalize', tone.text)}>{level.label}</p>
+              <p className="text-caption-1-medium text-text-secondary">Confiança</p>
+              <p className={cx('text-body-medium capitalize', tone.text)}>{level.label}</p>
             </div>
           </div>
           <div
-            className="border-l border-black/10 pl-5 leading-tight"
+            className="border-s border-separator-border ps-5 leading-tight"
             title="Resultado ponderado das evidências, de −1 (contra) a +1 (a favor)"
           >
-            <p className="text-[10px] font-medium uppercase tracking-wider text-muted-foreground">Score</p>
-            <p className="font-mono text-lg font-bold tabular-nums">
+            <p className="text-caption-1-medium text-text-secondary">Score</p>
+            <p className="font-mono text-title-3-semibold tabular-nums">
               {score > 0 ? '+' : ''}
               {score.toFixed(2)}
             </p>
@@ -420,25 +428,20 @@ export function ValidationResult({
           <Button
             type="button"
             variant="ghost"
-            size="icon"
-            className="h-8 w-8"
+            iconOnly
+            leadingIcon={RiExpandUpDownLine}
             aria-expanded={!collapsed}
             aria-label={collapsed ? 'Expandir resultado' : 'Recolher resultado'}
             onClick={() => setCollapsed((c) => !c)}
-          >
-            <ChevronDown
-              className={cn('h-4 w-4 transition-transform', !collapsed && 'rotate-180')}
-              aria-hidden
-            />
-          </Button>
+          />
         </div>
       </header>
 
       {!collapsed && (
         <>
           {(registryMissing || partial) && (
-            <div className="flex items-start gap-3 border-b border-amber-200 bg-amber-50/60 px-6 py-3 text-sm text-amber-900">
-              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" aria-hidden />
+            <div className="flex items-start gap-3 border-b border-separator-border bg-status-yellow-background px-6 py-3 text-body-regular text-status-yellow-text">
+              <RiAlertLine className="mt-0.5 size-4 shrink-0" aria-hidden />
               <p>
                 {registryMissing
                   ? 'Este CNPJ não está na competência carregada da Receita. As verificações que dependem do cadastro ficam sem dados até a próxima carga.'
@@ -447,8 +450,8 @@ export function ValidationResult({
             </div>
           )}
 
-          <div className="grid gap-px bg-border lg:grid-cols-[minmax(0,1fr)_320px]">
-            <div className="space-y-7 bg-card p-6">
+          <div className="grid gap-px bg-separator-border lg:grid-cols-[minmax(0,1fr)_320px]">
+            <div className="flex flex-col gap-7 bg-background-primary-default p-6">
               <Section title="Resumo das evidências">
                 <EvidenceBar counts={counts} />
               </Section>
@@ -464,12 +467,15 @@ export function ValidationResult({
 
               <Section title={`Pontos de atenção${attention.length > 0 ? ` (${attention.length})` : ''}`}>
                 {attention.length === 0 ? (
-                  <p className="flex items-center gap-2 text-sm text-muted-foreground">
-                    <CheckCircle2 className="h-4 w-4 text-emerald-600" aria-hidden />
+                  <p className="flex items-center gap-2 text-body-regular text-text-secondary">
+                    <RiCheckboxCircleLine
+                      className="size-4 text-notification-success-foreground"
+                      aria-hidden
+                    />
                     Nenhuma evidência contrária ou ponto a verificar.
                   </p>
                 ) : (
-                  <ul className="space-y-1.5">
+                  <ul className="flex flex-col gap-1.5">
                     {attention.map((view) => {
                       const danger = view.stance === 'contradicts'
                       return (
@@ -477,24 +483,18 @@ export function ValidationResult({
                           <button
                             type="button"
                             onClick={() => reveal(view.checker)}
-                            className={cn(
-                              'flex w-full items-start gap-2.5 rounded-lg border px-3 py-2 text-left text-[13px] leading-snug transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                            className={cx(
+                              'flex w-full items-start gap-2.5 rounded-xl border px-3 py-2 text-start text-caption-1-regular leading-snug transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring',
                               danger
-                                ? 'border-red-200 bg-red-50 text-red-900 hover:bg-red-100/70'
-                                : 'border-amber-200 bg-amber-50 text-amber-900 hover:bg-amber-100/70',
+                                ? 'border-notification-error-background bg-notification-error-background text-notification-error-foreground hover:bg-notification-error-foreground/5'
+                                : 'border-status-yellow-background bg-status-yellow-background text-status-yellow-text hover:bg-status-yellow-text/5',
                             )}
                           >
-                            <AlertTriangle
-                              className={cn(
-                                'mt-0.5 h-4 w-4 shrink-0',
-                                danger ? 'text-red-600' : 'text-amber-600',
-                              )}
-                              aria-hidden
-                            />
+                            <RiAlertLine className="mt-0.5 size-4 shrink-0" aria-hidden />
                             <span className="flex-1">
-                              <span className="font-medium">{view.label}.</span> {view.attention}
+                              <span className="text-body-medium">{view.label}.</span> {view.attention}
                             </span>
-                            <span className="shrink-0 text-[11px] underline-offset-2 hover:underline">
+                            <span className="shrink-0 text-caption-2-regular underline-offset-2 hover:underline">
                               ver evidência
                             </span>
                           </button>
@@ -511,38 +511,34 @@ export function ValidationResult({
                   <Button
                     type="button"
                     variant="ghost"
-                    size="sm"
-                    className="h-7 gap-1.5 px-2 text-xs"
+                    size="small"
                     onClick={() => setOpenIds(allOpen ? new Set() : new Set(views.map((v) => v.checker)))}
                   >
-                    <ChevronsUpDown className="h-3.5 w-3.5" aria-hidden />
+                    <RiExpandUpDownLine className="size-3.5" aria-hidden />
                     {allOpen ? 'Recolher tudo' : 'Expandir tudo'}
                   </Button>
                 }
               >
-                <div className="space-y-5">
+                <div className="flex flex-col gap-5">
                   {groups.map((group) => {
                     const supports = group.views.filter((v) => v.stance === 'supports').length
                     return (
                       <div key={group.id} role="group" aria-label={group.title}>
                         <div className="mb-1 flex items-center justify-between px-3">
-                          <h5 className="text-[13px] font-semibold text-foreground">{group.title}</h5>
-                          <span className="flex items-center gap-2 text-[11px] text-muted-foreground">
+                          <h5 className="text-body-medium text-text-primary">{group.title}</h5>
+                          <span className="flex items-center gap-2 text-caption-2-regular text-text-secondary">
                             <span className="flex gap-1" aria-hidden>
                               {group.views.map((v) => (
                                 <span
                                   key={v.checker}
-                                  className={cn(
-                                    'h-1.5 w-1.5 rounded-full',
-                                    TONES[STANCES[v.stance].tone].fill,
-                                  )}
+                                  className={cx('size-1.5 rounded-full', TONES[STANCES[v.stance].tone].fill)}
                                 />
                               ))}
                             </span>
                             {supports} de {group.views.length} a favor
                           </span>
                         </div>
-                        <ul className="divide-y divide-border/50">
+                        <ul className="divide-y divide-separator-border">
                           {group.views.map((view) => (
                             <SignalItem
                               key={view.checker}
@@ -561,21 +557,21 @@ export function ValidationResult({
               </Section>
             </div>
 
-            <aside className="space-y-7 bg-card p-6">
+            <aside className="flex flex-col gap-7 bg-background-primary-default p-6">
               <Section title="Resumo do cadastro">
-                <dl className="space-y-3">
+                <dl className="flex flex-col gap-3">
                   {snapshot.map((item) => (
                     <div key={item.label}>
-                      <dt className="text-[11px] text-muted-foreground">{item.label}</dt>
+                      <dt className="text-caption-2-regular text-text-secondary">{item.label}</dt>
                       <dd
-                        className={cn(
-                          'mt-0.5 flex items-start gap-1.5 text-[13px] font-medium leading-snug',
-                          item.value === null ? 'text-muted-foreground/60' : 'text-foreground',
+                        className={cx(
+                          'mt-0.5 flex items-start gap-1.5 text-body-medium leading-snug',
+                          item.value === null ? 'text-text-placeholder' : 'text-text-primary',
                         )}
                       >
                         {item.value !== null && item.tone === 'warn' && (
-                          <AlertTriangle
-                            className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600"
+                          <RiAlertLine
+                            className="mt-0.5 size-3.5 shrink-0 text-status-yellow-text"
                             aria-label="Atenção"
                           />
                         )}
@@ -587,23 +583,23 @@ export function ValidationResult({
               </Section>
 
               <Section title="Sobre esta avaliação">
-                <dl className="space-y-2 text-xs">
+                <dl className="flex flex-col gap-2 text-caption-1-regular">
                   <div className="flex justify-between gap-3">
-                    <dt className="text-muted-foreground">Criada</dt>
+                    <dt className="text-text-secondary">Criada</dt>
                     <dd className="text-right" title={created.toLocaleString('pt-BR')}>
                       {formatRelative(created, now)}
                     </dd>
                   </div>
                   <div className="flex justify-between gap-3">
-                    <dt className="text-muted-foreground">Expira em</dt>
+                    <dt className="text-text-secondary">Expira em</dt>
                     <dd className="text-right">{formatDate(validation.expires_at)}</dd>
                   </div>
                   <div className="flex justify-between gap-3">
-                    <dt className="text-muted-foreground">Política</dt>
+                    <dt className="text-text-secondary">Política</dt>
                     <dd className="font-mono">{validation.policy_version ?? '—'}</dd>
                   </div>
                   <div className="flex justify-between gap-3">
-                    <dt className="text-muted-foreground">Local</dt>
+                    <dt className="text-text-secondary">Local</dt>
                     <dd>
                       {validation.address
                         ? `${validation.address.uf ?? '—'}${validation.address.geo_precision === 'NONE' ? ' · sem coordenadas' : ` · ${validation.address.geo_precision.toLowerCase()}`}`
@@ -611,13 +607,13 @@ export function ValidationResult({
                     </dd>
                   </div>
                   <div className="flex justify-between gap-3">
-                    <dt className="text-muted-foreground">ID</dt>
+                    <dt className="text-text-secondary">ID</dt>
                     <dd className="font-mono" title={validation.validation_id}>
                       {shortId}
                     </dd>
                   </div>
                 </dl>
-                <div className="-ml-2 flex flex-wrap gap-1">
+                <div className="-ms-2 flex flex-wrap gap-1">
                   <CopyButton label="Copiar ID" value={validation.validation_id} />
                   <CopyButton label="Copiar JSON" value={JSON.stringify(validation, null, 2)} />
                 </div>
@@ -626,6 +622,6 @@ export function ValidationResult({
           </div>
         </>
       )}
-    </Card>
+    </section>
   )
 }

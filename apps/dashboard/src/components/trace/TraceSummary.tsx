@@ -1,7 +1,8 @@
-import { Clock, ListTree } from 'lucide-react'
+import { RiNodeTree, RiTimeLine } from '@remixicon/react'
 import type { DebugTraceEventDto } from '@/api/client'
-import { cn } from '@/lib/utils'
+import { cx } from '@/utils/cx'
 import { LEVELS, LEVEL_META, countByLevel, formatDuration } from './meta'
+import { TRACE_LEVEL_ICON_CLASSES, TRACE_LEVEL_ICONS } from './trace-boardui'
 
 export function TraceSummary({
   events,
@@ -25,21 +26,21 @@ export function TraceSummary({
       data-testid="trace-summary"
       role="group"
       aria-label={summaryLabel}
-      className="flex flex-wrap items-center gap-x-4 gap-y-2 text-[13px] text-foreground/70"
+      className="flex flex-wrap items-center gap-x-4 gap-y-2 text-body-2-regular text-text-secondary"
     >
       <span className="inline-flex items-center gap-1.5">
-        <ListTree className="h-4 w-4 text-foreground/60" aria-hidden />
-        <strong className="font-semibold text-foreground">{events.length}</strong>{' '}
+        <RiNodeTree className="size-4 text-foreground-icon-secondary" aria-hidden />
+        <strong className="text-body-2-semibold text-text-primary">{events.length}</strong>{' '}
         {events.length === 1 ? 'passo' : 'passos'}{' '}
       </span>
 
       {LEVELS.map((level) => {
         const meta = LEVEL_META[level]
-        const Icon = meta.icon
+        const Icon = TRACE_LEVEL_ICONS[level]
         return (
           <span key={level} className="inline-flex items-center gap-1.5">
-            <Icon className={cn('h-4 w-4', meta.iconClass)} aria-hidden />
-            <strong className="font-semibold text-foreground">{counts[level]}</strong>{' '}
+            <Icon className={cx('size-4', TRACE_LEVEL_ICON_CLASSES[level])} aria-hidden />
+            <strong className="text-body-2-semibold text-text-primary">{counts[level]}</strong>{' '}
             {meta.label.toLowerCase()}{' '}
           </span>
         )
@@ -53,8 +54,8 @@ export function TraceSummary({
             : 'Tempo total da requisição de análise.'
         }
       >
-        <Clock className="h-4 w-4 text-foreground/60" aria-hidden />
-        Tempo total: <strong className="font-semibold text-foreground">{duration ?? '—'}</strong>
+        <RiTimeLine className="size-4 text-foreground-icon-secondary" aria-hidden />
+        Tempo total: <strong className="text-body-2-semibold text-text-primary">{duration ?? '—'}</strong>
       </span>
     </div>
   )

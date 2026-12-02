@@ -14,25 +14,32 @@ import {
   XAxis,
   YAxis,
 } from 'recharts'
+import {
+  RiAddLine,
+  RiAlertLine,
+  RiArrowLeftLine,
+  RiArrowRightLine,
+  RiBuilding2Line,
+  RiCheckboxCircleLine,
+  RiCloseCircleLine,
+  RiFileTextLine,
+  RiGroupLine,
+  RiLineChartLine,
+  RiNotification3Line,
+  RiRefreshLine,
+  RiTimeLine,
+} from '@remixicon/react'
 import { getOrganizations, getStats, type OrganizationDto } from '@/api/client'
 import { type SessionUser } from '@/api/auth'
-import { BUIBadge, BUIButton } from '@/components/ui'
-import { cn } from '@/lib/utils'
+import { Avatar } from '@/components/base/avatar/avatar'
+import { Badge } from '@/components/base/badges/badge'
+import { Button } from '@/components/base/buttons/button'
+import { IconButton } from '@/components/base/buttons/icon-button'
 import {
-  AlertTriangle,
-  ArrowLeft,
-  ArrowRight,
-  Bell,
-  Building2,
-  CheckCircle2,
-  Clock,
-  FileText,
-  Plus,
-  RefreshCw,
-  TrendingUp,
-  Users,
-  XCircle,
-} from 'lucide-react'
+  SegmentedControl as BoardSegmentedControl,
+  SegmentedControlItem,
+} from '@/components/base/segmented-control/segmented-control'
+import { cx } from '@/utils/cx'
 
 const MONTHS_SHORT = [
   'Jan',
@@ -83,33 +90,28 @@ const initialsOf = (name: string): string => {
   return (first + last).toUpperCase() || '?'
 }
 
-const AVATAR_GRADIENTS = [
-  'from-accent-400 to-accent-700',
-  'from-emerald-400 to-emerald-700',
-  'from-amber-400 to-amber-700',
-  'from-fuchsia-400 to-purple-700',
-] as const
+const AVATAR_COLORS = ['blue', 'lime', 'pink', 'neutral'] as const
 
 const ORG_STATUS: Readonly<Record<string, { label: string; className: string }>> = {
   active: {
     label: 'Ativo',
-    className: 'border-emerald-200 bg-emerald-100 text-emerald-800 dark:border-emerald-800',
+    className: 'bg-notification-success-background text-notification-success-foreground',
   },
   pending: {
     label: 'Pendente',
-    className: 'border-amber-200 bg-amber-100 text-amber-800 dark:border-amber-800',
+    className: 'bg-notification-information-background text-notification-information-foreground',
   },
   onboarding: {
     label: 'Onboarding',
-    className: 'border-blue-200 bg-blue-100 text-blue-800 dark:border-blue-800',
+    className: 'bg-notification-information-background text-notification-information-foreground',
   },
   suspended: {
     label: 'Suspenso',
-    className: 'border-red-200 bg-red-100 text-red-800 dark:border-red-800',
+    className: 'bg-notification-error-background text-notification-error-foreground',
   },
   inactive: {
     label: 'Inativo',
-    className: 'border-border bg-muted text-muted-foreground',
+    className: 'bg-background-secondary-default text-text-secondary',
   },
 }
 
@@ -120,10 +122,10 @@ interface VerdictMeta {
 
 const VERDICT_META: Readonly<Record<string, VerdictMeta>> = {
   CONFIRMED_COMMERCIAL: { label: 'Confirmado', color: 'var(--color-chart-2)' },
-  INSUFFICIENT_EVIDENCE: { label: 'Evidência insuficiente', color: 'var(--color-chart-8)' },
+  INSUFFICIENT_EVIDENCE: { label: 'Evidência insuficiente', color: 'var(--color-chart-4)' },
   NOT_FOUND: { label: 'Não encontrado', color: 'var(--color-chart-3)' },
   INCONSISTENT: { label: 'Inconsistente', color: 'var(--color-chart-1)' },
-  PENDING: { label: 'Pendente', color: 'var(--color-chart-6)' },
+  PENDING: { label: 'Pendente', color: 'var(--color-chart-5)' },
 }
 
 type ChartMode = 'verdict' | 'status' | 'document'
@@ -148,11 +150,11 @@ const CHART_TITLES: Readonly<Record<ChartMode, string>> = {
 }
 
 const tooltipStyle = {
-  background: 'var(--color-card)',
-  border: '1px solid var(--color-border)',
+  background: 'var(--color-background-primary-default)',
+  border: '1px solid var(--color-border-button-default)',
   borderRadius: 10,
   fontSize: 12,
-  color: 'var(--color-foreground)',
+  color: 'var(--color-text-primary)',
   boxShadow: 'var(--shadow-md)',
 } as const
 
@@ -216,34 +218,31 @@ function SegmentedControl<T extends string>({
   readonly label: string
 }) {
   return (
-    <div
-      role="group"
+    <BoardSegmentedControl
       aria-label={label}
-      className="flex items-center gap-0.5 rounded-lg border border-border bg-muted/60 p-0.5"
+      selectedKeys={[value]}
+      onSelectionChange={(keys) => {
+        const selected = Array.from(keys)[0]
+        if (selected !== undefined) onChange(String(selected) as T)
+      }}
     >
       {options.map((option) => (
-        <button
-          key={option.id}
-          type="button"
-          aria-pressed={value === option.id}
-          onClick={() => onChange(option.id)}
-          className={cn(
-            'rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors motion-reduce:transition-none',
-            value === option.id
-              ? 'bg-card text-foreground shadow-sm'
-              : 'text-muted-foreground hover:text-foreground',
-          )}
-        >
+        <SegmentedControlItem key={option.id} id={option.id}>
           {option.label}
-        </button>
+        </SegmentedControlItem>
       ))}
-    </div>
+    </BoardSegmentedControl>
   )
 }
 
 function Panel({ children, className }: { readonly children: React.ReactNode; readonly className?: string }) {
   return (
-    <section className={cn('rounded-2xl border border-border bg-card p-5 shadow-sm', className)}>
+    <section
+      className={cx(
+        'rounded-3xl border border-border-button-default bg-background-primary-default p-5 shadow-xs',
+        className,
+      )}
+    >
       {children}
     </section>
   )
@@ -261,9 +260,9 @@ function PanelHeading({
   return (
     <div className="flex items-start justify-between gap-3">
       <div className="min-w-0">
-        <h2 className="text-sm font-semibold tracking-tight text-foreground">{title}</h2>
+        <h2 className="text-body-semibold text-text-primary">{title}</h2>
         {description !== undefined && (
-          <p className="mt-0.5 text-[11px] text-muted-foreground">{description}</p>
+          <p className="mt-0.5 text-caption-2-regular text-text-secondary">{description}</p>
         )}
       </div>
       {action}
@@ -273,9 +272,9 @@ function PanelHeading({
 
 function ChartEmpty({ message }: { readonly message: string }) {
   return (
-    <div className="flex h-[240px] flex-col items-center justify-center rounded-xl border border-dashed border-border text-center">
-      <FileText className="mb-2 size-6 text-muted-foreground/40" />
-      <p className="text-xs font-medium text-muted-foreground">{message}</p>
+    <div className="flex h-[240px] flex-col items-center justify-center rounded-xl border border-dashed border-border-button-default text-center">
+      <RiFileTextLine className="mb-2 size-6 text-foreground-icon-quaternary" aria-hidden />
+      <p className="text-caption-1-medium text-text-secondary">{message}</p>
     </div>
   )
 }
@@ -335,12 +334,12 @@ export default function HomePage({
       })),
       status: [
         { label: 'Concluídas', value: stats.completed, color: 'var(--color-chart-2)' },
-        { label: 'Parciais', value: stats.partial, color: 'var(--color-chart-8)' },
+        { label: 'Parciais', value: stats.partial, color: 'var(--color-chart-4)' },
         { label: 'Falhas', value: stats.failed, color: 'var(--color-chart-3)' },
       ],
       document: [
-        { label: 'CNPJ', value: stats.by_doc_type['CNPJ'] ?? 0, color: 'var(--color-chart-6)' },
-        { label: 'CPF', value: stats.by_doc_type['CPF'] ?? 0, color: 'var(--color-chart-5)' },
+        { label: 'CNPJ', value: stats.by_doc_type['CNPJ'] ?? 0, color: 'var(--color-chart-5)' },
+        { label: 'CPF', value: stats.by_doc_type['CPF'] ?? 0, color: 'var(--color-chart-1)' },
       ],
     }
   }, [stats])
@@ -365,17 +364,17 @@ export default function HomePage({
         ? []
         : [
             { name: 'Concluídas', value: stats.completed, color: 'var(--color-chart-2)' },
-            { name: 'Parciais', value: stats.partial, color: 'var(--color-chart-8)' },
+            { name: 'Parciais', value: stats.partial, color: 'var(--color-chart-4)' },
             { name: 'Falhas', value: stats.failed, color: 'var(--color-chart-3)' },
           ].filter((entry) => entry.value > 0),
     [stats],
   )
 
   const qualityChips = [
-    { label: 'Docs únicos', value: stats?.unique_documents ?? 0, icon: Users },
-    { label: 'Concluídas', value: stats?.completed ?? 0, icon: CheckCircle2 },
-    { label: 'Parciais', value: stats?.partial ?? 0, icon: Clock },
-    { label: 'Falhas', value: stats?.failed ?? 0, icon: XCircle },
+    { label: 'Docs únicos', value: stats?.unique_documents ?? 0, icon: RiGroupLine },
+    { label: 'Concluídas', value: stats?.completed ?? 0, icon: RiCheckboxCircleLine },
+    { label: 'Parciais', value: stats?.partial ?? 0, icon: RiTimeLine },
+    { label: 'Falhas', value: stats?.failed ?? 0, icon: RiCloseCircleLine },
   ] as const
 
   const displayName = user?.name?.trim() || user?.email?.split('@')[0] || 'por aqui'
@@ -389,34 +388,31 @@ export default function HomePage({
     <div className="space-y-5">
       <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
         <div className="min-w-0">
-          <h1 className="text-xl font-semibold tracking-tight text-foreground sm:text-2xl">
-            Bem-vindo, {displayName}
-          </h1>
-          <p className="mt-1 text-sm text-muted-foreground">
+          <h1 className="text-title-2-semibold text-text-primary">Bem-vindo, {displayName}</h1>
+          <p className="mt-1 text-body-regular text-text-secondary">
             Acompanhe validações, organizações e a qualidade das evidências em tempo real.
           </p>
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
-          <button
-            type="button"
-            aria-label="Notificações"
-            className="relative flex size-9 items-center justify-center rounded-2lg border border-border bg-card text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none"
-          >
-            <Bell className="size-4" />
-            <span className="absolute right-2 top-2 size-1.5 rounded-full bg-red-500 ring-2 ring-card" />
-          </button>
-          <BUIButton
+          <div className="relative">
+            <IconButton aria-label="Notificações" icon={RiNotification3Line} />
+            <span
+              aria-hidden
+              className="pointer-events-none absolute end-2 top-2 size-1.5 rounded-full bg-notification-error-foreground ring-2 ring-background-primary-default"
+            />
+          </div>
+          <Button
             variant="secondary"
-            leadingIcon={RefreshCw}
+            leadingIcon={RiRefreshLine}
             onClick={refresh}
             disabled={statsQuery.isFetching || organizationsQuery.isFetching}
           >
             Atualizar
-          </BUIButton>
-          <BUIButton variant="primary" leadingIcon={Plus} onClick={() => onNavigate?.('validations')}>
+          </Button>
+          <Button variant="primary" leadingIcon={RiAddLine} onClick={() => onNavigate?.('validations')}>
             Nova validação
-          </BUIButton>
+          </Button>
         </div>
       </div>
 
@@ -426,49 +422,44 @@ export default function HomePage({
             title="Organizações recentes"
             description="Cadastradas na plataforma"
             action={
-              <BUIButton variant="secondary" size="xs" onClick={() => onNavigate?.('organizations')}>
+              <Button variant="secondary" size="xs" onClick={() => onNavigate?.('organizations')}>
                 Ver todas
-              </BUIButton>
+              </Button>
             }
           />
 
           <div className="mt-2 flex items-end gap-2">
-            <span className="font-mono text-3xl font-semibold tabular-nums leading-none text-foreground">
+            <span className="font-mono text-display-4-semibold tabular-nums text-text-primary">
               {organizationsQuery.isLoading ? '—' : formatNumber(sortedOrganizations.length)}
             </span>
-            <span className="pb-0.5 text-[11px] text-muted-foreground">organizações</span>
+            <span className="pb-0.5 text-caption-2-regular text-text-secondary">organizações</span>
           </div>
 
           <div className="mt-4 grid gap-2 sm:grid-cols-2">
             {visibleOrganizations.map((organization, index) => {
               const status = ORG_STATUS[organization.status] ?? {
                 label: organization.status,
-                className: 'border-border bg-muted text-muted-foreground',
+                className: 'bg-background-secondary-default text-text-secondary',
               }
-              const gradient = AVATAR_GRADIENTS[index % AVATAR_GRADIENTS.length]
+              const avatarColor = AVATAR_COLORS[index % AVATAR_COLORS.length]
               return (
                 <article
                   key={organization.tenantId}
-                  className="rounded-xl border border-border bg-background/60 p-3"
+                  className="rounded-xl border border-border-button-default bg-background-secondary-default p-3"
                 >
                   <div className="flex items-start gap-2.5">
-                    <span
-                      className={cn(
-                        'flex size-9 shrink-0 items-center justify-center rounded-full bg-gradient-to-br text-[11px] font-semibold text-white',
-                        gradient,
-                      )}
-                    >
-                      {initialsOf(organization.name)}
-                    </span>
+                    <Avatar size="lg" color={avatarColor} initials={initialsOf(organization.name)} />
                     <div className="min-w-0 flex-1">
-                      <p className="truncate text-xs font-semibold text-foreground">{organization.name}</p>
-                      <p className="mt-0.5 truncate text-[10px] text-muted-foreground">
+                      <p className="truncate text-caption-1-semibold text-text-primary">
+                        {organization.name}
+                      </p>
+                      <p className="mt-0.5 truncate text-caption-2-regular text-text-secondary">
                         {relativeDate(organization.createdAt)}
                         {organization.document !== null && ` · ${organization.document}`}
                       </p>
-                      <BUIBadge color="neutral" className={cn('mt-2', status.className)}>
+                      <Badge color="neutral" className={cx('mt-2', status.className)}>
                         {status.label}
-                      </BUIBadge>
+                      </Badge>
                     </div>
                   </div>
                 </article>
@@ -476,10 +467,10 @@ export default function HomePage({
             })}
 
             {!organizationsQuery.isLoading && visibleOrganizations.length === 0 && (
-              <div className="col-span-full flex flex-col items-center justify-center rounded-xl border border-dashed border-border py-8 text-center">
-                <Building2 className="mb-2 size-6 text-muted-foreground/40" />
-                <p className="text-xs font-medium text-muted-foreground">Nenhuma organização cadastrada</p>
-                <p className="mt-1 text-[11px] text-muted-foreground/70">
+              <div className="col-span-full flex flex-col items-center justify-center rounded-xl border border-dashed border-border-button-default py-8 text-center">
+                <RiBuilding2Line className="mb-2 size-6 text-foreground-icon-quaternary" aria-hidden />
+                <p className="text-caption-1-medium text-text-secondary">Nenhuma organização cadastrada</p>
+                <p className="mt-1 text-caption-2-regular text-text-tertiary">
                   Cadastre uma organização para vê-la aqui
                 </p>
               </div>
@@ -487,26 +478,26 @@ export default function HomePage({
           </div>
 
           <div className="mt-3 grid grid-cols-2 gap-2">
-            <BUIButton
+            <Button
               variant="secondary"
               size="small"
-              leadingIcon={ArrowLeft}
+              leadingIcon={RiArrowLeftLine}
               className="w-full"
               disabled={safeOrganizationPage === 0}
               onClick={() => setOrgPage((page) => Math.max(0, page - 1))}
             >
               Anterior
-            </BUIButton>
-            <BUIButton
+            </Button>
+            <Button
               variant="secondary"
               size="small"
-              trailingIcon={ArrowRight}
+              trailingIcon={RiArrowRightLine}
               className="w-full"
               disabled={safeOrganizationPage >= totalOrganizationPages - 1}
               onClick={() => setOrgPage((page) => Math.min(totalOrganizationPages - 1, page + 1))}
             >
               Próximo
-            </BUIButton>
+            </Button>
           </div>
         </Panel>
 
@@ -525,12 +516,12 @@ export default function HomePage({
           />
 
           <div className="mt-2 flex flex-wrap items-end gap-2">
-            <span className="font-mono text-3xl font-semibold tabular-nums leading-none text-foreground">
+            <span className="font-mono text-display-4-semibold tabular-nums text-text-primary">
               {statsQuery.isLoading ? '—' : formatNumber(seriesTotal)}
             </span>
             {stats !== undefined && stats.total > 0 && (
-              <span className="inline-flex items-center gap-1 pb-0.5 text-[11px] font-medium text-emerald-600">
-                <TrendingUp className="size-3" />
+              <span className="inline-flex items-center gap-1 pb-0.5 text-caption-2-medium text-notification-success-foreground">
+                <RiLineChartLine className="size-3" aria-hidden />
                 {formatRate(completionRate)} concluídas
               </span>
             )}
@@ -538,7 +529,7 @@ export default function HomePage({
 
           <div className="mt-3">
             {statsQuery.isLoading ? (
-              <div className="h-[240px] animate-pulse rounded-xl bg-muted" />
+              <div className="h-[240px] animate-pulse rounded-xl bg-background-secondary-default" />
             ) : seriesTotal === 0 ? (
               <ChartEmpty message="Sem validações registradas ainda" />
             ) : (
@@ -548,28 +539,36 @@ export default function HomePage({
                   margin={{ top: 8, right: 4, left: -20, bottom: 0 }}
                   barCategoryGap="30%"
                 >
-                  <CartesianGrid vertical={false} stroke="var(--color-border)" strokeDasharray="4 4" />
+                  <CartesianGrid
+                    vertical={false}
+                    stroke="var(--color-border-button-default)"
+                    strokeDasharray="4 4"
+                  />
                   <XAxis
                     dataKey="label"
                     tickLine={false}
                     axisLine={false}
                     interval={0}
-                    tick={{ fill: 'var(--color-muted-foreground)', fontSize: 10 }}
+                    tick={{ fill: 'var(--color-text-secondary)', fontSize: 10 }}
                   />
                   <YAxis
                     allowDecimals={false}
                     tickLine={false}
                     axisLine={false}
                     width={40}
-                    tick={{ fill: 'var(--color-muted-foreground)', fontSize: 10 }}
+                    tick={{ fill: 'var(--color-text-secondary)', fontSize: 10 }}
                   />
                   <Tooltip
-                    cursor={{ fill: 'var(--color-accent)', opacity: 0.35 }}
+                    cursor={{ fill: 'var(--color-chart-cursor)', opacity: 0.35 }}
                     contentStyle={tooltipStyle}
-                    labelStyle={{ color: 'var(--color-muted-foreground)' }}
+                    labelStyle={{ color: 'var(--color-text-secondary)' }}
                     formatter={(value) => [formatNumber(Number(value)), 'Validações']}
                   />
-                  <Bar dataKey="value" radius={[6, 6, 6, 6]} background={{ fill: 'var(--color-muted)' }}>
+                  <Bar
+                    dataKey="value"
+                    radius={[6, 6, 6, 6]}
+                    background={{ fill: 'var(--color-chart-track)' }}
+                  >
                     {currentSeries.map((point) => (
                       <Cell key={point.label} fill={point.color} />
                     ))}
@@ -597,17 +596,19 @@ export default function HomePage({
           />
 
           <div className="mt-2 flex flex-wrap items-end gap-2">
-            <span className="font-mono text-3xl font-semibold tabular-nums leading-none text-foreground">
+            <span className="font-mono text-display-4-semibold tabular-nums text-text-primary">
               {organizationsQuery.isLoading ? '—' : formatNumber(sortedOrganizations.length)}
             </span>
             {growthDelta !== null && (
               <span
-                className={cn(
-                  'inline-flex items-center gap-1 pb-0.5 text-[11px] font-medium',
-                  growthDelta >= 0 ? 'text-emerald-600' : 'text-red-600',
+                className={cx(
+                  'inline-flex items-center gap-1 pb-0.5 text-caption-2-medium',
+                  growthDelta >= 0
+                    ? 'text-notification-success-foreground'
+                    : 'text-notification-error-foreground',
                 )}
               >
-                <TrendingUp className={cn('size-3', growthDelta < 0 && 'rotate-180')} />
+                <RiLineChartLine className={cx('size-3', growthDelta < 0 && 'rotate-180')} aria-hidden />
                 {growthDelta >= 0 ? '+' : ''}
                 {growthDelta}% no mês
               </span>
@@ -616,7 +617,7 @@ export default function HomePage({
 
           <div className="mt-3">
             {organizationsQuery.isLoading ? (
-              <div className="h-[220px] animate-pulse rounded-xl bg-muted" />
+              <div className="h-[220px] animate-pulse rounded-xl bg-background-secondary-default" />
             ) : sortedOrganizations.length === 0 ? (
               <ChartEmpty message="Sem organizações para exibir" />
             ) : (
@@ -628,24 +629,28 @@ export default function HomePage({
                       <stop offset="100%" stopColor="var(--color-accent-500)" stopOpacity={0} />
                     </linearGradient>
                   </defs>
-                  <CartesianGrid vertical={false} stroke="var(--color-border)" strokeDasharray="4 4" />
+                  <CartesianGrid
+                    vertical={false}
+                    stroke="var(--color-border-button-default)"
+                    strokeDasharray="4 4"
+                  />
                   <XAxis
                     dataKey="label"
                     tickLine={false}
                     axisLine={false}
                     interval="preserveStartEnd"
-                    tick={{ fill: 'var(--color-muted-foreground)', fontSize: 10 }}
+                    tick={{ fill: 'var(--color-text-secondary)', fontSize: 10 }}
                   />
                   <YAxis
                     allowDecimals={false}
                     tickLine={false}
                     axisLine={false}
                     width={40}
-                    tick={{ fill: 'var(--color-muted-foreground)', fontSize: 10 }}
+                    tick={{ fill: 'var(--color-text-secondary)', fontSize: 10 }}
                   />
                   <Tooltip
                     contentStyle={tooltipStyle}
-                    labelStyle={{ color: 'var(--color-muted-foreground)' }}
+                    labelStyle={{ color: 'var(--color-text-secondary)' }}
                     formatter={(value) => [formatNumber(Number(value)), 'Organizações']}
                   />
                   <Area
@@ -666,11 +671,7 @@ export default function HomePage({
           <PanelHeading
             title="Qualidade das validações"
             description="Confiança média e andamento"
-            action={
-              <span className="rounded-full border border-border px-2 py-0.5 font-mono text-[10px] text-muted-foreground">
-                {formatRate(stats?.avg_confidence)}
-              </span>
-            }
+            action={<Badge className="font-mono">{formatRate(stats?.avg_confidence)}</Badge>}
           />
 
           <div className="mt-4 grid items-center gap-4 sm:grid-cols-[150px_minmax(0,1fr)]">
@@ -699,42 +700,40 @@ export default function HomePage({
                 </ResponsiveContainer>
               )}
               <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
-                <span className="font-mono text-2xl font-semibold tabular-nums text-foreground">
+                <span className="font-mono text-title-1-semibold tabular-nums text-text-primary">
                   {statsQuery.isLoading ? '—' : formatNumber(stats?.total ?? 0)}
                 </span>
-                <span className="text-[9px] font-medium uppercase tracking-widest text-muted-foreground">
-                  total
-                </span>
+                <span className="text-caption-2-medium uppercase text-text-secondary">total</span>
               </div>
             </div>
 
             <div className="space-y-2">
               {statusPie.map((entry) => (
                 <div key={entry.name} className="flex items-center justify-between gap-2">
-                  <span className="flex items-center gap-2 text-xs text-muted-foreground">
+                  <span className="flex items-center gap-2 text-caption-1-regular text-text-secondary">
                     <span className="size-2 rounded-full" style={{ backgroundColor: entry.color }} />
                     {entry.name}
                   </span>
-                  <span className="font-mono text-xs font-medium tabular-nums text-foreground">
+                  <span className="font-mono text-caption-1-medium tabular-nums text-text-primary">
                     {formatNumber(entry.value)}
                   </span>
                 </div>
               ))}
-              <div className="flex items-center justify-between gap-2 border-t border-border pt-2">
-                <span className="text-xs text-muted-foreground">Confiança média</span>
-                <span className="font-mono text-xs font-medium tabular-nums text-foreground">
+              <div className="flex items-center justify-between gap-2 border-t border-separator-border pt-2">
+                <span className="text-caption-1-regular text-text-secondary">Confiança média</span>
+                <span className="font-mono text-caption-1-medium tabular-nums text-text-primary">
                   {formatRate(stats?.avg_confidence)}
                 </span>
               </div>
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs text-muted-foreground">Score médio</span>
-                <span className="font-mono text-xs font-medium tabular-nums text-foreground">
+                <span className="text-caption-1-regular text-text-secondary">Score médio</span>
+                <span className="font-mono text-caption-1-medium tabular-nums text-text-primary">
                   {stats === undefined ? '—' : stats.avg_score.toFixed(2)}
                 </span>
               </div>
               {statsQuery.isError && (
-                <p className="flex items-center gap-1.5 text-[11px] text-red-600">
-                  <AlertTriangle className="size-3.5" />
+                <p className="flex items-center gap-1.5 text-caption-2-regular text-text-error-primary">
+                  <RiAlertLine className="size-3.5" aria-hidden />
                   Não foi possível carregar as métricas
                 </p>
               )}
@@ -745,12 +744,15 @@ export default function HomePage({
             {qualityChips.map((chip) => {
               const Icon = chip.icon
               return (
-                <div key={chip.label} className="rounded-xl border border-border bg-background/60 px-3 py-2">
-                  <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
-                    <Icon className="size-3" />
+                <div
+                  key={chip.label}
+                  className="rounded-xl border border-border-button-default bg-background-secondary-default px-3 py-2"
+                >
+                  <div className="flex items-center gap-1.5 text-caption-2-regular text-text-secondary">
+                    <Icon className="size-3 text-foreground-icon-secondary" aria-hidden />
                     <span className="truncate">{chip.label}</span>
                   </div>
-                  <p className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-foreground">
+                  <p className="mt-0.5 font-mono text-body-semibold tabular-nums text-text-primary">
                     {statsQuery.isLoading ? '—' : formatNumber(chip.value)}
                   </p>
                 </div>

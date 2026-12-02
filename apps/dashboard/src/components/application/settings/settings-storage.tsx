@@ -2,8 +2,9 @@
 
 import { useTemplateCopy } from '@/components/foundations/template-copy/template-copy'
 
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
+  RiArrowDownSLine,
   RiDeleteBin6Line,
   RiDownload2Line,
   RiEditLine,
@@ -13,6 +14,7 @@ import {
 } from '@remixicon/react'
 import { Focusable } from 'react-aria-components'
 import { Chip } from '@/components/base/badges/chip'
+import { Button } from '@/components/base/buttons/button'
 import { IconButton } from '@/components/base/buttons/icon-button'
 import { Checkbox } from '@/components/base/checkbox/checkbox'
 import {
@@ -26,8 +28,15 @@ import { FileUpload, formatFileSize } from '@/components/base/file-upload/file-u
 import { InputBase } from '@/components/base/input/input'
 import { Pagination } from '@/components/base/pagination/pagination'
 import { Select, SelectItem } from '@/components/base/select/select'
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableColumn,
+  TableHeader,
+  TableRow,
+} from '@/components/base/table/table'
 import { Tooltip, TooltipTrigger } from '@/components/base/tooltip/tooltip'
-import { ChevronSortDown } from '@/components/foundations/icons/chevrons'
 import { cx } from '@/utils/cx'
 
 /**
@@ -237,39 +246,49 @@ function SortableHeader({
   const localize = useTemplateCopy()
   const active = sort?.key === sortKey
   return localize(
-    <button
-      type="button"
+    <Button
+      variant="ghost"
+      size="small"
       aria-label={`Sort by ${label}`}
       onClick={() => onSort(sortKey)}
-      className="flex cursor-pointer items-center gap-0.5 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-border-focus-ring"
+      className="rounded-sm px-0"
     >
-      <span
-        className={cx(
-          'text-body-medium whitespace-nowrap',
-          active ? 'text-text-primary' : 'text-text-tertiary',
-        )}
-      >
-        {label}
-      </span>
-      <span className="flex size-6 shrink-0 items-center justify-center">
-        <ChevronSortDown
+      <span className="flex items-center gap-0.5">
+        <span
           className={cx(
-            'size-6 transition-[transform,color] duration-150 ease',
+            'text-body-medium whitespace-nowrap',
+            active ? 'text-text-primary' : 'text-text-tertiary',
+          )}
+        >
+          {label}
+        </span>
+        <RiArrowDownSLine
+          className={cx(
+            'size-6 shrink-0 transition-[transform,color] duration-150 ease',
             active ? 'text-text-secondary' : 'text-text-tertiary',
             active && sort?.dir === 'asc' && 'rotate-180',
           )}
+          aria-hidden
         />
       </span>
-    </button>,
+    </Button>,
   )
 }
 
-function RowActionButton({ icon, label }: { icon: typeof RiDeleteBin6Line; label: string }) {
+function RowActionButton({
+  icon,
+  label,
+  onClick,
+}: {
+  icon: typeof RiDeleteBin6Line
+  label: string
+  onClick: () => void
+}) {
   const localize = useTemplateCopy()
   return localize(
     <TooltipTrigger delay={200}>
       <Focusable>
-        <IconButton icon={icon} size="small" aria-label={label} />
+        <IconButton icon={icon} size="small" aria-label={label} onClick={onClick} />
       </Focusable>
       <Tooltip size="md">{label}</Tooltip>
     </TooltipTrigger>,
@@ -325,33 +344,6 @@ function RowMoreMenu({ name }: { name: string }) {
 
 type RowAnimationPhase = 'idle' | 'entering' | 'exiting'
 const ROW_EXIT_DURATION_MS = 225
-
-/** Shared row transition shell. Entry reveals a newly uploaded row from
- *  beneath the header; exit plays the exact structural reverse before the
- *  item is removed from state. */
-function AnimatedRow({ phase, children }: { phase: RowAnimationPhase; children: ReactNode }) {
-  const localize = useTemplateCopy()
-  return localize(
-    <div
-      className={cx(
-        'grid grid-rows-[1fr]',
-        phase === 'entering' && 'animate-row-grow-in',
-        phase === 'exiting' && 'pointer-events-none animate-row-collapse-out',
-      )}
-    >
-      <div className="overflow-hidden">
-        <div
-          className={cx(
-            phase === 'entering' && 'animate-row-slide-in',
-            phase === 'exiting' && 'animate-row-slide-out',
-          )}
-        >
-          {children}
-        </div>
-      </div>
-    </div>,
-  )
-}
 
 /* -------------------------------------------------------------------- page */
 
@@ -559,41 +551,52 @@ export function SettingsStorage() {
           </div>
         </div>
 
-        {/* Column headers */}
-        <div className="mt-2 flex w-full items-center border-y border-separator-border bg-background-secondary-default ps-3">
-          <div className="flex min-w-0 flex-1 items-center gap-2 py-2.5">
-            <Checkbox
-              isSelected={allOnPageSelected}
-              isIndeterminate={someOnPageSelected}
-              onChange={toggleAllOnPage}
-              aria-label="Select all files on this page"
-            />
-            <SortableHeader label="File name" sortKey="name" sort={sort} onSort={onSort} />
-          </div>
-          <div className="flex w-[150px] shrink-0 items-center px-3 py-2.5">
-            <SortableHeader label="Uploaded on" sortKey="uploadedOn" sort={sort} onSort={onSort} />
-          </div>
-          <div className="flex w-[104px] shrink-0 items-center px-3 py-2.5">
-            <SortableHeader label="File size" sortKey="bytes" sort={sort} onSort={onSort} />
-          </div>
-          <div className="flex w-[116px] shrink-0 items-center px-3 py-2.5">
-            <span className="text-body-medium whitespace-nowrap text-text-tertiary">Actions</span>
-          </div>
-        </div>
-
-        {/* Rows */}
-        <div className="flex w-full flex-col ps-3">
-          {rows.length > 0 ? (
-            rows.map((file) => {
+        <Table aria-label="Stored files" containerClassName="mt-2">
+          <TableHeader>
+            <TableColumn>
+              <div className="flex min-w-0 items-center gap-2">
+                <Checkbox
+                  isSelected={allOnPageSelected}
+                  isIndeterminate={someOnPageSelected}
+                  onChange={toggleAllOnPage}
+                  aria-label="Select all files on this page"
+                />
+                <SortableHeader label="File name" sortKey="name" sort={sort} onSort={onSort} />
+              </div>
+            </TableColumn>
+            <TableColumn className="w-[150px]">
+              <SortableHeader label="Uploaded on" sortKey="uploadedOn" sort={sort} onSort={onSort} />
+            </TableColumn>
+            <TableColumn className="w-[104px]">
+              <SortableHeader label="File size" sortKey="bytes" sort={sort} onSort={onSort} />
+            </TableColumn>
+            <TableColumn className="w-[116px] text-end">Actions</TableColumn>
+          </TableHeader>
+          <TableBody
+            items={rows}
+            renderEmptyState={() => (
+              <div className="flex w-full items-center justify-center py-10">
+                <span className="text-body-medium text-text-tertiary">No files match your filters.</span>
+              </div>
+            )}
+          >
+            {(file) => {
               const phase: RowAnimationPhase = deletingIds.has(file.id)
                 ? 'exiting'
                 : file.id === justAddedId
                   ? 'entering'
                   : 'idle'
               return (
-                <AnimatedRow key={file.id} phase={phase}>
-                  <div className="flex w-full items-center border-b border-separator-border">
-                    <div className="flex min-w-0 flex-1 items-center gap-2 py-2.5">
+                <TableRow
+                  id={file.id}
+                  className={cx(
+                    phase === 'entering' && 'animate-row-grow-in animate-row-slide-in',
+                    phase === 'exiting' &&
+                      'pointer-events-none animate-row-collapse-out animate-row-slide-out',
+                  )}
+                >
+                  <TableCell>
+                    <div className="flex min-w-0 items-center gap-2">
                       <Checkbox
                         isSelected={selected.has(file.id)}
                         onChange={(isSelected) => toggleRow(file.id, isSelected)}
@@ -604,32 +607,32 @@ export function SettingsStorage() {
                         <span className="truncate text-body-medium text-text-primary">{file.name}</span>
                       </div>
                     </div>
-                    <div className="flex w-[150px] shrink-0 items-center px-3 py-2.5">
-                      <span className="text-body-medium whitespace-nowrap text-text-primary">
-                        {file.uploadedOn}
-                      </span>
-                    </div>
-                    <div className="flex w-[104px] shrink-0 items-center px-3 py-2.5">
-                      <Chip variant="subtle" color="gray">
-                        {file.sizeLabel}
-                      </Chip>
-                    </div>
-                    <div className="flex w-[116px] shrink-0 items-center justify-end gap-2.5 px-3 py-2.5">
-                      <span onClick={() => deleteFile(file.id)}>
-                        <RowActionButton icon={RiDeleteBin6Line} label="Delete file" />
-                      </span>
+                  </TableCell>
+                  <TableCell>
+                    <span className="text-body-medium whitespace-nowrap text-text-primary">
+                      {file.uploadedOn}
+                    </span>
+                  </TableCell>
+                  <TableCell>
+                    <Chip variant="subtle" color="gray">
+                      {file.sizeLabel}
+                    </Chip>
+                  </TableCell>
+                  <TableCell>
+                    <div className="flex items-center justify-end gap-2.5">
+                      <RowActionButton
+                        icon={RiDeleteBin6Line}
+                        label="Delete file"
+                        onClick={() => deleteFile(file.id)}
+                      />
                       <RowMoreMenu name={file.name} />
                     </div>
-                  </div>
-                </AnimatedRow>
+                  </TableCell>
+                </TableRow>
               )
-            })
-          ) : (
-            <div className="flex w-full items-center justify-center py-10 pe-3">
-              <span className="text-body-medium text-text-tertiary">No files match your filters.</span>
-            </div>
-          )}
-        </div>
+            }}
+          </TableBody>
+        </Table>
 
         {/* Pagination */}
         <div className="px-3 pt-3">

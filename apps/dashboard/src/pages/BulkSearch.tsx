@@ -1,11 +1,29 @@
 import { useCallback, useRef, useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { Badge, Button, Card, CardContent, Spinner } from '@/components/ui'
-import { cn } from '@/lib/utils'
-import { CheckCircle2, Download, FileText, Upload, XCircle } from 'lucide-react'
+import {
+  RiCheckboxCircleLine,
+  RiCloseCircleLine,
+  RiDownloadLine,
+  RiFileTextLine,
+  RiUploadCloud2Line,
+} from '@remixicon/react'
 import { useAlerts } from '@/components/base/alert/alert-context'
+import { Badge } from '@/components/base/badges/badge'
+import { Button } from '@/components/base/buttons/button'
+import { Spinner } from '@/components/base/spinner/spinner'
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableColumn,
+  TableHeader,
+  TableRow,
+} from '@/components/base/table/table'
+import { Textarea } from '@/components/base/textarea/textarea'
+import { ScrollFade, useScrollFade } from '@/components/foundations/scroll-fade/scroll-fade'
 import { API_BASE, API_KEY } from '@/api/client'
 import type { SessionUser } from '@/api/auth'
+import { cx } from '@/utils/cx'
 
 interface BatchItem {
   position: number
@@ -70,6 +88,9 @@ function parseDocuments(text: string): Array<{ type: 'CPF' | 'CNPJ'; value: stri
 function exportBatch(id: string, format: 'csv' | 'json') {
   window.open(`${API_BASE}/v1/batches/${id}/export?format=${format}`, '_blank')
 }
+
+const panelClassName =
+  'rounded-3xl border border-border-button-default bg-background-primary-default text-text-primary shadow-xs'
 
 export function BulkSearchPage({
   onNavigate: _onNavigate,
@@ -136,28 +157,41 @@ export function BulkSearchPage({
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-lg font-semibold tracking-tight">Busca em lote</h1>
-        <p className="text-sm text-muted-foreground">
+        <h1 className="text-title-2-semibold text-text-primary">Busca em lote</h1>
+        <p className="text-body-regular text-text-secondary">
           Envie múltiplos CNPJs/CPFs via CSV ou colagem — processamento em background
         </p>
       </div>
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <Card>
-          <CardContent className="p-5">
+        <section className={panelClassName}>
+          <div className="p-5">
             <div
+              role="button"
+              tabIndex={0}
+              aria-label="Selecionar arquivo CSV ou TXT"
               onDragOver={(e) => e.preventDefault()}
               onDrop={(e) => {
                 e.preventDefault()
                 const file = e.dataTransfer.files[0]
                 if (file) void handleFile(file)
               }}
-              className="flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed border-border py-12 text-center transition-colors hover:border-foreground/30 hover:bg-muted/30"
+              className="flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed border-border-button-default py-12 text-center outline-none transition-colors hover:border-border-button-hover hover:bg-background-secondary-hover focus-visible:ring-2 focus-visible:ring-border-focus-ring"
               onClick={() => fileRef.current?.click()}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault()
+                  fileRef.current?.click()
+                }
+              }}
             >
-              {uploading ? <Spinner /> : <Upload className="mb-3 h-8 w-8 text-muted-foreground/40" />}
-              <p className="text-sm font-medium text-foreground">Arraste um arquivo CSV aqui</p>
-              <p className="mt-1 text-xs text-muted-foreground">
+              {uploading ? (
+                <Spinner aria-label="Lendo arquivo" />
+              ) : (
+                <RiUploadCloud2Line className="mb-3 size-8 text-foreground-icon-quaternary" aria-hidden />
+              )}
+              <p className="text-body-medium text-text-primary">Arraste um arquivo CSV aqui</p>
+              <p className="mt-1 text-caption-1-regular text-text-secondary">
                 ou clique para selecionar (.csv, .txt — um CNPJ/CPF por linha)
               </p>
               <input
@@ -165,58 +199,66 @@ export function BulkSearchPage({
                 type="file"
                 accept=".csv,.txt"
                 className="hidden"
+                tabIndex={-1}
                 onChange={(e) => {
                   const file = e.target.files?.[0]
                   if (file) void handleFile(file)
                 }}
               />
             </div>
-            {uploadError && <p className="mt-2 text-sm text-red-500">{uploadError}</p>}
-          </CardContent>
-        </Card>
+            {uploadError && (
+              <p role="alert" className="mt-2 text-body-regular text-text-error-primary">
+                {uploadError}
+              </p>
+            )}
+          </div>
+        </section>
 
-        <Card>
-          <CardContent className="p-5">
-            <label className="mb-2 block text-xs font-medium text-muted-foreground">
-              Ou cole os documentos (um por linha)
-            </label>
-            <textarea
-              className="h-36 w-full rounded-lg border border-input bg-card p-3 font-mono text-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        <section className={panelClassName}>
+          <div className="p-5">
+            <Textarea
+              label="Ou cole os documentos (um por linha)"
+              rows={6}
+              resize="none"
               placeholder={'33986733000104\n52998224725\n11222333000181'}
               value={rawText}
-              onChange={(e) => setRawText(e.target.value)}
+              onChange={setRawText}
             />
-            <div className="mt-3 flex items-center justify-between">
-              <span className="text-xs text-muted-foreground">
+            <div className="mt-3 flex items-center justify-between gap-3">
+              <span className="text-caption-1-regular text-text-secondary">
                 {parseDocuments(rawText).length} documento(s) válido(s)
               </span>
               <Button
-                size="sm"
+                size="small"
                 disabled={mutation.isPending || parseDocuments(rawText).length === 0}
                 onClick={handleTextareaSubmit}
               >
-                {mutation.isPending ? <Spinner /> : 'Processar'}
+                {mutation.isPending ? (
+                  <Spinner size="sm" className="text-text-white" aria-label="Processando" />
+                ) : (
+                  'Processar'
+                )}
               </Button>
             </div>
-          </CardContent>
-        </Card>
+          </div>
+        </section>
       </div>
 
       <div className="space-y-3">
-        <h2 className="text-sm font-semibold text-foreground">Lotes recentes</h2>
+        <h2 className="text-body-semibold text-text-primary">Lotes recentes</h2>
         {batches.isPending ? (
-          <Card>
-            <CardContent className="flex justify-center p-8">
-              <Spinner />
-            </CardContent>
-          </Card>
+          <section className={panelClassName}>
+            <div className="flex justify-center p-8">
+              <Spinner aria-label="Carregando lotes" />
+            </div>
+          </section>
         ) : batches.data?.batches.length === 0 ? (
-          <Card>
-            <CardContent className="flex flex-col items-center py-8 text-center">
-              <FileText className="mb-2 h-6 w-6 text-muted-foreground/30" />
-              <p className="text-xs text-muted-foreground">Nenhum lote ainda</p>
-            </CardContent>
-          </Card>
+          <section className={panelClassName}>
+            <div className="flex flex-col items-center py-8 text-center">
+              <RiFileTextLine className="mb-2 size-6 text-foreground-icon-quaternary" aria-hidden />
+              <p className="text-caption-1-regular text-text-secondary">Nenhum lote ainda</p>
+            </div>
+          </section>
         ) : (
           batches.data?.batches.map((batch) => <BatchRow key={batch.batch_id} batch={batch} />)
         )}
@@ -227,6 +269,7 @@ export function BulkSearchPage({
 
 function BatchRow({ batch }: { batch: Batch }) {
   const [expanded, setExpanded] = useState(false)
+  const detailsFade = useScrollFade()
   const items = useQuery({
     queryKey: ['batch-items', batch.batch_id],
     queryFn: () => getBatchItems(batch.batch_id),
@@ -237,34 +280,38 @@ function BatchRow({ batch }: { batch: Batch }) {
     batch.total_items > 0 ? Math.round(((batch.completed + batch.failed) / batch.total_items) * 100) : 0
 
   return (
-    <Card>
-      <CardContent className="p-4">
+    <section className={panelClassName}>
+      <div className="p-4">
         <div className="flex items-center justify-between gap-4">
           <div className="flex min-w-0 flex-1 items-center gap-3">
             <div className="flex-1">
-              <div className="flex items-center gap-2 text-sm">
-                <span className="font-mono text-xs text-muted-foreground">{batch.batch_id.slice(0, 8)}…</span>
+              <div className="flex items-center gap-2">
+                <span dir="ltr" className="font-mono text-caption-1-regular text-text-secondary">
+                  {batch.batch_id.slice(0, 8)}…
+                </span>
                 <Badge
-                  variant={
+                  className={cx(
                     batch.status === 'completed'
-                      ? 'success'
+                      ? 'bg-notification-success-background text-notification-success-foreground'
                       : batch.status === 'queued'
-                        ? 'secondary'
-                        : 'warning'
-                  }
+                        ? 'bg-background-secondary-default text-text-secondary'
+                        : 'bg-notification-information-background text-notification-information-foreground',
+                  )}
                 >
                   {batch.status}
                 </Badge>
-                <span className="text-xs text-muted-foreground">
+                <span className="text-caption-1-regular text-text-secondary">
                   {batch.completed}/{batch.total_items} ok
                   {batch.failed > 0 && `, ${batch.failed} falhas`}
                 </span>
               </div>
-              <div className="mt-2 h-1 overflow-hidden rounded-full bg-muted">
+              <div className="mt-2 h-1 overflow-hidden rounded-full bg-background-tertiary-default">
                 <div
-                  className={cn(
+                  className={cx(
                     'h-full rounded-full transition-all',
-                    batch.failed > 0 ? 'bg-amber-500' : 'bg-emerald-500',
+                    batch.failed > 0
+                      ? 'bg-notification-error-foreground'
+                      : 'bg-notification-success-foreground',
                   )}
                   style={{ width: `${progress}%` }}
                 />
@@ -273,16 +320,34 @@ function BatchRow({ batch }: { batch: Batch }) {
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
-            <Button size="sm" variant="outline" onClick={() => setExpanded(!expanded)}>
+            <Button
+              size="small"
+              variant="secondary"
+              aria-expanded={expanded}
+              onClick={() => {
+                setExpanded(!expanded)
+                detailsFade.reset()
+              }}
+            >
               {expanded ? 'Ocultar' : 'Detalhes'}
             </Button>
             {batch.status === 'completed' && (
               <>
-                <Button size="sm" variant="ghost" onClick={() => exportBatch(batch.batch_id, 'csv')}>
-                  <Download className="mr-1 h-3 w-3" /> CSV
+                <Button
+                  size="small"
+                  variant="ghost"
+                  leadingIcon={RiDownloadLine}
+                  onClick={() => exportBatch(batch.batch_id, 'csv')}
+                >
+                  CSV
                 </Button>
-                <Button size="sm" variant="ghost" onClick={() => exportBatch(batch.batch_id, 'json')}>
-                  <Download className="mr-1 h-3 w-3" /> JSON
+                <Button
+                  size="small"
+                  variant="ghost"
+                  leadingIcon={RiDownloadLine}
+                  onClick={() => exportBatch(batch.batch_id, 'json')}
+                >
+                  JSON
                 </Button>
               </>
             )}
@@ -290,62 +355,72 @@ function BatchRow({ batch }: { batch: Batch }) {
         </div>
 
         {expanded && (
-          <div className="mt-4 max-h-64 overflow-auto rounded-lg border border-border">
-            {items.isPending ? (
-              <div className="flex justify-center p-4">
-                <Spinner />
-              </div>
-            ) : (
-              <table className="w-full text-xs">
-                <thead className="border-b bg-muted/50">
-                  <tr className="text-left text-muted-foreground">
-                    <th className="p-2 font-medium">#</th>
-                    <th className="p-2 font-medium">Tipo</th>
-                    <th className="p-2 font-medium">Status</th>
-                    <th className="p-2 font-medium">Veredito</th>
-                    <th className="p-2 font-medium">Conf.</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(items.data ?? []).map((item) => (
-                    <tr key={item.position} className="border-b border-border/40 last:border-0">
-                      <td className="p-2 font-mono">{item.position + 1}</td>
-                      <td className="p-2">{item.doc_type}</td>
-                      <td className="p-2">
-                        {item.status === 'completed' ? (
-                          <CheckCircle2 className="h-3 w-3 text-emerald-500" />
-                        ) : item.status === 'failed' ? (
-                          <XCircle className="h-3 w-3 text-red-500" />
-                        ) : (
-                          <Spinner />
-                        )}
-                      </td>
-                      <td className="p-2">
-                        {item.verdict && (
-                          <Badge
-                            variant={
-                              item.verdict === 'CONFIRMED_COMMERCIAL'
-                                ? 'success'
-                                : item.verdict === 'NOT_FOUND' || item.verdict === 'INCONSISTENT'
-                                  ? 'destructive'
-                                  : 'secondary'
-                            }
-                          >
-                            {item.verdict.replace(/_/g, ' ').toLowerCase()}
-                          </Badge>
-                        )}
-                      </td>
-                      <td className="p-2 font-mono">
-                        {item.confidence !== null ? `${(item.confidence * 100).toFixed(0)}%` : '—'}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
+          <div className="relative mt-4">
+            <div
+              className="max-h-64 overflow-auto rounded-lg border border-border-table"
+              onScroll={detailsFade.onScroll}
+            >
+              {items.isPending ? (
+                <div className="flex justify-center p-4">
+                  <Spinner aria-label="Carregando itens do lote" />
+                </div>
+              ) : (
+                <Table aria-label="Itens do lote" size="sm">
+                  <TableHeader>
+                    <TableColumn isRowHeader>#</TableColumn>
+                    <TableColumn>Tipo</TableColumn>
+                    <TableColumn>Status</TableColumn>
+                    <TableColumn>Veredito</TableColumn>
+                    <TableColumn>Conf.</TableColumn>
+                  </TableHeader>
+                  <TableBody>
+                    {(items.data ?? []).map((item) => (
+                      <TableRow key={item.position}>
+                        <TableCell className="font-mono">{item.position + 1}</TableCell>
+                        <TableCell>{item.doc_type}</TableCell>
+                        <TableCell>
+                          {item.status === 'completed' ? (
+                            <RiCheckboxCircleLine
+                              className="size-3 text-notification-success-foreground"
+                              aria-label="Concluído"
+                            />
+                          ) : item.status === 'failed' ? (
+                            <RiCloseCircleLine
+                              className="size-3 text-notification-error-foreground"
+                              aria-label="Falhou"
+                            />
+                          ) : (
+                            <Spinner size="xs" aria-label="Processando" />
+                          )}
+                        </TableCell>
+                        <TableCell>
+                          {item.verdict && (
+                            <Badge
+                              className={cx(
+                                item.verdict === 'CONFIRMED_COMMERCIAL'
+                                  ? 'bg-notification-success-background text-notification-success-foreground'
+                                  : item.verdict === 'NOT_FOUND' || item.verdict === 'INCONSISTENT'
+                                    ? 'bg-notification-error-background text-notification-error-foreground'
+                                    : 'bg-background-secondary-default text-text-secondary',
+                              )}
+                            >
+                              {item.verdict.replace(/_/g, ' ').toLowerCase()}
+                            </Badge>
+                          )}
+                        </TableCell>
+                        <TableCell className="font-mono">
+                          {item.confidence !== null ? `${(item.confidence * 100).toFixed(0)}%` : '—'}
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              )}
+            </div>
+            <ScrollFade progress={detailsFade.progress} />
           </div>
         )}
-      </CardContent>
-    </Card>
+      </div>
+    </section>
   )
 }

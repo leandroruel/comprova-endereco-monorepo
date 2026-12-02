@@ -1,7 +1,9 @@
 import { useMemo, useRef, useState, type KeyboardEvent } from 'react'
-import { Activity, Search } from 'lucide-react'
+import { RiPulseLine, RiSearchLine } from '@remixicon/react'
 import type { DebugTraceEventDto } from '@/api/client'
-import { Button, Card, CardTitle } from '@/components/ui'
+import { Button } from '@/components/base/buttons/button'
+import { Kbd } from '@/components/base/kbd/kbd'
+import { ScrollFade, useScrollFade } from '@/components/foundations/scroll-fade/scroll-fade'
 import { TraceFilters } from './TraceFilters'
 import { TraceStepDetail } from './TraceStepDetail'
 import { TraceSummary } from './TraceSummary'
@@ -29,34 +31,38 @@ const isTypingTarget = (target: EventTarget | null): boolean => {
 
 export function TraceSkeleton() {
   return (
-    <Card aria-busy="true" aria-label="Carregando trace de execução">
-      <div className="border-b border-border p-5">
+    <section
+      aria-busy="true"
+      aria-label="Carregando trace de execução"
+      className="rounded-3xl border border-border-button-default bg-background-primary-default shadow-xs"
+    >
+      <div className="border-b border-separator-border p-5">
         <div className="flex items-center gap-2">
-          <Activity className="h-4 w-4 text-foreground/60" aria-hidden />
-          <span className="text-base font-semibold text-foreground">Trace de execução</span>
+          <RiPulseLine className="size-4 text-foreground-icon-secondary" aria-hidden />
+          <span className="text-headline-semibold text-text-primary">Trace de execução</span>
         </div>
-        <div className="mt-3 h-4 w-72 animate-pulse rounded bg-muted" />
+        <div className="mt-3 h-4 w-72 animate-pulse rounded bg-background-secondary-default" />
       </div>
       <div className="grid lg:grid-cols-[minmax(0,23rem)_minmax(0,1fr)]">
-        <div className="space-y-2 border-b border-border p-3 lg:border-b-0 lg:border-r">
+        <div className="space-y-2 border-b border-separator-border p-3 lg:border-b-0 lg:border-e">
           {[0, 1, 2, 3, 4].map((row) => (
             <div key={row} className="flex items-start gap-3 px-3 py-3">
-              <span className="mt-0.5 h-7 w-7 shrink-0 animate-pulse rounded-full bg-muted" />
+              <span className="mt-0.5 size-7 shrink-0 animate-pulse rounded-full bg-background-secondary-default" />
               <span className="flex-1 space-y-2">
-                <span className="block h-4 w-2/3 animate-pulse rounded bg-muted" />
-                <span className="block h-3 w-full animate-pulse rounded bg-muted" />
+                <span className="block h-4 w-2/3 animate-pulse rounded bg-background-secondary-default" />
+                <span className="block h-3 w-full animate-pulse rounded bg-background-secondary-default" />
               </span>
             </div>
           ))}
         </div>
         <div className="hidden space-y-3 p-5 lg:block">
-          <span className="block h-4 w-24 animate-pulse rounded bg-muted" />
-          <span className="block h-5 w-1/3 animate-pulse rounded bg-muted" />
-          <span className="block h-24 w-full animate-pulse rounded bg-muted" />
-          <span className="block h-40 w-full animate-pulse rounded bg-muted" />
+          <span className="block h-4 w-24 animate-pulse rounded bg-background-secondary-default" />
+          <span className="block h-5 w-1/3 animate-pulse rounded bg-background-secondary-default" />
+          <span className="block h-24 w-full animate-pulse rounded bg-background-secondary-default" />
+          <span className="block h-40 w-full animate-pulse rounded bg-background-secondary-default" />
         </div>
       </div>
-    </Card>
+    </section>
   )
 }
 
@@ -75,6 +81,8 @@ export function ExecutionTrace({ events, loading = false, elapsedMs }: Execution
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle')
   const [announcement, setAnnouncement] = useState('')
   const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const timelineFade = useScrollFade()
+  const detailFade = useScrollFade()
 
   const entries = useMemo<TraceEntry[]>(() => events.map((event, index) => ({ event, index })), [events])
   const counts = useMemo(() => countByLevel(events), [events])
@@ -166,17 +174,17 @@ export function ExecutionTrace({ events, loading = false, elapsedMs }: Execution
   const header = (
     <div
       data-testid="trace-header"
-      className="z-30 rounded-t-xl border-b border-border bg-card px-5 pb-4 pt-4 lg:sticky lg:top-14"
+      className="z-30 rounded-t-3xl border-b border-separator-border bg-background-primary-default px-5 pt-4 pb-4 lg:sticky lg:top-14"
     >
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
-          <CardTitle className="flex items-center gap-2 text-base">
-            <Activity className="h-4 w-4 text-foreground/70" aria-hidden />
+          <h2 className="flex items-center gap-2 text-headline-semibold text-text-primary">
+            <RiPulseLine className="size-4 text-foreground-icon-secondary" aria-hidden />
             Trace de execução
-          </CardTitle>
-          <p className="mt-1 hidden text-[13px] text-foreground/70 sm:block">
-            Clique em um passo para inspecionar. Atalhos: <kbd>↑</kbd>/<kbd>↓</kbd> ou <kbd>j</kbd>/
-            <kbd>k</kbd> navegam, <kbd>Enter</kbd> expande e <kbd>c</kbd> copia o JSON.
+          </h2>
+          <p className="mt-1 hidden text-body-2-regular text-text-secondary sm:block">
+            Clique em um passo para inspecionar. Atalhos: <Kbd>↑</Kbd>/<Kbd>↓</Kbd> ou <Kbd>j</Kbd>/
+            <Kbd>k</Kbd> navegam, <Kbd>Enter</Kbd> expande e <Kbd>c</Kbd> copia o JSON.
           </p>
         </div>
       </div>
@@ -215,21 +223,25 @@ export function ExecutionTrace({ events, loading = false, elapsedMs }: Execution
 
   if (events.length === 0) {
     return (
-      <Card>
+      <section className="rounded-3xl border border-border-button-default bg-background-primary-default shadow-xs">
         {header}
         <div className="flex flex-col items-center justify-center px-6 py-16 text-center">
-          <Search className="mb-3 h-8 w-8 text-foreground/30" aria-hidden />
-          <p className="text-[15px] font-medium text-foreground">Nenhum evento registrado</p>
-          <p className="mt-1 text-sm text-foreground/70">
+          <RiSearchLine className="mb-3 size-8 text-foreground-icon-quaternary" aria-hidden />
+          <p className="text-headline-medium text-text-primary">Nenhum evento registrado</p>
+          <p className="mt-1 text-body-regular text-text-secondary">
             Envie um documento para acompanhar cada passo do pipeline.
           </p>
         </div>
-      </Card>
+      </section>
     )
   }
 
   return (
-    <Card onKeyDown={handleKeyDown} aria-keyshortcuts="ArrowUp ArrowDown j k Enter c" className="relative">
+    <section
+      onKeyDown={handleKeyDown}
+      aria-keyshortcuts="ArrowUp ArrowDown j k Enter c"
+      className="relative rounded-3xl border border-border-button-default bg-background-primary-default shadow-xs"
+    >
       {header}
 
       <p className="sr-only" role="status">
@@ -238,10 +250,12 @@ export function ExecutionTrace({ events, loading = false, elapsedMs }: Execution
 
       {filtered.length === 0 ? (
         <div className="flex flex-col items-center justify-center px-6 py-16 text-center">
-          <Search className="mb-3 h-8 w-8 text-foreground/30" aria-hidden />
-          <p className="text-[15px] font-medium text-foreground">Nenhum passo corresponde aos filtros</p>
-          <p className="mt-1 text-sm text-foreground/70">Ajuste a busca ou os status selecionados.</p>
-          <Button type="button" variant="outline" size="sm" onClick={clearFilters} className="mt-4">
+          <RiSearchLine className="mb-3 size-8 text-foreground-icon-quaternary" aria-hidden />
+          <p className="text-headline-medium text-text-primary">Nenhum passo corresponde aos filtros</p>
+          <p className="mt-1 text-body-regular text-text-secondary">
+            Ajuste a busca ou os status selecionados.
+          </p>
+          <Button variant="secondary" size="small" onClick={clearFilters} className="mt-4">
             Limpar filtros
           </Button>
         </div>
@@ -250,44 +264,52 @@ export function ExecutionTrace({ events, loading = false, elapsedMs }: Execution
           {/* Cada coluna rola por conta própria: a lista não empurra o painel
               de resultado para fora da tela. Altura = viewport menos o header
               do app, o header sticky do card e a folga inferior. */}
-          <div
-            data-testid="trace-timeline-scroll"
-            className="min-w-0 border-b border-border lg:max-h-[calc(100dvh-15rem)] lg:overflow-y-auto lg:overscroll-contain lg:border-b-0 lg:border-r"
-          >
-            <TraceTimeline
-              entries={filtered}
-              selectedIndex={activeIndex}
-              total={entries.length}
-              onSelect={setSelected}
-              mobileDetail={
-                activeEntry === null ? undefined : (
-                  <TraceStepDetail
-                    entry={activeEntry}
-                    total={entries.length}
-                    expansion={expansion}
-                    expansionVersion={expansionVersion}
-                    panelId="trace-detail-mobile"
-                  />
-                )
-              }
-            />
+          <div className="relative min-w-0 border-b border-separator-border lg:border-b-0 lg:border-e">
+            <div
+              data-testid="trace-timeline-scroll"
+              onScroll={timelineFade.onScroll}
+              className="min-w-0 lg:max-h-[calc(100dvh-15rem)] lg:overflow-y-auto lg:overscroll-contain"
+            >
+              <TraceTimeline
+                entries={filtered}
+                selectedIndex={activeIndex}
+                total={entries.length}
+                onSelect={setSelected}
+                mobileDetail={
+                  activeEntry === null ? undefined : (
+                    <TraceStepDetail
+                      entry={activeEntry}
+                      total={entries.length}
+                      expansion={expansion}
+                      expansionVersion={expansionVersion}
+                      panelId="trace-detail-mobile"
+                    />
+                  )
+                }
+              />
+            </div>
+            <ScrollFade progress={timelineFade.progress} className="hidden lg:block" />
           </div>
 
-          <div
-            data-testid="trace-detail-scroll"
-            className="hidden min-w-0 lg:block lg:max-h-[calc(100dvh-15rem)] lg:overflow-y-auto lg:overscroll-contain"
-          >
-            {activeEntry !== null && (
-              <TraceStepDetail
-                entry={activeEntry}
-                total={entries.length}
-                expansion={expansion}
-                expansionVersion={expansionVersion}
-              />
-            )}
+          <div className="relative hidden min-w-0 lg:block">
+            <div
+              data-testid="trace-detail-scroll"
+              onScroll={detailFade.onScroll}
+              className="min-w-0 lg:max-h-[calc(100dvh-15rem)] lg:overflow-y-auto lg:overscroll-contain"
+            >
+              {activeEntry !== null && (
+                <TraceStepDetail
+                  entry={activeEntry}
+                  total={entries.length}
+                  expansion={expansion}
+                  expansionVersion={expansionVersion}
+                />
+              )}
+            </div>
+            <ScrollFade progress={detailFade.progress} className="hidden lg:block" />
           </div>
         </div>
       )}
-    </Card>
+    </section>
   )
 }

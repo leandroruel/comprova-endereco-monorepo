@@ -3,7 +3,7 @@
 import { useTemplateCopy } from '@/components/foundations/template-copy/template-copy'
 
 import { useState, type ReactNode } from 'react'
-import { RiAddLine, RiMoreFill } from '@remixicon/react'
+import { RiAddLine, RiArrowDownSLine, RiArrowUpSLine, RiMoreFill } from '@remixicon/react'
 import { Chip } from '@/components/base/badges/chip'
 import { Button } from '@/components/base/buttons/button'
 import { PillTab, PillTabList } from '@/components/base/tabs/pill-tab'
@@ -15,7 +15,6 @@ import {
   DropdownTrigger,
 } from '@/components/base/dropdown/dropdown'
 import { Switch } from '@/components/base/switch/switch'
-import { ChevronUpDownSmall } from '@/components/foundations/icons/chevrons'
 import { cx } from '@/utils/cx'
 import { SettingsCard, SettingsRow, SettingsSectionLabel } from './settings-rows'
 
@@ -28,8 +27,8 @@ import { SettingsCard, SettingsRow, SettingsSectionLabel } from './settings-rows
  * No Figma frame for this page — composed from the settings modal's own
  * recipes (SettingsCard/SettingsRow chrome, Switch, secondary Buttons, the
  * dropdown menu pattern) plus page-local pieces that follow the system:
- * icon tiles use the inbox-feed swatch pairs (bg-*-200 / text-*-700), the
- * status dot is ringed with the card background like the sidebar's badge
+ * icon tiles use semantic status surface/text pairs, the status dot is
+ * ringed with the card background like the sidebar's badge
  * treatments, and the expandable tool list reuses the grid-rows grow
  * transition from the Storage table.
  */
@@ -63,7 +62,7 @@ const SERVERS: Record<string, McpServer> = {
     id: 'figma',
     name: 'Figma',
     initial: 'F',
-    tileClass: 'bg-pink-200 text-pink-700',
+    tileClass: 'bg-status-purple-background text-status-purple-text',
     status: 'connected',
     summary: '26 tools, 1 prompts, 104 resources enabled',
     tools: ['get_design_context', 'get_metadata', 'get_screenshot', 'get_variable_defs', 'create_new_file'],
@@ -72,14 +71,14 @@ const SERVERS: Record<string, McpServer> = {
     id: 'paper',
     name: 'paper',
     initial: 'P',
-    tileClass: 'bg-blue-200 text-blue-700',
+    tileClass: 'bg-status-blue-background text-status-blue-text',
     status: 'error',
   },
   posthog: {
     id: 'posthog',
     name: 'posthog',
     initial: 'P',
-    tileClass: 'bg-amber-200 text-amber-700',
+    tileClass: 'bg-status-yellow-background text-status-yellow-text',
     status: 'connected',
     summary: '521 tools, 173 resources enabled',
     tools: ['query_insights', 'list_dashboards', 'capture_event', 'feature_flags', 'session_recordings'],
@@ -88,7 +87,7 @@ const SERVERS: Record<string, McpServer> = {
     id: 'vercel',
     name: 'vercel',
     initial: 'V',
-    tileClass: 'bg-neutral-950 text-white',
+    tileClass: 'bg-accent-950 text-accent-50',
     status: 'connected',
     summary: '30 tools, 13 prompts enabled',
     tools: ['list_deployments', 'get_build_logs', 'promote_deployment', 'env_variables'],
@@ -128,7 +127,9 @@ function ServerTile({ server }: { server: McpServer }) {
         aria-hidden
         className={cx(
           'absolute -bottom-0.5 -start-0.5 size-2.5 rounded-full ring-2 ring-background-secondary-default',
-          server.status === 'connected' ? 'bg-green-500' : 'bg-red-600',
+          server.status === 'connected'
+            ? 'bg-notification-success-foreground'
+            : 'bg-notification-error-foreground',
         )}
       />
     </span>,
@@ -170,17 +171,14 @@ function ServerMenu({ name }: { name: string }) {
 function InlineAction({ children, onClick }: { children: ReactNode; onClick?: () => void }) {
   const localize = useTemplateCopy()
   return localize(
-    <button
-      type="button"
+    <Button
+      variant="ghost"
+      size="xs"
       onClick={onClick}
-      className={cx(
-        'cursor-pointer rounded-sm text-body-2-regular whitespace-nowrap text-text-tertiary',
-        'outline-none transition-colors duration-150 ease',
-        'hover:text-text-secondary focus-visible:ring-2 focus-visible:ring-border-focus-ring',
-      )}
+      className="h-auto rounded-sm px-0 text-body-2-regular text-text-tertiary hover:text-text-secondary"
     >
       {children}
-    </button>,
+    </Button>,
   )
 }
 
@@ -200,19 +198,16 @@ function ServerRow({ server }: { server: McpServer }) {
             <div className="flex items-center gap-1">
               <p className="truncate text-body-2-regular text-text-secondary">{server.summary}</p>
               {server.tools && (
-                <button
-                  type="button"
+                <Button
+                  iconOnly
+                  variant="ghost"
+                  size="xs"
+                  leadingIcon={expanded ? RiArrowUpSLine : RiArrowDownSLine}
                   aria-label={`${expanded ? 'Hide' : 'Show'} ${server.name} tools`}
                   aria-expanded={expanded}
                   onClick={() => setExpanded((v) => !v)}
-                  className={cx(
-                    'flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-xs',
-                    'text-foreground-icon-tertiary outline-none transition-colors duration-150 ease',
-                    'hover:text-foreground-icon-secondary focus-visible:ring-2 focus-visible:ring-border-focus-ring',
-                  )}
-                >
-                  <ChevronUpDownSmall className="size-4" aria-hidden />
-                </button>
+                  className="size-4 p-0"
+                />
               )}
             </div>
           ) : (
@@ -253,28 +248,18 @@ function ServerRow({ server }: { server: McpServer }) {
 function NewServerRow() {
   const localize = useTemplateCopy()
   return localize(
-    <button
-      type="button"
-      className={cx(
-        'group flex w-full cursor-pointer items-center gap-2.5 py-2.5 pe-2.5 text-start',
-        'outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-border-focus-ring',
-      )}
+    <Button
+      variant="ghost"
+      leadingIcon={RiAddLine}
+      className="h-auto w-full justify-start rounded-none px-0 py-2.5 pe-2.5 text-start"
     >
-      <span
-        className={cx(
-          'flex size-8 shrink-0 items-center justify-center rounded-lg bg-background-tertiary-default',
-          'transition-colors duration-150 ease group-hover:bg-background-tertiary-hover',
-        )}
-      >
-        <RiAddLine className="size-5 shrink-0 text-foreground-icon-secondary" aria-hidden />
-      </span>
-      <span className="flex min-w-0 flex-col">
+      <span className="flex min-w-0 flex-col items-start">
         <span className="text-body-medium whitespace-nowrap text-text-primary">New MCP Server</span>
         <span className="text-body-2-regular whitespace-nowrap text-text-secondary">
           Add a Custom MCP Server
         </span>
       </span>
-    </button>,
+    </Button>,
   )
 }
 

@@ -1,11 +1,10 @@
 'use client'
 
 import React from 'react'
-import { Clock, DollarSign, Play, Wrench } from 'lucide-react'
+import { RiCurrencyLine, RiPlayLine, RiTimeLine, RiToolsLine } from '@remixicon/react'
 import type { DebugAnalysisDto, DebugTraceEventDto } from '@/api/client'
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui'
-import { formatDuration } from './meta'
 import { cx } from '@/utils/cx'
+import { formatDuration } from './meta'
 
 export interface TraceMetricsCardProps {
   readonly events: readonly DebugTraceEventDto[]
@@ -38,18 +37,18 @@ class TraceMetricsErrorBoundary extends React.Component<
 }
 
 const STEP_KIND_COLORS: Readonly<Record<string, string>> = {
-  'pdf.open': 'bg-slate-500/20 border-slate-500/40',
-  'pdf.text': 'bg-blue-500/20 border-blue-500/40',
-  'text.reference': 'bg-purple-500/20 border-purple-500/40',
-  'fiscal.reference': 'bg-purple-500/20 border-purple-500/40',
-  'text.local': 'bg-emerald-500/20 border-emerald-500/40',
-  'text.marker': 'bg-indigo-500/20 border-indigo-500/40',
-  'marker.call': 'bg-indigo-500/20 border-indigo-500/40',
-  'marker.fallback': 'bg-amber-500/20 border-amber-500/40',
-  'text.fallback': 'bg-amber-500/20 border-amber-500/40',
-  'fields.merge': 'bg-cyan-500/20 border-cyan-500/40',
-  'document.fields': 'bg-cyan-500/20 border-cyan-500/40',
-  'analysis.result': 'bg-slate-500/20 border-slate-500/40',
+  'pdf.open': 'bg-chart-neutral',
+  'pdf.text': 'bg-chart-6',
+  'text.reference': 'bg-chart-5',
+  'fiscal.reference': 'bg-chart-5',
+  'text.local': 'bg-chart-7',
+  'text.marker': 'bg-chart-9',
+  'marker.call': 'bg-chart-9',
+  'marker.fallback': 'bg-chart-8',
+  'text.fallback': 'bg-chart-8',
+  'fields.merge': 'bg-chart-1',
+  'document.fields': 'bg-chart-1',
+  'analysis.result': 'bg-chart-neutral',
 } as const
 
 const STEP_KIND_LABELS: Readonly<Record<string, string>> = {
@@ -132,74 +131,84 @@ export function TraceMetricsCard({ events, elapsedMs, provenance }: TraceMetrics
 
   return (
     <TraceMetricsErrorBoundary>
-      <Card>
-        <CardHeader className="flex flex-row items-center justify-between pb-3">
+      <section className="rounded-3xl border border-border-button-default bg-background-primary-default text-text-primary shadow-xs">
+        <div className="flex flex-row items-center justify-between gap-3 border-b border-separator-border p-4 pb-3">
           <div className="flex items-center gap-2">
-            <Wrench className="h-4 w-4 text-foreground/60" aria-hidden />
-            <CardTitle className="text-base">Trace de execução</CardTitle>
+            <RiToolsLine className="size-4 text-foreground-icon-secondary" aria-hidden />
+            <h3 className="text-headline-semibold text-text-primary">Trace de execução</h3>
           </div>
-          <div className="flex items-center gap-2 text-xs text-foreground/50">
-            <Play className="h-3 w-3" aria-hidden />
+          <div className="flex items-center gap-2 text-caption-1-regular text-text-tertiary">
+            <RiPlayLine className="size-3" aria-hidden />
             {totalSteps} etapa{totalSteps !== 1 ? 's' : ''}
           </div>
-        </CardHeader>
-        <CardContent className="p-4">
+        </div>
+        <div className="p-4">
           {/* Métricas resumo */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 mb-4">
-            <div className="border rounded-lg p-3 bg-muted/40">
-              <div className="flex items-center gap-2 mb-1">
-                <Clock className="h-3.5 w-3.5 text-foreground/50" aria-hidden />
-                <span className="text-[10px] uppercase tracking-wider text-foreground/40">Duração</span>
-              </div>
-              <div className="text-lg font-mono font-semibold text-foreground">{totalDuration ?? '—'}</div>
-            </div>
-            <div className="border rounded-lg p-3 bg-muted/40">
-              <div className="flex items-center gap-2 mb-1">
-                <DollarSign className="h-3.5 w-3.5 text-foreground/50" aria-hidden />
-                <span className="text-[10px] uppercase tracking-wider text-foreground/40">Custo</span>
-              </div>
-              <div className="text-lg font-mono font-semibold text-foreground">$0,00</div>
-            </div>
-            <div className="border rounded-lg p-3 bg-muted/40">
-              <div className="flex items-center gap-2 mb-1">
-                <span className="h-3.5 w-3.5 rounded bg-foreground/10 text-foreground/50 flex items-center justify-center">
-                  <span className="text-[10px] font-bold">T</span>
+          <div className="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+            <div className="rounded-xl border border-border-button-default bg-background-secondary-default p-3">
+              <div className="mb-1 flex items-center gap-2">
+                <RiTimeLine className="size-3.5 text-foreground-icon-tertiary" aria-hidden />
+                <span className="text-caption-2-medium uppercase tracking-wider text-text-tertiary">
+                  Duração
                 </span>
-                <span className="text-[10px] uppercase tracking-wider text-foreground/40">Tokens</span>
               </div>
-              <div className="text-lg font-mono font-semibold text-foreground">—</div>
+              <div className="font-mono text-title-3-semibold text-text-primary">{totalDuration ?? '—'}</div>
             </div>
-            <div className="border rounded-lg p-3 bg-muted/40">
-              <div className="flex items-center gap-2 mb-1">
-                <span className="text-[10px] uppercase tracking-wider text-foreground/40">Chamadas LLM</span>
+            <div className="rounded-xl border border-border-button-default bg-background-secondary-default p-3">
+              <div className="mb-1 flex items-center gap-2">
+                <RiCurrencyLine className="size-3.5 text-foreground-icon-tertiary" aria-hidden />
+                <span className="text-caption-2-medium uppercase tracking-wider text-text-tertiary">
+                  Custo
+                </span>
               </div>
-              <div className="text-lg font-mono font-semibold text-foreground">—</div>
+              <div className="font-mono text-title-3-semibold text-text-primary">$0,00</div>
             </div>
-            <div className="border rounded-lg p-3 bg-muted/40">
-              <div className="flex items-center gap-2 mb-1">
-                <span className="text-[10px] uppercase tracking-wider text-foreground/40">
+            <div className="rounded-xl border border-border-button-default bg-background-secondary-default p-3">
+              <div className="mb-1 flex items-center gap-2">
+                <span className="flex size-3.5 items-center justify-center rounded bg-background-tertiary-default text-text-tertiary">
+                  <span className="text-caption-2-bold">T</span>
+                </span>
+                <span className="text-caption-2-medium uppercase tracking-wider text-text-tertiary">
+                  Tokens
+                </span>
+              </div>
+              <div className="font-mono text-title-3-semibold text-text-primary">—</div>
+            </div>
+            <div className="rounded-xl border border-border-button-default bg-background-secondary-default p-3">
+              <div className="mb-1 flex items-center gap-2">
+                <span className="text-caption-2-medium uppercase tracking-wider text-text-tertiary">
+                  Chamadas LLM
+                </span>
+              </div>
+              <div className="font-mono text-title-3-semibold text-text-primary">—</div>
+            </div>
+            <div className="rounded-xl border border-border-button-default bg-background-secondary-default p-3">
+              <div className="mb-1 flex items-center gap-2">
+                <span className="text-caption-2-medium uppercase tracking-wider text-text-tertiary">
                   Chamadas ferramenta
                 </span>
               </div>
-              <div className="text-lg font-mono font-semibold text-foreground">—</div>
+              <div className="font-mono text-title-3-semibold text-text-primary">—</div>
             </div>
-            <div className="border rounded-lg p-3 bg-muted/40">
-              <div className="flex items-center gap-2 mb-1">
-                <span className="text-[10px] uppercase tracking-wider text-foreground/40">Erros</span>
+            <div className="rounded-xl border border-border-button-default bg-background-secondary-default p-3">
+              <div className="mb-1 flex items-center gap-2">
+                <span className="text-caption-2-medium uppercase tracking-wider text-text-tertiary">
+                  Erros
+                </span>
               </div>
-              <div className="text-lg font-mono font-semibold text-foreground">0</div>
+              <div className="font-mono text-title-3-semibold text-text-primary">0</div>
             </div>
           </div>
 
           {/* Linha do tempo */}
           <div className="space-y-1">
-            <div className="flex items-center gap-2 text-[10px] uppercase tracking-wider text-foreground/40 mb-2">
+            <div className="mb-2 flex items-center gap-2 text-caption-2-medium uppercase tracking-wider text-text-tertiary">
               <span className="flex-1 shrink-0 truncate">Etapa</span>
               <span className="flex-1">Duração</span>
-              <span className="text-right w-16 shrink-0">% do total</span>
+              <span className="w-16 shrink-0 text-end">% do total</span>
             </div>
             {stepTimes.length === 0 ? (
-              <div className="rounded-lg border border-dashed border-border p-4 text-sm text-foreground/50">
+              <div className="rounded-xl border border-dashed border-border-button-default p-4 text-body-regular text-text-tertiary">
                 Nenhuma etapa de tempo registrada no trace.
               </div>
             ) : (
@@ -208,19 +217,19 @@ export function TraceMetricsCard({ events, elapsedMs, provenance }: TraceMetrics
                   step.durationMs !== null && totalDurationNum > 0
                     ? Math.round((step.durationMs / totalDurationNum) * 100)
                     : null
-                const color = STEP_KIND_COLORS[step.code] ?? 'bg-slate-500/20 border-slate-500/40'
+                const color = STEP_KIND_COLORS[step.code] ?? 'bg-chart-neutral'
                 return (
                   <div
                     key={`${step.code}-${step.label}`}
-                    className="flex items-center gap-2 border border-border/50 rounded-lg p-2 bg-muted/30"
+                    className="flex items-center gap-2 rounded-xl border border-separator-border bg-background-secondary-default p-2"
                   >
-                    <span className="w-20 shrink-0 truncate text-[11px] font-medium text-foreground">
+                    <span className="w-20 shrink-0 truncate text-caption-2-medium text-text-primary">
                       {step.label}
                     </span>
-                    <span className="flex-1 min-w-0">
-                      <div className="h-2 w-full rounded-full bg-border overflow-hidden">
+                    <span className="min-w-0 flex-1">
+                      <div className="h-2 w-full overflow-hidden rounded-full bg-chart-track">
                         <div
-                          className={cx('h-full', color)}
+                          className={cx('h-full rounded-full', color)}
                           style={{
                             width:
                               step.durationMs !== null
@@ -229,14 +238,16 @@ export function TraceMetricsCard({ events, elapsedMs, provenance }: TraceMetrics
                           }}
                         />
                       </div>
-                      <div className="flex items-baseline gap-1 mt-1">
-                        <span className="text-[11px] font-mono font-semibold text-foreground">
+                      <div className="mt-1 flex items-baseline gap-1">
+                        <span className="font-mono text-caption-2-semibold text-text-primary">
                           {fmtMs(step.durationMs ?? undefined)}
                         </span>
-                        {pct !== null && <span className="text-[10px] text-foreground/40">({pct}%)</span>}
+                        {pct !== null && (
+                          <span className="text-caption-2-regular text-text-tertiary">({pct}%)</span>
+                        )}
                       </div>
                     </span>
-                    <span className="w-16 shrink-0 text-right text-[11px] font-mono text-foreground/50">
+                    <span className="w-16 shrink-0 text-end font-mono text-caption-2-regular text-text-tertiary">
                       {pct !== null ? `${pct}%` : '—'}
                     </span>
                   </div>
@@ -246,30 +257,30 @@ export function TraceMetricsCard({ events, elapsedMs, provenance }: TraceMetrics
           </div>
 
           {/* Legenda */}
-          <div className="mt-4 flex flex-wrap items-center gap-3 text-[10px] text-foreground/40">
+          <div className="mt-4 flex flex-wrap items-center gap-3 text-caption-2-regular text-text-tertiary">
             <span className="flex items-center gap-1">
-              <span className="h-1.5 w-1.5 rounded-full bg-slate-500/20 border-slate-500/40" aria-hidden />
+              <span className="size-1.5 rounded-full bg-chart-neutral" aria-hidden />
               Carregamento
             </span>
             <span className="flex items-center gap-1">
-              <span className="h-1.5 w-1.5 rounded-full bg-blue-500/20 border-blue-500/40" aria-hidden />
+              <span className="size-1.5 rounded-full bg-chart-6" aria-hidden />
               Texto local
             </span>
             <span className="flex items-center gap-1">
-              <span className="h-1.5 w-1.5 rounded-full bg-indigo-500/20 border-indigo-500/40" aria-hidden />
+              <span className="size-1.5 rounded-full bg-chart-9" aria-hidden />
               Marker
             </span>
             <span className="flex items-center gap-1">
-              <span className="h-1.5 w-1.5 rounded-full bg-amber-500/20 border-amber-500/40" aria-hidden />
+              <span className="size-1.5 rounded-full bg-chart-8" aria-hidden />
               Fallback
             </span>
             <span className="flex items-center gap-1">
-              <span className="h-1.5 w-1.5 rounded-full bg-cyan-500/20 border-cyan-500/40" aria-hidden />
+              <span className="size-1.5 rounded-full bg-chart-1" aria-hidden />
               Combinação
             </span>
           </div>
-        </CardContent>
-      </Card>
+        </div>
+      </section>
     </TraceMetricsErrorBoundary>
   )
 }

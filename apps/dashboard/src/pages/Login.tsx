@@ -1,6 +1,8 @@
 import { useState } from 'react'
 import { authClient } from '@/api/auth'
-import { Button, Card, CardContent, Input, Spinner } from '@/components/ui'
+import { Button } from '@/components/base/buttons/button'
+import { Input } from '@/components/base/input/input'
+import { Spinner } from '@/components/base/spinner/spinner'
 
 export function LoginPage({ onSuccess }: { onSuccess: () => void }) {
   const [email, setEmail] = useState('')
@@ -26,57 +28,56 @@ export function LoginPage({ onSuccess }: { onSuccess: () => void }) {
   }
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-background">
-      <Card className="w-full max-w-sm border-border/60 shadow-lg">
-        <CardContent className="p-8">
+    <div className="flex min-h-screen items-center justify-center bg-background-full">
+      <section className="w-full max-w-sm rounded-3xl border border-border-button-default bg-background-primary-default shadow-lg">
+        <div className="p-8">
           <div className="mb-8 text-center">
-            <span className="text-2xl font-bold tracking-tight">comprova</span>
-            <span className="ml-1 text-sm text-muted-foreground">.endereco</span>
+            <span className="text-title-1-bold text-text-primary">comprova</span>
+            <span className="ms-1 text-body-regular text-text-secondary">.endereco</span>
           </div>
 
           <form onSubmit={handleSubmit} className="space-y-4">
-            <div className="space-y-1.5">
-              <label className="text-xs font-medium text-muted-foreground" htmlFor="email">
-                Email
-              </label>
-              <Input
-                id="email"
-                type="email"
-                placeholder="voce@exemplo.com"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                required
-                autoComplete="email"
-              />
-            </div>
+            <Input
+              id="email"
+              label="Email"
+              type="email"
+              placeholder="voce@exemplo.com"
+              value={email}
+              onChange={setEmail}
+              isRequired
+              autoComplete="email"
+            />
 
-            <div className="space-y-1.5">
-              <label className="text-xs font-medium text-muted-foreground" htmlFor="password">
-                Senha
-              </label>
-              <Input
-                id="password"
-                type="password"
-                placeholder="••••••••"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                required
-                autoComplete="current-password"
-              />
-            </div>
+            <Input
+              id="password"
+              label="Senha"
+              type="password"
+              placeholder="••••••••"
+              value={password}
+              onChange={setPassword}
+              isRequired
+              autoComplete="current-password"
+            />
 
-            {error && <p className="rounded-lg bg-red-50 px-3 py-2 text-xs text-red-700">{error}</p>}
+            {error && (
+              <p
+                role="alert"
+                className="rounded-xl bg-notification-error-background px-3 py-2 text-caption-1-regular text-notification-error-foreground"
+              >
+                {error}
+              </p>
+            )}
 
-            <p className="text-[10px] text-muted-foreground text-center">
+            <p className="text-center text-caption-2-regular text-text-tertiary">
               Cadastro não disponível. Solicite acesso ao administrador.
             </p>
 
             <Button type="submit" className="w-full" disabled={loading || !canSubmit}>
-              {loading ? <Spinner /> : 'Entrar'}
+              {loading ? <Spinner size="sm" className="text-text-white" /> : 'Entrar'}
             </Button>
           </form>
-        </CardContent>
-      </Card>
+        </div>
+      </section>
     </div>
   )
 }

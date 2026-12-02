@@ -1,7 +1,17 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Copy, Maximize2, Minimize2, Play, Terminal, X } from 'lucide-react'
+import {
+  RiContractUpDownLine,
+  RiExpandUpDownLine,
+  RiFileCopyLine,
+  RiPlayLine,
+  RiTerminalLine,
+} from '@remixicon/react'
+import { Chip, type ChipColor } from '@/components/base/badges/chip'
+import { Button } from '@/components/base/buttons/button'
+import { IconButton } from '@/components/base/buttons/icon-button'
+import { ScrollFade, useScrollFade } from '@/components/foundations/scroll-fade/scroll-fade'
 import { cx } from '@/utils/cx'
 import { useConsole } from './console-context'
 
@@ -15,20 +25,20 @@ export interface ConsoleLog {
 }
 
 const levelStyles: Record<ConsoleLog['level'], string> = {
-  INFO: 'text-blue-600 dark:text-blue-400',
-  SYS: 'text-purple-600 dark:text-purple-400',
-  RES: 'text-emerald-600 dark:text-emerald-400',
-  ERROR: 'text-red-600 dark:text-red-400',
-  WARN: 'text-amber-600 dark:text-amber-400',
-  API: 'text-cyan-600 dark:text-cyan-400',
-  STORAGE: 'text-orange-600 dark:text-orange-400',
+  INFO: 'text-status-blue-text',
+  SYS: 'text-status-purple-text',
+  RES: 'text-status-lime-text',
+  ERROR: 'text-status-rose-text',
+  WARN: 'text-status-yellow-text',
+  API: 'text-status-cyan-text',
+  STORAGE: 'text-status-orange-text',
 }
 
-const statusStyles: Record<string, string> = {
-  idle: 'bg-muted text-muted-foreground',
-  running: 'bg-blue-500 text-white animate-pulse',
-  success: 'bg-emerald-500 text-white',
-  error: 'bg-red-500 text-white',
+const statusColors: Record<string, ChipColor> = {
+  idle: 'neutral',
+  running: 'blue',
+  success: 'lime',
+  error: 'rose',
 }
 
 const statusLabels: Record<string, string> = {
@@ -43,9 +53,10 @@ interface ConsoleFixedBottomProps {
 }
 
 export function ConsoleFixedBottom({ className }: ConsoleFixedBottomProps) {
-  const { logs, clearLogs, setStatus, status } = useConsole()
+  const { logs, setStatus, status } = useConsole()
   const [isExpanded, setIsExpanded] = useState(false)
   const scrollRef = useRef<HTMLDivElement>(null)
+  const fade = useScrollFade()
 
   const scrollToBottom = useCallback(() => {
     const el = scrollRef.current
@@ -69,95 +80,92 @@ export function ConsoleFixedBottom({ className }: ConsoleFixedBottomProps) {
   return (
     <div
       className={cx(
-        'absolute bottom-0 left-0 right-0 z-50 flex flex-col',
-        isExpanded ? `h-[${expandedHeight}px]` : `h-[${headerHeight}px]`,
-        'transition-all duration-300 ease-in-out overflow-hidden',
+        'absolute inset-x-0 bottom-0 z-50 flex flex-col overflow-hidden transition-[height] duration-300 ease-in-out',
         className,
       )}
+      style={{ height: isExpanded ? expandedHeight : headerHeight }}
     >
       {/* Header do console */}
-      <div
-        className={cx(
-          'flex items-center justify-between px-4 py-2 bg-border-border border-t border-border-border',
-          'cursor-pointer hover:bg-muted/50 transition-colors',
-        )}
-        onClick={toggleExpand}
-      >
-        <div className="flex items-center gap-2">
-          <Terminal className="size-4" aria-hidden />
-          <span className="text-xs font-medium text-foreground">Console de Operações</span>
-          <span className={cx('ml-auto px-2 py-0.5 rounded-full text-xs font-medium', statusStyles[status])}>
-            {statusLabels[status]}
+      <div className="flex min-h-11 items-center border-t border-separator-border bg-background-secondary-default pe-2">
+        <Button
+          variant="ghost"
+          size="small"
+          onClick={toggleExpand}
+          aria-expanded={isExpanded}
+          className="h-11 min-w-0 flex-1 justify-start rounded-none px-4 py-2 [&>span]:min-w-0 [&>span]:justify-start"
+        >
+          <span className="flex min-w-0 items-center gap-2">
+            <RiTerminalLine className="size-4 shrink-0" aria-hidden />
+            <span className="text-caption-1-medium text-text-primary">Console de Operações</span>
+            <Chip
+              variant="caption"
+              color={statusColors[status]}
+              className={cx('ms-auto rounded-full', status === 'running' && 'animate-pulse')}
+            >
+              {statusLabels[status]}
+            </Chip>
           </span>
-        </div>
+        </Button>
         <div className="flex items-center gap-1.5">
-          <button
-            onClick={copyLogs}
-            className="p-1.5 rounded hover:bg-muted text-muted-foreground hover:text-foreground transition-colors"
-            aria-label="Copiar logs"
-          >
-            <Copy className="size-3.5" aria-hidden />
-          </button>
-          <button
-            className="p-1.5 rounded hover:bg-muted text-muted-foreground hover:text-foreground transition-colors"
+          <IconButton size="small" icon={RiFileCopyLine} onClick={copyLogs} aria-label="Copiar logs" />
+          <IconButton
+            size="small"
+            icon={isExpanded ? RiContractUpDownLine : RiExpandUpDownLine}
+            onClick={toggleExpand}
             aria-label={isExpanded ? 'Minimizar' : 'Expandir'}
-          >
-            {isExpanded ? (
-              <Minimize2 className="size-3.5" aria-hidden />
-            ) : (
-              <Maximize2 className="size-3.5" aria-hidden />
-            )}
-          </button>
+          />
         </div>
       </div>
 
       {/* Área de logs expandida */}
       {isExpanded && (
-        <div
-          className="flex-1 bg-background border-t border-border-border p-3 overflow-y-auto"
-          ref={scrollRef}
-        >
-          <div className="space-y-1.5">
-            {logs.length === 0 ? (
-              <p className="text-xs text-muted-foreground italic text-center py-4">
-                Nenhum log registrado. Os logs da execução aparecerão aqui.
-              </p>
-            ) : (
-              logs.map((log) => (
-                <div
-                  key={log.id}
-                  className="flex gap-2 text-xs font-mono leading-tight p-1.5 rounded border border-transparent hover:border-border-button-default transition-colors group"
-                >
-                  <span className={cx('font-medium shrink-0 min-w-[60px]', levelStyles[log.level])}>
-                    [{log.time} {log.level}]
-                  </span>
-                  <span className="text-text-secondary truncate">{log.message}</span>
-                  {log.payload && (
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        alert(`Payload:\n${log.payload}`)
-                      }}
-                      className="ml-auto shrink-0 opacity-0 group-hover:opacity-100 transition-opacity p-1 hover:bg-bg-muted/50"
-                      aria-label="Ver payload"
-                    >
-                      <Terminal className="size-3" aria-hidden />
-                    </button>
-                  )}
-                </div>
-              ))
-            )}
+        <div className="relative min-h-0 flex-1 border-t border-separator-border bg-background-primary-default">
+          <div className="h-full overflow-y-auto p-3" ref={scrollRef} onScroll={fade.onScroll}>
+            <div className="space-y-1.5">
+              {logs.length === 0 ? (
+                <p className="py-4 text-center text-caption-1-regular text-text-tertiary italic">
+                  Nenhum log registrado. Os logs da execução aparecerão aqui.
+                </p>
+              ) : (
+                logs.map((log) => (
+                  <div
+                    key={log.id}
+                    className="group flex gap-2 rounded-md border border-transparent p-1.5 font-mono text-caption-1-regular transition-colors hover:border-border-button-default"
+                  >
+                    <span className={cx('shrink-0 text-caption-1-medium', levelStyles[log.level])}>
+                      [{log.time} {log.level}]
+                    </span>
+                    <span className="truncate text-text-secondary">{log.message}</span>
+                    {log.payload && (
+                      <Button
+                        iconOnly
+                        variant="ghost"
+                        size="xs"
+                        leadingIcon={RiTerminalLine}
+                        onClick={(event) => {
+                          event.stopPropagation()
+                          alert(`Payload:\n${log.payload}`)
+                        }}
+                        className="ms-auto opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
+                        aria-label="Ver payload"
+                      />
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+            <div className="mt-2 flex items-center justify-between border-t border-separator-border pt-2">
+              <Button
+                size="small"
+                leadingIcon={RiPlayLine}
+                disabled={status === 'running'}
+                onClick={() => setStatus('running')}
+              >
+                {status === 'running' ? 'Processando...' : 'Executar Validação'}
+              </Button>
+            </div>
           </div>
-          <div className="mt-2 pt-2 border-t border-border-border flex items-center justify-between">
-            <button
-              className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-blue-500 text-white text-xs font-medium hover:bg-blue-600 transition-colors"
-              disabled={status === 'running'}
-              onClick={() => setStatus('running')}
-            >
-              <Play className="size-3.5" aria-hidden />
-              {status === 'running' ? 'Processando...' : 'Executar Validação'}
-            </button>
-          </div>
+          <ScrollFade progress={fade.progress} />
         </div>
       )}
     </div>
