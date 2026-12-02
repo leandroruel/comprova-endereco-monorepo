@@ -3,6 +3,7 @@
 import { useTemplateCopy } from '@/components/foundations/template-copy/template-copy'
 
 import { useCallback, useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react'
+import type { Key } from 'react-aria-components'
 import {
   RiCloseLine,
   RiCustomerServiceLine,
@@ -14,6 +15,7 @@ import { SettingsModal } from '@/components/application/settings/settings-modal'
 import { Badge } from '@/components/base/badges/badge'
 import { CloseButton } from '@/components/base/buttons/close-button'
 import { Kbd } from '@/components/base/kbd/kbd'
+import { TreeView, TreeViewItem } from '@/components/base/tree-view/tree-view'
 import { cx } from '@/utils/cx'
 import { DashboardTeamMenu, type SidebarUser } from './dashboard-team-menu'
 import { DashboardUserMenu, type SidebarWorkspace } from './dashboard-user-menu'
@@ -98,14 +100,14 @@ function NavItem({
     <>
       <span className="flex min-w-0 items-center gap-2">
         <Icon
-          className={cx('size-5 shrink-0', isSelected ? 'text-white' : 'text-foreground-icon-secondary')}
+          className={cx('size-5 shrink-0', isSelected ? 'text-text-white' : 'text-foreground-icon-secondary')}
           aria-hidden
         />
         <Collapsible collapsed={collapsed}>
           <span
             className={cx(
               'text-body-medium whitespace-nowrap',
-              isSelected ? 'text-white' : 'text-text-secondary',
+              isSelected ? 'text-text-white' : 'text-text-secondary',
             )}
           >
             {label}
@@ -153,6 +155,14 @@ export interface DashboardNavItem {
   onSelect?: () => void
 }
 
+export interface DashboardNavSection {
+  key: string
+  label: string
+  icon: IconComponent
+  expandedIcon?: IconComponent
+  items: readonly DashboardNavItem[]
+}
+
 /** Kept as a name for callers that typed their `selected` prop; any key works. */
 export type DashboardNavKey = string
 
@@ -168,6 +178,7 @@ export const DASHBOARD_NAV: DashboardNavItem[] = []
  */
 function NavRows({
   items,
+  sections,
   query,
   selected,
   collapsed,
@@ -175,6 +186,7 @@ function NavRows({
   onSelect,
 }: {
   items: readonly DashboardNavItem[]
+  sections: readonly DashboardNavSection[]
   query: string
   selected: string
   collapsed: boolean
@@ -184,11 +196,26 @@ function NavRows({
   onSelect?: (key: string) => void
 }) {
   const localize = useTemplateCopy()
+  const [expandedKeys, setExpandedKeys] = useState<Set<Key>>(
+    () => new Set(sections.map((section) => section.key)),
+  )
   const shown = items.filter((item) => item.label.toLocaleLowerCase().includes(query))
-  if (shown.length === 0 && !secondaryMatch && !collapsed) {
-    return localize(<p className="px-2 py-3 text-body-regular text-text-tertiary">Nenhum resultado</p>)
+  const shownSections = sections
+    .map((section) => {
+      const sectionMatches = section.label.toLocaleLowerCase().includes(query)
+      return {
+        ...section,
+        items: sectionMatches
+          ? section.items
+          : section.items.filter((item) => item.label.toLocaleLowerCase().includes(query)),
+      }
+    })
+    .filter((section) => section.items.length > 0)
+  const selectItem = (item: DashboardNavItem) => {
+    onSelect?.(item.key)
+    item.onSelect?.()
   }
-  return shown.map((item) => {
+  const renderItem = (item: DashboardNavItem) => {
     const isSelected = selected === item.key
     return (
       <NavItem
@@ -196,10 +223,7 @@ function NavRows({
         icon={item.icon}
         label={item.label}
         href={item.href}
-        onSelect={() => {
-          onSelect?.(item.key)
-          item.onSelect?.()
-        }}
+        onSelect={() => selectItem(item)}
         isSelected={isSelected}
         collapsed={collapsed}
         badge={
@@ -209,7 +233,74 @@ function NavRows({
         }
       />
     )
-  })
+  }
+
+  if (shown.length === 0 && shownSections.length === 0 && !secondaryMatch && !collapsed) {
+    return localize(<p className="px-2 py-3 text-body-regular text-text-tertiary">Nenhum resultado</p>)
+  }
+
+  if (collapsed) {
+    return (
+      <>
+        {shown.map(renderItem)}
+        {shownSections.flatMap((section) => section.items.map(renderItem))}
+      </>
+    )
+  }
+
+  return (
+    <>
+      {shown.map(renderItem)}
+      {shownSections.length > 0 && (
+        <TreeView
+          aria-label="Seções da navegação"
+          selectionMode="none"
+          size="sm"
+          expandedKeys={query ? new Set(shownSections.map((section) => section.key)) : expandedKeys}
+          onExpandedChange={setExpandedKeys}
+          className="rounded-none border-0 bg-transparent p-0 shadow-none"
+        >
+          {shownSections.map((section) => (
+            <TreeViewItem
+              key={section.key}
+              id={section.key}
+              label={section.label}
+              icon={section.icon}
+              expandedIcon={section.expandedIcon}
+            >
+              {section.items.map((item) => {
+                const isSelected = selected === item.key
+                return (
+                  <TreeViewItem
+                    key={item.key}
+                    id={item.key}
+                    label={item.label}
+                    textValue={item.label}
+                    icon={item.icon}
+                    iconClassName={cx(isSelected && 'text-text-white opacity-100')}
+                    aria-current={isSelected ? 'page' : undefined}
+                    className={() =>
+                      cx(
+                        'text-body-medium',
+                        isSelected &&
+                          'bg-linear-to-b from-accent-500 to-accent-600 text-text-white shadow-nav-selected',
+                      )
+                    }
+                    onAction={() => selectItem(item)}
+                    trailingContent={
+                      item.badge !== undefined ? (
+                        <Badge color={isSelected ? 'primary' : 'neutral'}>{item.badge}</Badge>
+                      ) : undefined
+                    }
+                  />
+                )
+              })}
+            </TreeViewItem>
+          ))}
+        </TreeView>
+      )}
+    </>
+  )
 }
 
 export function DashboardSidebar({
@@ -218,6 +309,7 @@ export function DashboardSidebar({
   fluid = false,
   selected = 'home',
   items = DASHBOARD_NAV,
+  sections = [],
   flat = false,
   className,
   user = {},
@@ -238,6 +330,8 @@ export function DashboardSidebar({
   selected?: DashboardNavKey
   /** Primary navigation rows. The host passes its own set. */
   items?: readonly DashboardNavItem[]
+  /** Collapsible groups rendered as a BoardUI tree below the primary rows. */
+  sections?: readonly DashboardNavSection[]
   /** Removes the floating panel treatment for a sidebar revealed beneath mobile content. */
   flat?: boolean
   className?: string
@@ -518,6 +612,7 @@ export function DashboardSidebar({
           <nav className={cx('flex w-full flex-col gap-1', !collapsed && 'px-0.5')}>
             <NavRows
               items={items}
+              sections={sections}
               query={normalizedQuery}
               selected={selected}
               collapsed={collapsed}

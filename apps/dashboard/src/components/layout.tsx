@@ -1,7 +1,10 @@
 import { type ReactNode, useMemo } from 'react'
 import { isAdminRole } from '@/api/auth'
 import { DashboardSidebar } from '@/components/application/dashboard/dashboard-sidebar'
-import type { DashboardNavItem } from '@/components/application/dashboard/dashboard-sidebar'
+import type {
+  DashboardNavItem,
+  DashboardNavSection,
+} from '@/components/application/dashboard/dashboard-sidebar'
 import { Alerts } from '@/components/base/alert/alert'
 import {
   RiBankCardLine,
@@ -11,20 +14,27 @@ import {
   RiHomeLine,
   RiQrCodeLine,
   RiStackLine,
+  RiTerminalBoxLine,
+  RiToolsLine,
+  RiSettings2Line,
 } from '@remixicon/react'
 
 /** Itens de navegação da SPA. */
-const baseNavItems: readonly DashboardNavItem[] = [
-  { key: 'home', label: 'Principal', icon: RiHomeLine },
-  { key: 'validations', label: 'Validações', icon: RiFileSearchLine },
-  { key: 'bulk', label: 'Busca em lote', icon: RiChatAiLine },
+const homeNavItem: DashboardNavItem = { key: 'home', label: 'Principal', icon: RiHomeLine }
+
+const sandboxNavItems: readonly DashboardNavItem[] = [
+  { key: 'validations', label: 'Validations', icon: RiFileSearchLine },
+  { key: 'bulk', label: 'Bulk Search', icon: RiChatAiLine },
 ]
 
-const adminNavItems: readonly DashboardNavItem[] = [
-  { key: 'organizations', label: 'Organizações', icon: RiBuildingLine },
-  { key: 'services', label: 'Serviços', icon: RiStackLine },
-  { key: 'plans', label: 'Planos de billing', icon: RiBankCardLine },
-  { key: 'debug-nf3e-qrcode', label: 'QRCode NF3e debugger', icon: RiQrCodeLine },
+const adminToolsNavItems: readonly DashboardNavItem[] = [
+  { key: 'debug-nf3e-qrcode', label: 'NF3 QRCode Debugger', icon: RiQrCodeLine },
+]
+
+const administrationNavItems: readonly DashboardNavItem[] = [
+  { key: 'services', label: 'Services', icon: RiStackLine },
+  { key: 'plans', label: 'Plans & Billing', icon: RiBankCardLine },
+  { key: 'organizations', label: 'Organizations', icon: RiBuildingLine },
 ]
 
 export function DashboardLayout({
@@ -34,7 +44,7 @@ export function DashboardLayout({
   userEmail,
   userRole,
   onNavigate,
-  activePage,
+  activePage: _activePage,
 }: {
   children: ReactNode
   onLogout?: () => void
@@ -48,11 +58,32 @@ export function DashboardLayout({
     onNavigate?.(page)
   }
 
-  const navItems = useMemo<readonly DashboardNavItem[]>(() => {
-    const items = isAdminRole(userRole) ? [...baseNavItems, ...adminNavItems] : baseNavItems
-    return items.map((item) => ({
-      ...item,
-      onSelect: () => navigate(item.key),
+  const navItems = useMemo<readonly DashboardNavItem[]>(
+    () => [{ ...homeNavItem, onSelect: () => navigate(homeNavItem.key) }],
+    [navigate],
+  )
+
+  const navSections = useMemo<readonly DashboardNavSection[]>(() => {
+    const sections: DashboardNavSection[] = [
+      ...(isAdminRole(userRole)
+        ? [
+            { key: 'admin-tools', label: 'Admin tools', icon: RiToolsLine, items: adminToolsNavItems },
+            {
+              key: 'administration',
+              label: 'Administration',
+              icon: RiSettings2Line,
+              items: administrationNavItems,
+            },
+          ]
+        : []),
+      { key: 'sandbox', label: 'Sandbox', icon: RiTerminalBoxLine, items: sandboxNavItems },
+    ]
+    return sections.map((section) => ({
+      ...section,
+      items: section.items.map((item) => ({
+        ...item,
+        onSelect: () => navigate(item.key),
+      })),
     }))
   }, [navigate, userRole])
 
@@ -76,6 +107,7 @@ export function DashboardLayout({
       <DashboardSidebar
         className="sticky top-3 m-3 hidden h-[calc(100vh-24px)] shrink-0 lg:flex"
         items={navItems}
+        sections={navSections}
         user={user}
         workspace={workspace}
         onSignOut={onLogout}

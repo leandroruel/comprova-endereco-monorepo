@@ -6,6 +6,7 @@ This project uses BoardUI (React + Tailwind CSS v4, source-owned components unde
 
 ## Components first
 
+- Every interactive control (button, menu, input, tabs, dialog, tree, pagination, etc.) MUST use the BoardUI component and its built-in styling, motion and accessibility behavior. Do not create parallel shadcn/Radix/custom lookalikes.
 - Before hand-building any UI element, check for an installed BoardUI component under `components/base/` and `components/application/`, and prefer it.
 - Missing a component? Install it (BoardUI MCP `install_components`, or `npx boardui@latest add <name>`) instead of writing a lookalike.
 - Import through the `@/` alias, e.g. `import { Button } from "@/components/base/buttons/button"`.
