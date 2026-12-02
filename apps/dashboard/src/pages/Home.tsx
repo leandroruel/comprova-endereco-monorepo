@@ -15,7 +15,6 @@ import {
   YAxis,
 } from 'recharts'
 import {
-  RiAddLine,
   RiAlertLine,
   RiArrowLeftLine,
   RiArrowRightLine,
@@ -409,9 +408,6 @@ export default function HomePage({
             disabled={statsQuery.isFetching || organizationsQuery.isFetching}
           >
             Atualizar
-          </Button>
-          <Button variant="primary" leadingIcon={RiAddLine} onClick={() => onNavigate?.('validations')}>
-            Nova validação
           </Button>
         </div>
       </div>
