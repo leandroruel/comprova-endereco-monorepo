@@ -1,3 +1,4 @@
+import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { playwright } from '@vitest/browser-playwright'
 import { configDefaults, defineConfig } from 'vitest/config'
@@ -7,6 +8,10 @@ import { configDefaults, defineConfig } from 'vitest/config'
 const TEST_TIMEOUT_MS_REAL_TESSERACT = 400_000
 
 const dashboardSrc = fileURLToPath(new URL('./apps/dashboard/src', import.meta.url))
+const dashboardRequire = createRequire(
+  fileURLToPath(new URL('./apps/dashboard/package.json', import.meta.url)),
+)
+const dashboardDependency = (id: string): string => dashboardRequire.resolve(id)
 
 export default defineConfig({
   resolve: {
@@ -17,13 +22,6 @@ export default defineConfig({
       '@comprova/observability': fileURLToPath(
         new URL('./packages/observability/src/index.ts', import.meta.url),
       ),
-    },
-    // `vitest-browser-react` é importado diretamente nos testes de browser do
-    // dashboard e do verifier-dashboard; `better-auth/react` entra pelo mock do
-    // authClient na página de troca de senha. Adicionar ao optimizeDeps evita
-    // problemas de resolução de dependência no CI.
-    optimizeDeps: {
-      include: ['vitest-browser-react', 'better-auth/react'],
     },
   },
   test: {
@@ -64,6 +62,18 @@ export default defineConfig({
       },
       {
         extends: true,
+        // Pré-otimiza no projeto browser (não em `resolve`): evita que o Vite
+        // descubra o runtime React no meio da execução e invalide o module graph
+        // em cache frio no CI, causando imports dinâmicos intermitentes.
+        optimizeDeps: {
+          include: [
+            'react',
+            'react-dom',
+            'react/jsx-dev-runtime',
+            'vitest-browser-react',
+            'better-auth/react',
+          ].map(dashboardDependency),
+        },
         test: {
           name: 'dashboard',
           include: ['apps/dashboard/src/**/*.test.tsx', 'apps/verifier-dashboard/src/**/*.test.tsx'],
