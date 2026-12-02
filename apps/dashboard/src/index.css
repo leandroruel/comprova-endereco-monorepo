@@ -3,7 +3,14 @@
  * Imported *before* the dashboard @theme so the dashboard's own tokens
  * (--color-background, --font-sans, …) win on any name clash, while Board UI
  * tokens that the dashboard doesn't define (--color-accent-*, --color-neutral-*, …)
- * stay available to the Board UI components. */
+ * stay available to the Board UI components.
+ *
+ * Do NOT redeclare palette primitives here (--color-blue-*, --color-red-*,
+ * --color-emerald-*, --color-amber-*). Board UI's semantic tokens — including
+ * the primary/danger button gradients — resolve through those primitives, so
+ * overriding them retints every BoardUI control. The shadcn-era ramps that
+ * used to live below made primary buttons drift from the official BoardUI
+ * palette (especially in dark mode, where blue-600 became a light blue). */
 @import './styles/boardui.css';
 
 @theme {
@@ -31,26 +38,6 @@
   --color-sidebar-accent: #f4f4f5;
   --color-sidebar-border: #e4e4e7;
   --color-sidebar-muted: #a1a1aa;
-  --color-emerald-50: #ecfdf5;
-  --color-emerald-100: #d1fae5;
-  --color-emerald-600: #059669;
-  --color-emerald-700: #047857;
-  --color-emerald-800: #065f46;
-  --color-amber-50: #fffbeb;
-  --color-amber-100: #fef3c7;
-  --color-amber-600: #d97706;
-  --color-amber-700: #b45309;
-  --color-amber-800: #92400e;
-  --color-red-50: #fef2f2;
-  --color-red-100: #fee2e2;
-  --color-red-600: #dc2626;
-  --color-red-700: #b91c1c;
-  --color-red-800: #991b1b;
-  --color-blue-50: #eff6ff;
-  --color-blue-100: #dbeafe;
-  --color-blue-600: #2563eb;
-  --color-blue-700: #1d4ed8;
-  --color-blue-800: #1e40af;
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
@@ -92,29 +79,6 @@
   --color-sidebar-accent: #1c1c20;
   --color-sidebar-border: #27272a;
   --color-sidebar-muted: #71717a;
-
-  /* Status ramps: the 50/100 steps are used as badge/chart surfaces and the
-   * 600–800 steps as their text, so both ends need a dark counterpart. */
-  --color-emerald-50: #052e22;
-  --color-emerald-100: #064e3b;
-  --color-emerald-600: #34d399;
-  --color-emerald-700: #6ee7b7;
-  --color-emerald-800: #a7f3d0;
-  --color-amber-50: #2a1d05;
-  --color-amber-100: #3f2d0a;
-  --color-amber-600: #fbbf24;
-  --color-amber-700: #fcd34d;
-  --color-amber-800: #fde68a;
-  --color-red-50: #2a0b0b;
-  --color-red-100: #3f1010;
-  --color-red-600: #f87171;
-  --color-red-700: #fca5a5;
-  --color-red-800: #fecaca;
-  --color-blue-50: #0a1a2e;
-  --color-blue-100: #10263f;
-  --color-blue-600: #60a5fa;
-  --color-blue-700: #93c5fd;
-  --color-blue-800: #bfdbfe;
 }
 
 * {
