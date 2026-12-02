@@ -1,7 +1,8 @@
-import { FileJson } from 'lucide-react'
-import { Badge } from '@/components/ui'
+import { RiFileCodeLine } from '@remixicon/react'
+import { Chip } from '@/components/base/badges/chip'
 import { JsonViewer } from './JsonViewer'
 import { LEVEL_META, type TraceEntry, type TraceExpansion } from './meta'
+import { TRACE_LEVEL_CHIP_COLORS, TRACE_LEVEL_ICONS } from './trace-boardui'
 
 const initialExpansion = (mode: TraceExpansion): 'auto' | 'expanded' | 'collapsed' => {
   if (mode === 'all') return 'expanded'
@@ -23,7 +24,7 @@ export function TraceStepDetail({
   readonly panelId?: string
 }) {
   const meta = LEVEL_META[entry.event.level]
-  const Icon = meta.icon
+  const Icon = TRACE_LEVEL_ICONS[entry.event.level]
 
   return (
     <section
@@ -36,26 +37,26 @@ export function TraceStepDetail({
     >
       <header className="space-y-2">
         <div className="flex flex-wrap items-center gap-2">
-          <Badge variant={meta.badge} className="text-[13px] font-medium">
-            <Icon className="mr-1 h-3.5 w-3.5" aria-hidden />
-            {meta.label}
-          </Badge>
-          <span className="text-[13px] text-foreground/70">
+          <Chip variant="caption" color={TRACE_LEVEL_CHIP_COLORS[entry.event.level]}>
+            <span className="flex items-center gap-1">
+              <Icon className="size-3.5" aria-hidden />
+              {meta.label}
+            </span>
+          </Chip>
+          <span className="text-body-2-regular text-text-secondary">
             Passo {entry.index + 1} de {total}
           </span>
         </div>
 
-        <h3 className="break-all font-mono text-base font-semibold leading-snug text-foreground">
-          {entry.event.code}
-        </h3>
+        <h3 className="break-all font-mono text-headline-semibold text-text-primary">{entry.event.code}</h3>
 
-        <p className="text-[15px] leading-relaxed text-foreground">{entry.event.message}</p>
+        <p className="text-body-regular text-text-primary">{entry.event.message}</p>
       </header>
 
       <div className="mt-4">
         {entry.event.details === undefined ? (
-          <div className="flex items-center gap-2 rounded-lg border border-dashed border-border p-4 text-sm text-foreground/70">
-            <FileJson className="h-4 w-4 shrink-0 text-foreground/50" aria-hidden />
+          <div className="flex items-center gap-2 rounded-xl border border-dashed border-border-button-default p-4 text-body-regular text-text-secondary">
+            <RiFileCodeLine className="size-4 shrink-0 text-foreground-icon-tertiary" aria-hidden />
             Este passo não registrou payload de detalhes.
           </div>
         ) : (

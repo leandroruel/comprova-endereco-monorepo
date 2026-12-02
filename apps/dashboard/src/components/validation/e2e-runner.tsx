@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { RiFileUploadLine, RiSearchLine } from '@remixicon/react'
 import {
   createValidation,
   getAddressByCep,
@@ -10,11 +11,13 @@ import {
   type ValidationDto,
   type ValidationProgressDto,
 } from '@/api/client'
-import { Button, Card, CardContent, Input, Spinner } from '@/components/ui'
+import { Alert } from '@/components/base/alert/alert'
+import { Button } from '@/components/base/buttons/button'
+import { Input } from '@/components/base/input/input'
+import { Spinner } from '@/components/base/spinner/spinner'
 import { ValidationCard } from '@/components/validation-card'
 import { ValidationProgress } from '@/components/validation/validation-progress'
 import { useConsole } from '@/components/console/console-context'
-import { FileUp, Search } from 'lucide-react'
 
 /**
  * Vertical slice: executar UMA validação real de ponta a ponta pelo dashboard.
@@ -155,6 +158,7 @@ export function E2eRunner({ deps }: { deps?: E2eRunnerDeps }) {
   const [activeId, setActiveId] = useState<string | null>(null)
   /** Acompanhamento encerrado. Definido SÓ pela regra de parada do polling/timeout. */
   const [stopped, setStopped] = useState(false)
+  const fileInputRef = useRef<HTMLInputElement>(null)
 
   const startedAtRef = useRef(0)
   const snapshotRef = useRef<string | null>(null)
@@ -347,133 +351,145 @@ export function E2eRunner({ deps }: { deps?: E2eRunnerDeps }) {
   }, [active, addLog, setStatus])
 
   return (
-    <Card>
-      <CardContent className="space-y-4 p-4">
-        <div>
-          <h3 className="text-sm font-semibold">Validação completa — comprovante + NF3e</h3>
-          <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
-            Envia o comprovante (PDF/imagem). A referência NF3e é lida do QR do próprio documento e consultada
-            pelo worker; o resultado aparece abaixo sozinho.
-          </p>
+    <div className="space-y-4 rounded-3xl border border-border-button-default bg-background-primary-default p-4 text-text-primary shadow-xs">
+      <div>
+        <h3 className="text-body-semibold text-text-primary">Validação completa — comprovante + NF3e</h3>
+        <p className="mt-0.5 text-caption-1-regular text-text-secondary">
+          Envia o comprovante (PDF/imagem). A referência NF3e é lida do QR do próprio documento e consultada
+          pelo worker; o resultado aparece abaixo sozinho.
+        </p>
+      </div>
+
+      <form
+        className="flex flex-col gap-3"
+        onSubmit={(e) => {
+          e.preventDefault()
+          if (canSubmit) mutation.mutate()
+        }}
+      >
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+          <Input
+            aria-label="CPF ou CNPJ do endereço a validar"
+            placeholder="CPF ou CNPJ do endereço a validar"
+            value={document}
+            onChange={setDocument}
+            leadingIcon={RiSearchLine}
+            inputClassName="font-mono"
+            className="flex-1"
+          />
+          <input
+            ref={fileInputRef}
+            type="file"
+            aria-label="Escolher comprovante"
+            accept="application/pdf,image/png,image/jpeg"
+            className="sr-only"
+            tabIndex={-1}
+            onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+          />
+          <Button
+            variant="secondary"
+            leadingIcon={RiFileUploadLine}
+            onClick={() => fileInputRef.current?.click()}
+          >
+            {file === null ? 'Escolher comprovante' : file.name}
+          </Button>
         </div>
-
-        <form
-          className="flex flex-col gap-3"
-          onSubmit={(e) => {
-            e.preventDefault()
-            if (canSubmit) mutation.mutate()
-          }}
-        >
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
-            <div className="relative flex-1">
-              <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-              <Input
-                placeholder="CPF ou CNPJ do endereço a validar"
-                value={document}
-                onChange={(e) => setDocument(e.target.value)}
-                className="pl-9 font-mono text-sm"
-              />
-            </div>
-            <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-input px-3 py-2 text-xs font-medium text-muted-foreground hover:bg-accent">
-              <FileUp className="h-4 w-4" aria-hidden />
-              <span>{file === null ? 'Escolher comprovante' : file.name}</span>
-              <input
-                type="file"
-                accept="application/pdf,image/png,image/jpeg"
-                className="sr-only"
-                onChange={(e) => setFile(e.target.files?.[0] ?? null)}
-              />
-            </label>
+        {isCpf && (
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+            <Input
+              className="col-span-2"
+              placeholder="Logradouro"
+              aria-label="Logradouro"
+              value={resolvedAddress.logradouro}
+              onChange={(value) => setAddressField('logradouro', value)}
+            />
+            <Input
+              placeholder="Número"
+              aria-label="Número"
+              value={resolvedAddress.numero}
+              onChange={(value) => setAddressField('numero', value)}
+            />
+            <Input
+              placeholder="Bairro (opcional)"
+              aria-label="Bairro"
+              value={resolvedAddress.bairro}
+              onChange={(value) => setAddressField('bairro', value)}
+            />
+            <Input
+              placeholder="Município"
+              aria-label="Município"
+              value={resolvedAddress.municipio}
+              onChange={(value) => setAddressField('municipio', value)}
+            />
+            <Input
+              placeholder="UF"
+              aria-label="UF"
+              value={resolvedAddress.uf}
+              onChange={(value) => setAddressField('uf', value)}
+            />
+            <Input
+              placeholder="CEP"
+              aria-label="CEP"
+              inputMode="numeric"
+              maxLength={9}
+              value={address.cep}
+              onChange={(value) => setAddressField('cep', formatCep(value))}
+            />
           </div>
-          {isCpf && (
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-              <Input
-                className="col-span-2"
-                placeholder="Logradouro"
-                aria-label="Logradouro"
-                value={resolvedAddress.logradouro}
-                onChange={(e) => setAddressField('logradouro', e.target.value)}
-              />
-              <Input
-                placeholder="Número"
-                aria-label="Número"
-                value={resolvedAddress.numero}
-                onChange={(e) => setAddressField('numero', e.target.value)}
-              />
-              <Input
-                placeholder="Bairro (opcional)"
-                aria-label="Bairro"
-                value={resolvedAddress.bairro}
-                onChange={(e) => setAddressField('bairro', e.target.value)}
-              />
-              <Input
-                placeholder="Município"
-                aria-label="Município"
-                value={resolvedAddress.municipio}
-                onChange={(e) => setAddressField('municipio', e.target.value)}
-              />
-              <Input
-                placeholder="UF"
-                aria-label="UF"
-                value={resolvedAddress.uf}
-                onChange={(e) => setAddressField('uf', e.target.value)}
-              />
-              <Input
-                placeholder="CEP"
-                aria-label="CEP"
-                inputMode="numeric"
-                maxLength={9}
-                value={address.cep}
-                onChange={(e) => setAddressField('cep', formatCep(e.target.value))}
-              />
-            </div>
-          )}
-          {isCpf && cepLookup.isFetching && (
-            <p className="text-xs text-muted-foreground" role="status">
-              Buscando endereço pelo CEP…
-            </p>
-          )}
-          {isCpf && cepLookup.isError && (
-            <p className="text-xs text-muted-foreground" role="status">
-              Não foi possível buscar o CEP. Preencha o endereço manualmente.
-            </p>
-          )}
-          {isCpf && !addressReady && missingAddressFields.length > 0 && (
-            <p className="text-xs text-muted-foreground">Preencha: {missingAddressFields.join(', ')}.</p>
-          )}
-          <div className="flex justify-end">
-            <Button type="submit" disabled={running || !canSubmit} className="px-5">
-              {running ? <Spinner /> : 'Iniciar validação'}
-            </Button>
-          </div>
-        </form>
-
-        {mutation.isError && (
-          <p className="text-sm text-destructive" role="alert">
-            {mutation.error instanceof Error ? mutation.error.message : 'Erro desconhecido'}
+        )}
+        {isCpf && cepLookup.isFetching && (
+          <p className="text-caption-1-regular text-text-secondary" role="status">
+            Buscando endereço pelo CEP…
           </p>
         )}
-
-        {!stopped && active !== undefined && (
-          <ValidationProgress progress={active.progress ?? INITIAL_PROGRESS} validation={active} />
+        {isCpf && cepLookup.isError && (
+          <p className="text-caption-1-regular text-text-secondary" role="status">
+            Não foi possível buscar o CEP. Preencha o endereço manualmente.
+          </p>
         )}
-
-        {stopped && active !== undefined && (
-          <div className="space-y-3">
-            {active.progress != null && active.progress.status !== 'completed' && (
-              <ValidationProgress progress={active.progress} validation={active} compact />
-            )}
-            {active.status !== 'completed' && (
-              <p className="text-xs text-muted-foreground">
-                {hardTerminal(active)
-                  ? `Validação terminou com status "${active.status}".`
-                  : 'Acompanhamento encerrado; o resultado abaixo é a leitura mais recente (a validação pode continuar evoluindo no worker).'}
-              </p>
-            )}
-            <ValidationCard validation={active} defaultExpanded={false} />
-          </div>
+        {isCpf && !addressReady && missingAddressFields.length > 0 && (
+          <p className="text-caption-1-regular text-text-secondary">
+            Preencha: {missingAddressFields.join(', ')}.
+          </p>
         )}
-      </CardContent>
-    </Card>
+        <div className="flex justify-end">
+          <Button
+            type="submit"
+            aria-label={running ? 'Iniciando validação…' : undefined}
+            disabled={running || !canSubmit}
+          >
+            {running ? <Spinner size="sm" aria-hidden className="text-text-white" /> : 'Iniciar validação'}
+          </Button>
+        </div>
+      </form>
+
+      {mutation.isError && (
+        <Alert
+          variant="error"
+          closable={false}
+          message={mutation.error instanceof Error ? mutation.error.message : 'Erro desconhecido'}
+        />
+      )}
+
+      {!stopped && active !== undefined && (
+        <ValidationProgress progress={active.progress ?? INITIAL_PROGRESS} validation={active} />
+      )}
+
+      {stopped && active !== undefined && (
+        <div className="space-y-3">
+          {active.progress != null && active.progress.status !== 'completed' && (
+            <ValidationProgress progress={active.progress} validation={active} compact />
+          )}
+          {active.status !== 'completed' && (
+            <p className="text-caption-1-regular text-text-secondary">
+              {hardTerminal(active)
+                ? `Validação terminou com status "${active.status}".`
+                : 'Acompanhamento encerrado; o resultado abaixo é a leitura mais recente (a validação pode continuar evoluindo no worker).'}
+            </p>
+          )}
+          <ValidationCard validation={active} defaultExpanded={false} />
+        </div>
+      )}
+    </div>
   )
 }

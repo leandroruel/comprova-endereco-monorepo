@@ -1,6 +1,5 @@
 import { useCallback, useRef, useState } from 'react'
-import { Badge, Button, Card, CardContent, CardHeader, CardTitle, Spinner } from '@/components/ui'
-import { cn } from '@/lib/utils'
+import { RiFileTextLine, RiPlayLine, RiUploadCloud2Line } from '@remixicon/react'
 import {
   debugNf3eQrCode,
   type DebugAddressDto,
@@ -9,7 +8,10 @@ import {
 } from '@/api/client'
 import { ExecutionTrace, TraceMetricsCard } from '@/components/trace'
 import type { SessionUser } from '@/api/auth'
-import { FileText, Play, Upload } from 'lucide-react'
+import { Badge } from '@/components/base/badges/badge'
+import { Button } from '@/components/base/buttons/button'
+import { Spinner } from '@/components/base/spinner/spinner'
+import { cx } from '@/utils/cx'
 
 const ACCEPTED_TYPES = ['application/pdf', 'image/jpeg', 'image/png']
 
@@ -23,22 +25,28 @@ const FIELD_LABELS: Record<Exclude<keyof DebugAddressDto, 'raw'>, string> = {
   cep: 'CEP',
 }
 
+const panelClassName =
+  'rounded-3xl border border-border-button-default bg-background-primary-default text-text-primary shadow-xs'
+const panelHeaderClassName = 'flex flex-col space-y-1.5 p-6'
+const panelTitleClassName = 'flex items-center gap-2 text-body-semibold text-text-primary'
+const fieldLabelClassName = 'text-caption-2-medium uppercase text-text-secondary'
+
 function DocumentPanel({ analysis }: { readonly analysis: DebugAnalysisDto }) {
   const statusColor = (status: string): string => {
     switch (status) {
       case 'completed':
       case 'analyzed':
       case 'extracted':
-        return 'bg-emerald-50 text-emerald-700 border-emerald-100'
+        return 'border-transparent bg-notification-success-background text-notification-success-foreground'
       case 'not_extracted':
-        return 'bg-amber-50 text-amber-700 border-amber-100'
+        return 'border-border-button-default bg-background-secondary-default text-text-secondary'
       case 'inconclusive':
-        return 'bg-blue-50 text-blue-700 border-blue-100'
+        return 'border-transparent bg-notification-information-background text-notification-information-foreground'
       case 'unsupported':
       case 'failed':
-        return 'bg-red-50 text-red-700 border-red-100'
+        return 'border-transparent bg-notification-error-background text-notification-error-foreground'
       default:
-        return 'bg-muted text-muted-foreground border-muted'
+        return 'border-border-button-default bg-background-secondary-default text-text-secondary'
     }
   }
 
@@ -56,38 +64,34 @@ function DocumentPanel({ analysis }: { readonly analysis: DebugAnalysisDto }) {
     analysis.provenance?.provider ?? (analysis.status === 'completed' || localTextRan ? 'local' : '—')
 
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="flex items-center gap-2">
-          <FileText className="h-4 w-4" />
+    <section className={panelClassName}>
+      <div className={panelHeaderClassName}>
+        <h2 className={panelTitleClassName}>
+          <RiFileTextLine className="size-4 text-foreground-icon-secondary" aria-hidden />
           Documento analisado
-        </CardTitle>
-      </CardHeader>
-      <CardContent className="space-y-3">
-        <div className="grid grid-cols-2 gap-4 text-xs">
+        </h2>
+      </div>
+      <div className="space-y-3 p-6 pt-0">
+        <div className="grid grid-cols-2 gap-4 text-caption-1-regular">
           <div>
-            <p className="text-[10px] uppercase tracking-wider text-muted-foreground">Status da análise</p>
-            <Badge variant="outline" className={statusColor(analysis.status)}>
-              {analysis.status}
-            </Badge>
+            <p className={fieldLabelClassName}>Status da análise</p>
+            <Badge className={statusColor(analysis.status)}>{analysis.status}</Badge>
           </div>
           <div>
-            <p className="text-[10px] uppercase tracking-wider text-muted-foreground">Status do documento</p>
-            <Badge variant="outline" className={statusColor(analysis.document.status)}>
-              {analysis.document.status}
-            </Badge>
+            <p className={fieldLabelClassName}>Status do documento</p>
+            <Badge className={statusColor(analysis.document.status)}>{analysis.document.status}</Badge>
           </div>
           <div>
-            <p className="text-[10px] uppercase tracking-wider text-muted-foreground">Tipo</p>
-            <span className="font-mono">{analysis.document.kind}</span>
+            <p className={fieldLabelClassName}>Tipo</p>
+            <span className="font-mono text-text-primary">{analysis.document.kind}</span>
           </div>
           <div>
-            <p className="text-[10px] uppercase tracking-wider text-muted-foreground">Vencimento / emissão</p>
-            <span className="font-mono">{analysis.document.issuedRaw ?? '—'}</span>
+            <p className={fieldLabelClassName}>Vencimento / emissão</p>
+            <span className="font-mono text-text-primary">{analysis.document.issuedRaw ?? '—'}</span>
           </div>
           <div>
-            <p className="text-[10px] uppercase tracking-wider text-muted-foreground">Fonte do texto</p>
-            <span className="font-mono">
+            <p className={fieldLabelClassName}>Fonte do texto</p>
+            <span className="font-mono text-text-primary">
               {textSource}
               {analysis.provenance?.fallback === true ? ' (fallback)' : ''}
               {analysis.provenance?.pages !== undefined ? ` · ${analysis.provenance.pages}p` : ''}
@@ -96,50 +100,48 @@ function DocumentPanel({ analysis }: { readonly analysis: DebugAnalysisDto }) {
         </div>
 
         <div>
-          <p className="text-[10px] uppercase tracking-wider text-muted-foreground">Titular</p>
+          <p className={fieldLabelClassName}>Titular</p>
           {analysis.holder.value !== null ? (
             <div className="space-y-0.5">
-              <p className="text-sm font-medium text-foreground">{analysis.holder.value.name ?? '—'}</p>
+              <p className="text-body-medium text-text-primary">{analysis.holder.value.name ?? '—'}</p>
               {analysis.holder.value.raw.length > 0 && (
-                <p className="font-mono text-[10px] text-muted-foreground">{analysis.holder.value.raw}</p>
+                <p className="font-mono text-caption-2-regular text-text-secondary">
+                  {analysis.holder.value.raw}
+                </p>
               )}
             </div>
           ) : (
-            <Badge variant="outline" className={statusColor(analysis.holder.status)}>
-              {analysis.holder.status}
-            </Badge>
+            <Badge className={statusColor(analysis.holder.status)}>{analysis.holder.status}</Badge>
           )}
         </div>
 
         <div>
-          <p className="text-[10px] uppercase tracking-wider text-muted-foreground">Endereço</p>
+          <p className={fieldLabelClassName}>Endereço</p>
           {address !== null ? (
             <div className="space-y-1">
-              <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-3">
+              <div className="grid grid-cols-2 gap-2 text-caption-1-regular sm:grid-cols-3">
                 {(Object.keys(FIELD_LABELS) as Array<keyof typeof FIELD_LABELS>).map((field) => (
                   <div key={field}>
-                    <p className="text-[10px] text-muted-foreground">{FIELD_LABELS[field]}</p>
-                    <span className="font-mono">{address[field] ?? '—'}</span>
+                    <p className="text-caption-2-regular text-text-secondary">{FIELD_LABELS[field]}</p>
+                    <span className="font-mono text-text-primary">{address[field] ?? '—'}</span>
                   </div>
                 ))}
               </div>
               {address.raw.length > 0 && (
-                <p className="font-mono text-[10px] text-muted-foreground">raw: {address.raw}</p>
+                <p className="font-mono text-caption-2-regular text-text-secondary">raw: {address.raw}</p>
               )}
             </div>
           ) : (
-            <Badge variant="outline" className={statusColor(analysis.address.status)}>
-              {analysis.address.status}
-            </Badge>
+            <Badge className={statusColor(analysis.address.status)}>{analysis.address.status}</Badge>
           )}
         </div>
 
         {analysis.limitations.length > 0 && (
           <div>
-            <p className="text-[10px] uppercase tracking-wider text-muted-foreground">Limitações</p>
+            <p className={fieldLabelClassName}>Limitações</p>
             <div className="flex flex-wrap gap-1">
               {analysis.limitations.map((limitation) => (
-                <Badge key={limitation} variant="outline" className="text-[10px]">
+                <Badge key={limitation} className="text-caption-2-semibold">
                   {limitation}
                 </Badge>
               ))}
@@ -149,10 +151,13 @@ function DocumentPanel({ analysis }: { readonly analysis: DebugAnalysisDto }) {
 
         {analysis.errorCodes.length > 0 && (
           <div>
-            <p className="text-[10px] uppercase tracking-wider text-muted-foreground">Códigos de erro</p>
+            <p className={fieldLabelClassName}>Códigos de erro</p>
             <div className="flex flex-wrap gap-1">
               {analysis.errorCodes.map((code) => (
-                <Badge key={code} variant="destructive" className="text-[10px]">
+                <Badge
+                  key={code}
+                  className="bg-notification-error-background text-caption-2-semibold text-notification-error-foreground"
+                >
                   {code}
                 </Badge>
               ))}
@@ -161,95 +166,101 @@ function DocumentPanel({ analysis }: { readonly analysis: DebugAnalysisDto }) {
         )}
 
         <div>
-          <p className="text-[10px] uppercase tracking-wider text-muted-foreground">Analisado em</p>
-          <span className="font-mono text-[10px]">{analysis.analyzedAt}</span>
+          <p className={fieldLabelClassName}>Analisado em</p>
+          <span dir="ltr" className="font-mono text-caption-2-regular text-text-primary">
+            {analysis.analyzedAt}
+          </span>
         </div>
-      </CardContent>
-    </Card>
+      </div>
+    </section>
   )
 }
 
 function ReferencePanel({ reference }: { readonly reference: DebugNf3eQrCodeResponse['reference'] }) {
   if (reference === null) {
     return (
-      <Card>
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2">
-            <FileText className="h-4 w-4" />
+      <section className={panelClassName}>
+        <div className={panelHeaderClassName}>
+          <h2 className={panelTitleClassName}>
+            <RiFileTextLine className="size-4 text-foreground-icon-secondary" aria-hidden />
             Referência fiscal extraída
-          </CardTitle>
-        </CardHeader>
-        <CardContent>
-          <p className="text-sm text-muted-foreground">Nenhuma referência fiscal extraída deste artefato.</p>
-        </CardContent>
-      </Card>
+          </h2>
+        </div>
+        <div className="p-6 pt-0">
+          <p className="text-body-regular text-text-secondary">
+            Nenhuma referência fiscal extraída deste artefato.
+          </p>
+        </div>
+      </section>
     )
   }
 
   const statusColor = (status: string): string => {
     switch (status) {
       case 'found':
-        return 'bg-emerald-50 text-emerald-700 border-emerald-100'
+        return 'border-transparent bg-notification-success-background text-notification-success-foreground'
       case 'not_found':
-        return 'bg-red-50 text-red-700 border-red-100'
+        return 'border-transparent bg-notification-error-background text-notification-error-foreground'
       case 'unsupported':
-        return 'bg-amber-50 text-amber-700 border-amber-100'
+        return 'border-border-button-default bg-background-secondary-default text-text-secondary'
       case 'inconclusive':
-        return 'bg-blue-50 text-blue-700 border-blue-100'
+        return 'border-transparent bg-notification-information-background text-notification-information-foreground'
       default:
-        return 'bg-muted text-muted-foreground border-muted'
+        return 'border-border-button-default bg-background-secondary-default text-text-secondary'
     }
   }
 
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="flex items-center gap-2">
-          <FileText className="h-4 w-4" />
+    <section className={panelClassName}>
+      <div className={panelHeaderClassName}>
+        <h2 className={panelTitleClassName}>
+          <RiFileTextLine className="size-4 text-foreground-icon-secondary" aria-hidden />
           Referência fiscal extraída
-        </CardTitle>
-      </CardHeader>
-      <CardContent className="space-y-3">
-        <div className="grid grid-cols-2 gap-4 text-xs">
+        </h2>
+      </div>
+      <div className="space-y-3 p-6 pt-0">
+        <div className="grid grid-cols-2 gap-4 text-caption-1-regular">
           <div>
-            <p className="text-[10px] uppercase tracking-wider text-muted-foreground">Status</p>
-            <Badge variant="outline" className={statusColor(reference.status)}>
-              {reference.status}
-            </Badge>
+            <p className={fieldLabelClassName}>Status</p>
+            <Badge className={statusColor(reference.status)}>{reference.status}</Badge>
           </div>
           <div>
-            <p className="text-[10px] uppercase tracking-wider text-muted-foreground">Método</p>
-            <span className="font-mono">{reference.method}</span>
+            <p className={fieldLabelClassName}>Método</p>
+            <span className="font-mono text-text-primary">{reference.method}</span>
           </div>
           <div>
-            <p className="text-[10px] uppercase tracking-wider text-muted-foreground">Fonte</p>
-            <span className="font-mono">{reference.source ?? '—'}</span>
+            <p className={fieldLabelClassName}>Fonte</p>
+            <span className="font-mono text-text-primary">{reference.source ?? '—'}</span>
           </div>
           <div>
-            <p className="text-[10px] uppercase tracking-wider text-muted-foreground">Autorizador</p>
-            <span className="font-mono">{reference.issuer ?? '—'}</span>
+            <p className={fieldLabelClassName}>Autorizador</p>
+            <span className="font-mono text-text-primary">{reference.issuer ?? '—'}</span>
           </div>
           <div>
-            <p className="text-[10px] uppercase tracking-wider text-muted-foreground">UF</p>
-            <span className="font-mono">{reference.uf ?? '—'}</span>
+            <p className={fieldLabelClassName}>UF</p>
+            <span className="font-mono text-text-primary">{reference.uf ?? '—'}</span>
           </div>
           <div>
-            <p className="text-[10px] uppercase tracking-wider text-muted-foreground">Document ID</p>
-            <span className="font-mono">{reference.documentId ?? '—'}</span>
+            <p className={fieldLabelClassName}>Document ID</p>
+            <span dir="ltr" className="font-mono text-text-primary">
+              {reference.documentId ?? '—'}
+            </span>
           </div>
         </div>
         {reference.url && (
           <div>
-            <p className="text-[10px] uppercase tracking-wider text-muted-foreground">URL do QR</p>
-            <span className="font-mono text-[10px] break-all text-muted-foreground">{reference.url}</span>
+            <p className={fieldLabelClassName}>URL do QR</p>
+            <span dir="ltr" className="break-all font-mono text-caption-2-regular text-text-secondary">
+              {reference.url}
+            </span>
           </div>
         )}
         {reference.limitations.length > 0 && (
           <div>
-            <p className="text-[10px] uppercase tracking-wider text-muted-foreground">Limitações</p>
+            <p className={fieldLabelClassName}>Limitações</p>
             <div className="flex flex-wrap gap-1">
               {reference.limitations.map((limitation) => (
-                <Badge key={limitation} variant="outline" className="text-[10px]">
+                <Badge key={limitation} className="text-caption-2-semibold">
                   {limitation}
                 </Badge>
               ))}
@@ -258,10 +269,13 @@ function ReferencePanel({ reference }: { readonly reference: DebugNf3eQrCodeResp
         )}
         {reference.errorCodes.length > 0 && (
           <div>
-            <p className="text-[10px] uppercase tracking-wider text-muted-foreground">Códigos de erro</p>
+            <p className={fieldLabelClassName}>Códigos de erro</p>
             <div className="flex flex-wrap gap-1">
               {reference.errorCodes.map((code) => (
-                <Badge key={code} variant="destructive" className="text-[10px]">
+                <Badge
+                  key={code}
+                  className="bg-notification-error-background text-caption-2-semibold text-notification-error-foreground"
+                >
                   {code}
                 </Badge>
               ))}
@@ -270,12 +284,14 @@ function ReferencePanel({ reference }: { readonly reference: DebugNf3eQrCodeResp
         )}
         {reference.fingerprint && (
           <div>
-            <p className="text-[10px] uppercase tracking-wider text-muted-foreground">Fingerprint</p>
-            <span className="font-mono text-[10px] truncate">{reference.fingerprint}</span>
+            <p className={fieldLabelClassName}>Fingerprint</p>
+            <span dir="ltr" className="truncate font-mono text-caption-2-regular text-text-primary">
+              {reference.fingerprint}
+            </span>
           </div>
         )}
-      </CardContent>
-    </Card>
+      </div>
+    </section>
   )
 }
 
@@ -330,37 +346,46 @@ export function DebugNf3eQrCodePage({
   return (
     <div className="mx-auto w-full max-w-7xl space-y-6">
       <div>
-        <h1 className="text-lg font-semibold tracking-tight">QRCode NF3e debugger</h1>
-        <p className="text-sm text-muted-foreground">
+        <h1 className="text-title-2-semibold text-text-primary">QRCode NF3e debugger</h1>
+        <p className="text-body-regular text-text-secondary">
           Envie um comprovante (PDF, JPEG ou PNG) e acompanhe cada passo da extração da referência fiscal
         </p>
       </div>
 
-      <Card>
-        <CardContent className="p-6">
+      <section className={panelClassName}>
+        <div className="p-6">
           <div
+            role="button"
+            tabIndex={0}
+            aria-label="Selecionar documento para análise"
             onDragOver={(e) => e.preventDefault()}
             onDragLeave={(e) => e.preventDefault()}
             onDrop={handleDrop}
-            className={cn(
-              'flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed py-12 text-center transition-colors',
+            className={cx(
+              'flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed py-12 text-center outline-none transition-colors focus-visible:ring-2 focus-visible:ring-border-focus-ring',
               isAccepted(file)
-                ? 'border-foreground/30 bg-muted/30 hover:border-foreground'
-                : 'border-border hover:border-foreground/30 hover:bg-muted/30',
+                ? 'border-border-button-active bg-background-secondary-default hover:border-border-button-hover'
+                : 'border-border-button-default hover:border-border-button-hover hover:bg-background-secondary-hover',
             )}
             onClick={() => fileRef.current?.click()}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault()
+                fileRef.current?.click()
+              }
+            }}
           >
             {uploading ? (
-              <div className="mb-3 h-6 w-6">
-                <Spinner />
+              <div className="mb-3">
+                <Spinner size="lg" aria-label="Processando documento" />
               </div>
             ) : (
-              <Upload className="mb-3 h-8 w-8 text-muted-foreground/40" />
+              <RiUploadCloud2Line className="mb-3 size-8 text-foreground-icon-quaternary" aria-hidden />
             )}
-            <p className="text-sm font-medium text-foreground">
+            <p className="text-body-medium text-text-primary">
               {uploading ? 'Processando…' : 'Arraste um documento aqui'}
             </p>
-            <p className="mt-1 text-xs text-muted-foreground">
+            <p className="mt-1 text-caption-1-regular text-text-secondary">
               {isAccepted(file) ? file?.name : 'ou clique para selecionar (.pdf, .jpg, .png)'}
             </p>
             <input
@@ -368,25 +393,35 @@ export function DebugNf3eQrCodePage({
               type="file"
               accept={ACCEPTED_TYPES.join(',')}
               className="hidden"
+              tabIndex={-1}
               onChange={(e) => {
                 const selected = e.target.files?.[0] ?? null
                 handleFile(selected)
               }}
             />
             {!isAccepted(file) && file && (
-              <p className="mt-2 text-sm text-red-500">
+              <p role="alert" className="mt-2 text-body-regular text-text-error-primary">
                 Tipo não suportado: {file.type}. Envie PDF, JPEG ou PNG.
               </p>
             )}
           </div>
           <div className="mt-4 flex items-center gap-3">
-            <Button disabled={uploading || !file || !isAccepted(file)} onClick={handleSubmit}>
-              {uploading ? <Play className="mr-2 h-3 w-3" /> : 'Analisar documento'}
+            <Button
+              aria-label="Analisar documento"
+              leadingIcon={uploading ? RiPlayLine : undefined}
+              disabled={uploading || !file || !isAccepted(file)}
+              onClick={handleSubmit}
+            >
+              {uploading ? undefined : 'Analisar documento'}
             </Button>
-            {error && <span className="flex-1 text-sm text-red-500">{error}</span>}
+            {error && (
+              <span role="alert" className="flex-1 text-body-regular text-text-error-primary">
+                {error}
+              </span>
+            )}
           </div>
-        </CardContent>
-      </Card>
+        </div>
+      </section>
 
       {uploading && <ExecutionTrace events={[]} loading />}
 
@@ -395,20 +430,20 @@ export function DebugNf3eQrCodePage({
           {response.analysis ? (
             <DocumentPanel analysis={response.analysis} />
           ) : (
-            <Card>
-              <CardHeader>
-                <CardTitle className="flex items-center gap-2">
-                  <FileText className="h-4 w-4" />
+            <section className={panelClassName}>
+              <div className={panelHeaderClassName}>
+                <h2 className={panelTitleClassName}>
+                  <RiFileTextLine className="size-4 text-foreground-icon-secondary" aria-hidden />
                   Documento analisado
-                </CardTitle>
-              </CardHeader>
-              <CardContent>
-                <p className="text-sm text-muted-foreground">
+                </h2>
+              </div>
+              <div className="p-6 pt-0">
+                <p className="text-body-regular text-text-secondary">
                   A análise completa não está disponível nesta resposta. O trace abaixo continua válido;
                   reinicie a API para carregar o contrato atual do analyzer.
                 </p>
-              </CardContent>
-            </Card>
+              </div>
+            </section>
           )}
           <ReferencePanel reference={response.reference} />
 

@@ -2,7 +2,7 @@
 
 import { useTemplateCopy } from '@/components/foundations/template-copy/template-copy'
 
-import { useEffect, useRef, useSyncExternalStore } from 'react'
+import { useRef, useSyncExternalStore } from 'react'
 import { flushSync } from 'react-dom'
 import { RiMoonLine, RiSunLine } from '@remixicon/react'
 import { Switch as AriaSwitch } from 'react-aria-components'
@@ -80,15 +80,6 @@ function installThemeTransitionStyle({ x, y }: ThemeTransitionOrigin, radius: nu
   `
   document.head.appendChild(style)
   return style
-}
-
-function storedTheme(): ThemeMode {
-  if (typeof window === 'undefined') return 'light'
-  try {
-    return window.localStorage.getItem(THEME_STORAGE_KEY) === 'dark' ? 'dark' : 'light'
-  } catch {
-    return 'light'
-  }
 }
 
 export function applyTheme(theme: ThemeMode, { persist = true }: { persist?: boolean } = {}) {
@@ -182,16 +173,8 @@ export function currentTheme(): ThemeMode {
 
 function subscribe(onStoreChange: () => void) {
   const onThemeChange = () => onStoreChange()
-  const onStorage = (event: StorageEvent) => {
-    if (event.key !== THEME_STORAGE_KEY) return
-    applyTheme(event.newValue === 'dark' ? 'dark' : 'light', { persist: false })
-  }
   window.addEventListener(THEME_CHANGE_EVENT, onThemeChange)
-  window.addEventListener('storage', onStorage)
-  return () => {
-    window.removeEventListener(THEME_CHANGE_EVENT, onThemeChange)
-    window.removeEventListener('storage', onStorage)
-  }
+  return () => window.removeEventListener(THEME_CHANGE_EVENT, onThemeChange)
 }
 
 export function useThemeMode(): ThemeMode {
@@ -228,12 +211,6 @@ export function ThemeToggle({
   const dark = theme === 'dark'
   const switchRef = useRef<HTMLLabelElement | null>(null)
   const pointerOriginRef = useRef<ThemeTransitionOrigin | null>(null)
-
-  // Makes the component self-contained in customer projects. BoardUI itself
-  // also runs the same lookup before hydration to avoid a first-paint flash.
-  useEffect(() => {
-    applyTheme(storedTheme(), { persist: false })
-  }, [])
 
   if (appearance === 'segmented' || appearance === 'sidebar-segmented' || appearance === 'glass-segmented') {
     const glass = appearance === 'glass-segmented'

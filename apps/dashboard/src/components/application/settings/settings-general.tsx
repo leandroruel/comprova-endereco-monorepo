@@ -3,6 +3,7 @@
 import { useTemplateCopy } from '@/components/foundations/template-copy/template-copy'
 
 import { useState } from 'react'
+import { Chip } from '@/components/base/badges/chip'
 import { Button } from '@/components/base/buttons/button'
 import { Select, SelectItem } from '@/components/base/select/select'
 import { Switch } from '@/components/base/switch/switch'
@@ -48,7 +49,7 @@ export function SettingsGeneral({ planArtSrc }: { planArtSrc?: string }) {
         <div aria-hidden className="absolute -top-[11px] start-[328px] size-[277px]">
           <PlanArtFlame src={planArtSrc} className="size-full object-cover" />
           {/* Fades into the card, whatever colour that is: the stops mix the
-              card's own token rather than a hardcoded #f7f7f7, which stayed
+              card's own token rather than a hardcoded literal, which stayed
               white and haloed the artwork in dark mode. Mixing toward 0% of
               the token instead of `transparent` also avoids the grey fringe
               sRGB interpolation gives when a colour fades to rgba(0,0,0,0). */}
@@ -66,9 +67,9 @@ export function SettingsGeneral({ planArtSrc }: { planArtSrc?: string }) {
 
         <div className="relative flex flex-col gap-2.5 py-3 pe-2.5 ps-3">
           <div className="flex flex-col gap-2">
-            <span className="inline-flex w-fit items-center rounded-md bg-background-tertiary-default px-1.5 py-0.5 text-body-2-medium text-text-secondary">
+            <Chip variant="caption" color="soft" className="w-fit">
               Current plan
-            </span>
+            </Chip>
             <div className="flex flex-col gap-0.5">
               <p className="text-headline-medium text-text-primary">Ultra $149/mo</p>
               <p className="text-body-2-regular text-text-secondary">

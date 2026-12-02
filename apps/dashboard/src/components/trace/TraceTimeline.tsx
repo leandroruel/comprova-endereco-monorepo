@@ -30,7 +30,7 @@ export function TraceTimeline({
               onSelect={() => onSelect(entry.index)}
             />
             {selectedIndex === entry.index && mobileDetail !== undefined && (
-              <li role="none" className="border-t border-border lg:hidden">
+              <li role="none" className="border-t border-separator-border lg:hidden">
                 {mobileDetail}
               </li>
             )}

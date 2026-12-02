@@ -1,7 +1,17 @@
 import { useRef, useState } from 'react'
-import { Braces, Check, ChevronDown, ChevronRight, Copy, Expand, Shrink, WrapText } from 'lucide-react'
-import { Button } from '@/components/ui'
-import { cn } from '@/lib/utils'
+import {
+  RiArrowDownSLine,
+  RiArrowRightSLine,
+  RiBracesLine,
+  RiCheckLine,
+  RiContractUpDownLine,
+  RiExpandUpDownLine,
+  RiFileCopyLine,
+  RiTextWrap,
+} from '@remixicon/react'
+import { Button } from '@/components/base/buttons/button'
+import { SegmentedControl, SegmentedControlItem } from '@/components/base/segmented-control/segmented-control'
+import { cx } from '@/utils/cx'
 import { copyText } from './meta'
 
 type JsonValue = unknown
@@ -38,11 +48,11 @@ const primitiveText = (value: JsonValue): string => {
 }
 
 const primitiveClass = (value: JsonValue): string => {
-  if (typeof value === 'string') return 'text-emerald-700'
-  if (value === null) return 'text-rose-700'
-  if (typeof value === 'number') return 'text-amber-700'
-  if (typeof value === 'boolean') return 'text-violet-700'
-  return 'text-foreground/70'
+  if (typeof value === 'string') return 'text-status-lime-text'
+  if (value === null) return 'text-status-rose-text'
+  if (typeof value === 'number') return 'text-status-yellow-text'
+  if (typeof value === 'boolean') return 'text-status-purple-text'
+  return 'text-text-secondary'
 }
 
 type TokenKind = 'plain' | 'key' | 'string' | 'number' | 'boolean' | 'null'
@@ -56,12 +66,12 @@ const TOKEN_PATTERN =
   /("(?:\\u[\da-fA-F]{4}|\\[^u]|[^\\"])*"\s*:|"(?:\\u[\da-fA-F]{4}|\\[^u]|[^\\"])*"|true|false|null|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/g
 
 const KIND_CLASS: Readonly<Record<TokenKind, string>> = {
-  plain: 'text-foreground/80',
-  key: 'text-sky-800',
-  string: 'text-emerald-700',
-  number: 'text-amber-700',
-  boolean: 'text-violet-700',
-  null: 'text-rose-700',
+  plain: 'text-text-secondary',
+  key: 'text-status-blue-text',
+  string: 'text-status-lime-text',
+  number: 'text-status-yellow-text',
+  boolean: 'text-status-purple-text',
+  null: 'text-status-rose-text',
 }
 
 const classify = (token: string): TokenKind => {
@@ -108,40 +118,37 @@ function JsonNode({
   return (
     <div>
       <div
-        className="flex items-start gap-1.5 py-0.5 font-mono text-[13px] leading-relaxed"
+        className="flex items-start gap-1.5 py-0.5 font-mono text-body-2-regular"
         style={{ paddingLeft: depth * 16 }}
       >
         {container ? (
-          <button
-            type="button"
+          <Button
+            iconOnly
+            variant="ghost"
+            size="xs"
+            leadingIcon={open ? RiArrowDownSLine : RiArrowRightSLine}
             onClick={() => onToggle(path)}
             aria-expanded={open}
             aria-label={`${open ? 'Recolher' : 'Expandir'} ${label ?? 'nó raiz'}`}
-            className="-ml-1 mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded text-foreground/60 transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            {open ? (
-              <ChevronDown className="h-3.5 w-3.5" aria-hidden />
-            ) : (
-              <ChevronRight className="h-3.5 w-3.5" aria-hidden />
-            )}
-          </button>
+            className="-ms-1 mt-0.5"
+          />
         ) : (
           <span aria-hidden className="mt-0.5 w-4 shrink-0" />
         )}
 
         {label !== null && (
           <>
-            <span className="shrink-0 text-sky-800">{label}</span>
-            <span className="shrink-0 text-foreground/50">:</span>
+            <span className="shrink-0 text-status-blue-text">{label}</span>
+            <span className="shrink-0 text-text-tertiary">:</span>
           </>
         )}
 
         {container ? (
-          <span className="text-foreground/70">
+          <span className="text-text-secondary">
             {Array.isArray(value) ? `[${entries.length}]` : `{${entries.length}}`}
           </span>
         ) : (
-          <span className={cn('break-all', primitiveClass(value))}>{primitiveText(value)}</span>
+          <span className={cx('break-all', primitiveClass(value))}>{primitiveText(value)}</span>
         )}
       </div>
 
@@ -211,108 +218,76 @@ export function JsonViewer({ value, initialExpansion = 'auto', className }: Json
   const linesWithNumbers = String(lines.length).length
 
   return (
-    <div className={cn('overflow-hidden rounded-lg border border-border bg-card', className)}>
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/40 px-3 py-2">
-        <div
-          role="group"
+    <div
+      className={cx(
+        'overflow-hidden rounded-xl border border-border-button-default bg-background-primary-default',
+        className,
+      )}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-separator-border bg-background-secondary-default px-3 py-2">
+        <SegmentedControl
           aria-label="Modo de visualização do JSON"
-          className="inline-flex rounded-md border border-border bg-card p-0.5"
+          selectedKeys={[view]}
+          onSelectionChange={(keys) => {
+            const next = Array.from(keys)[0]
+            if (next === 'tree' || next === 'raw') setView(next)
+          }}
         >
-          <button
-            type="button"
-            aria-pressed={view === 'tree'}
-            onClick={() => setView('tree')}
-            className={cn(
-              'inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-[13px] font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-              view === 'tree' ? 'bg-primary text-primary-foreground' : 'text-foreground/70 hover:bg-accent',
-            )}
-          >
-            <Braces className="h-3.5 w-3.5" aria-hidden />
+          <SegmentedControlItem id="tree" className="gap-1.5">
+            <RiBracesLine className="size-3.5" aria-hidden />
             Árvore
-          </button>
-          <button
-            type="button"
-            aria-pressed={view === 'raw'}
-            onClick={() => setView('raw')}
-            className={cn(
-              'inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-[13px] font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-              view === 'raw' ? 'bg-primary text-primary-foreground' : 'text-foreground/70 hover:bg-accent',
-            )}
-          >
-            <WrapText className="h-3.5 w-3.5" aria-hidden />
+          </SegmentedControlItem>
+          <SegmentedControlItem id="raw" className="gap-1.5">
+            <RiTextWrap className="size-3.5" aria-hidden />
             Bruto
-          </button>
-        </div>
+          </SegmentedControlItem>
+        </SegmentedControl>
 
         <div className="flex flex-wrap items-center gap-1">
           {view === 'tree' ? (
             <>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={expandAll}
-                className="h-7 px-2 text-[13px]"
-              >
-                <Expand className="mr-1 h-3.5 w-3.5" aria-hidden />
+              <Button variant="ghost" size="xs" onClick={expandAll} leadingIcon={RiExpandUpDownLine}>
                 Expandir JSON
               </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={collapseAll}
-                className="h-7 px-2 text-[13px]"
-              >
-                <Shrink className="mr-1 h-3.5 w-3.5" aria-hidden />
+              <Button variant="ghost" size="xs" onClick={collapseAll} leadingIcon={RiContractUpDownLine}>
                 Recolher JSON
               </Button>
             </>
           ) : (
             <Button
-              type="button"
               variant="ghost"
-              size="sm"
+              size="xs"
               aria-pressed={wrap}
               onClick={() => setWrap((current) => !current)}
-              className="h-7 px-2 text-[13px]"
+              leadingIcon={RiTextWrap}
             >
-              <WrapText className="mr-1 h-3.5 w-3.5" aria-hidden />
               Quebrar linha
             </Button>
           )}
           {view === 'raw' && (
             <Button
-              type="button"
               variant="ghost"
-              size="sm"
+              size="xs"
               aria-pressed={showLineNumbers}
               onClick={() => setShowLineNumbers((current) => !current)}
-              className="h-7 px-2 text-[13px]"
             >
               Números
             </Button>
           )}
           <Button
-            type="button"
-            variant="outline"
-            size="sm"
+            variant="secondary"
+            size="xs"
             onClick={() => void handleCopy()}
             aria-label="Copiar JSON"
-            className="h-7 px-2 text-[13px]"
+            leadingIcon={copyState === 'copied' ? RiCheckLine : RiFileCopyLine}
           >
-            {copyState === 'copied' ? (
-              <Check className="mr-1 h-3.5 w-3.5 text-emerald-700" aria-hidden />
-            ) : (
-              <Copy className="mr-1 h-3.5 w-3.5" aria-hidden />
-            )}
             {copyState === 'copied' ? 'Copiado' : copyState === 'failed' ? 'Falhou' : 'Copiar'}
           </Button>
         </div>
       </div>
 
       {view === 'tree' ? (
-        <div className="p-3">
+        <div className="p-3" dir="ltr">
           <JsonNode
             label={null}
             value={value}
@@ -323,21 +298,23 @@ export function JsonViewer({ value, initialExpansion = 'auto', className }: Json
           />
         </div>
       ) : (
-        <div className={cn('bg-muted/20', wrap ? 'overflow-x-hidden' : 'overflow-x-auto')}>
-          <pre className="min-w-full p-4 font-mono text-[13px] leading-[1.6]">
+        <div
+          className={cx('bg-background-secondary-default', wrap ? 'overflow-x-hidden' : 'overflow-x-auto')}
+        >
+          <pre className="min-w-full p-4 font-mono text-body-2-regular" dir="ltr">
             <code>
               {lines.map((line, index) => (
                 <span key={index} className="flex">
                   {showLineNumbers && (
                     <span
                       aria-hidden
-                      className="mr-3 inline-block shrink-0 select-none text-right text-foreground/40"
+                      className="me-3 inline-block shrink-0 text-end text-text-placeholder select-none"
                       style={{ width: `${linesWithNumbers}ch` }}
                     >
                       {index + 1}
                     </span>
                   )}
-                  <span className={cn('flex-1', wrap ? 'whitespace-pre-wrap break-words' : 'whitespace-pre')}>
+                  <span className={cx('flex-1', wrap ? 'whitespace-pre-wrap break-words' : 'whitespace-pre')}>
                     {tokenizeLine(line).map((token, tokenIndex) => (
                       <span key={tokenIndex} className={KIND_CLASS[token.kind]}>
                         {token.text}

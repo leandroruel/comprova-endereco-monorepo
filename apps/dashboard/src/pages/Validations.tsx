@@ -1,51 +1,66 @@
-import { useState } from 'react'
+import { useRef, useState, type ChangeEvent, type ComponentType } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import {
+  RiAddLine,
+  RiCheckboxCircleLine,
+  RiCloseCircleLine,
+  RiFileUploadLine,
+  RiGroupLine,
+  RiPulseLine,
+  RiSearchLine,
+  RiTimerLine,
+} from '@remixicon/react'
 import { createValidation, getStats, uploadEvidence, type ValidationDto } from '@/api/client'
 import { type SessionUser } from '@/api/auth'
 import { ValidationCard } from '@/components/validation-card'
 import { ConsoleFixedBottom } from '@/components/console/console-fixed-bottom'
-import { Button, Card, CardContent, Input, Spinner } from '@/components/ui'
-import { Tabs, TabList, Tab, TabPanel } from '@/components/base/tabs/tabs'
+import { Alert } from '@/components/base/alert/alert'
 import { useAlerts } from '@/components/base/alert/alert-context'
-import { Activity, CheckCircle2, FileUp, Search, Timer, Users, XCircle } from 'lucide-react'
+import { Chip } from '@/components/base/badges/chip'
+import { Button } from '@/components/base/buttons/button'
+import { CloseButton } from '@/components/base/buttons/close-button'
+import { Input } from '@/components/base/input/input'
+import { Spinner } from '@/components/base/spinner/spinner'
+import { Tabs, TabList, Tab, TabPanel } from '@/components/base/tabs/tabs'
 import { cx } from '@/utils/cx'
 
 function StatCard({
-  icon,
+  icon: Icon,
   label,
   value,
   sub,
   accent,
 }: {
-  icon: React.ReactNode
+  icon: ComponentType<{ className?: string; 'aria-hidden'?: 'true' | 'false' | boolean }>
   label: string
   value: string
   sub?: string
   accent?: string
 }) {
   return (
-    <Card>
-      <CardContent className="p-4">
-        <div className="flex items-center gap-3">
-          <div
-            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${accent ?? 'bg-muted'}`}
-          >
-            {icon}
-          </div>
-          <div className="min-w-0 flex-1">
-            <p className="text-[10px] font-medium uppercase tracking-wider text-muted-foreground">{label}</p>
-            <p className="font-mono text-2xl font-bold tabular-nums leading-tight text-foreground">{value}</p>
-            {sub && <p className="mt-0.5 text-[11px] text-muted-foreground">{sub}</p>}
-          </div>
+    <div className="rounded-3xl border border-border-button-default bg-background-primary-default p-4 text-text-primary shadow-xs">
+      <div className="flex items-center gap-3">
+        <div
+          className={cx(
+            'flex size-9 shrink-0 items-center justify-center rounded-lg bg-background-secondary-default text-foreground-icon-secondary',
+            accent,
+          )}
+        >
+          <Icon className="size-4" aria-hidden />
         </div>
-      </CardContent>
-    </Card>
+        <div className="min-w-0 flex-1">
+          <p className="text-caption-2-medium uppercase text-text-tertiary">{label}</p>
+          <p className="font-mono text-title-1-bold tabular-nums text-text-primary">{value}</p>
+          {sub && <p className="mt-0.5 text-caption-2-regular text-text-secondary">{sub}</p>}
+        </div>
+      </div>
+    </div>
   )
 }
 
 export default function Validations({
   user,
-  onNavigate,
+  onNavigate: _onNavigate,
 }: {
   user?: SessionUser
   onNavigate?: (page: string) => void
@@ -54,6 +69,7 @@ export default function Validations({
   const [file, setFile] = useState<File | null>(null)
   const [history, setHistory] = useState<ValidationDto[]>([])
   const [activeValidation, setActiveValidation] = useState<ValidationDto | null>(null)
+  const fileInputRef = useRef<HTMLInputElement>(null)
   const queryClient = useQueryClient()
   const { add } = useAlerts()
 
@@ -108,8 +124,8 @@ export default function Validations({
 
   if (!user) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-background">
-        <Spinner />
+      <div className="flex min-h-screen items-center justify-center bg-background-full">
+        <Spinner aria-label="Carregando" />
       </div>
     )
   }
@@ -125,7 +141,7 @@ export default function Validations({
 
   const apiStatus = stats.isLoading ? 'checking' : 'online'
 
-  const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileSelect = (e: ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0]
     if (f) setFile(f)
   }
@@ -135,32 +151,35 @@ export default function Validations({
       {/* Header */}
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-lg font-semibold tracking-tight">Validação de endereço</h1>
-          <p className="text-sm text-muted-foreground">
+          <h1 className="text-title-3-semibold text-text-primary">Validação de endereço</h1>
+          <p className="text-body-regular text-text-secondary">
             Verificação de CNPJ/CPF contra múltiplas fontes de evidência oficiais
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <span
-            className={cx(
-              'inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium',
-              apiStatus === 'online'
-                ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                : apiStatus === 'checking'
-                  ? 'bg-muted text-muted-foreground border border-border-button-default'
-                  : 'bg-red-50 text-red-800 border border-red-200',
-            )}
+          <Chip
+            variant="caption"
+            color={apiStatus === 'online' ? 'lime' : apiStatus === 'checking' ? 'soft' : 'rose'}
+            className="gap-1 rounded-full"
           >
             <span
-              className={`h-1.5 w-1.5 rounded-full ${apiStatus === 'online' ? 'bg-emerald-500 animate-pulse' : apiStatus === 'checking' ? 'bg-muted-foreground animate-pulse' : 'bg-red-500'}`}
+              className={cx(
+                'size-1.5 rounded-full',
+                apiStatus === 'online'
+                  ? 'animate-pulse bg-notification-success-foreground'
+                  : apiStatus === 'checking'
+                    ? 'animate-pulse bg-text-secondary'
+                    : 'bg-notification-error-foreground',
+              )}
               aria-hidden
             />
             API Receita:{' '}
             {apiStatus === 'online' ? 'Online' : apiStatus === 'checking' ? 'Verificando…' : 'Offline'}
-          </span>
+          </Chip>
           <Button
-            variant="outline"
-            size="sm"
+            variant="secondary"
+            size="small"
+            leadingIcon={RiAddLine}
             onClick={() => {
               setDocument('')
               setFile(null)
@@ -168,7 +187,6 @@ export default function Validations({
             }}
             disabled={simpleMutation.isPending || completeMutation.isPending}
           >
-            <XCircle className="size-3.5 mr-1.5" aria-hidden />
             Novo
           </Button>
         </div>
@@ -177,41 +195,41 @@ export default function Validations({
       {/* Stats */}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <StatCard
-          icon={<Activity className="h-4 w-4 text-foreground/60" />}
+          icon={RiPulseLine}
           label="Consultas Totais"
           value={stats.isLoading ? '—' : String(s?.total ?? 0)}
           sub={s ? `${uniqueDocs} doc${uniqueDocs === 1 ? '' : 's'} · ${s.completed} completas` : undefined}
         />
         <StatCard
-          icon={<Users className="h-4 w-4 text-blue-600" />}
+          icon={RiGroupLine}
           label="Documentos Únicos"
           value={stats.isLoading ? '—' : `${uniqueDocs}`}
           sub={`${cnpjCount + cpfCount} CNPJ/CPF`}
-          accent="bg-blue-50"
+          accent="bg-status-blue-background text-status-blue-text"
         />
         <StatCard
-          icon={<CheckCircle2 className="h-4 w-4 text-emerald-600" />}
+          icon={RiCheckboxCircleLine}
           label="Bem Sucedidas"
           value={stats.isLoading ? '—' : String(confirmedCount)}
           sub={s && s.total > 0 ? `${((confirmedCount / s.total) * 100).toFixed(0)}% do total` : undefined}
-          accent="bg-emerald-50"
+          accent="bg-notification-success-background text-notification-success-foreground"
         />
         <StatCard
-          icon={<XCircle className="h-4 w-4 text-red-600" />}
+          icon={RiCloseCircleLine}
           label="Não Sucedidas"
           value={stats.isLoading ? '—' : String(unsuccessful)}
           sub={s && s.total > 0 ? `${((unsuccessful / s.total) * 100).toFixed(0)}% do total` : undefined}
-          accent="bg-red-50"
+          accent="bg-notification-error-background text-notification-error-foreground"
         />
       </div>
 
       {/* Tabs */}
       <Tabs defaultValue="simple">
         <TabList className="w-full grid grid-cols-2">
-          <Tab value="simple" key="simple" className="flex-1 py-2.5 text-sm font-medium">
+          <Tab value="simple" key="simple" className="flex-1 justify-center py-2.5">
             Validação Simples
           </Tab>
-          <Tab value="complete" key="complete" className="flex-1 py-2.5 text-sm font-medium">
+          <Tab value="complete" key="complete" className="flex-1 justify-center py-2.5">
             Validação Completa + NF3e
           </Tab>
         </TabList>
@@ -219,98 +237,98 @@ export default function Validations({
         {/* Validação Simples */}
         <TabPanel value="simple" key="simple" className="mt-4">
           <div className="space-y-4">
-            <Card>
-              <CardContent className="p-5">
-                <form
-                  className="flex flex-col gap-3"
-                  onSubmit={(e) => {
-                    e.preventDefault()
-                    if (document.trim()) simpleMutation.mutate()
-                  }}
-                >
-                  <div className="relative flex-1">
-                    <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-                    <Input
-                      placeholder="CNPJ ou CPF — ex: 33.986.733/0001-04"
-                      value={document}
-                      onChange={(e) => setDocument(e.target.value)}
-                      className="pl-9 font-mono text-sm"
-                    />
-                  </div>
-                  <div className="flex items-end gap-3">
-                    <Button
-                      type="submit"
-                      disabled={simpleMutation.isPending || !document.trim()}
-                      className="px-6 py-2.5"
-                    >
-                      {simpleMutation.isPending ? <Spinner /> : 'Validar'}
-                    </Button>
-                  </div>
-                </form>
-                {simpleMutation.isError && (
-                  <p className="mt-2 text-sm text-destructive" role="alert">
-                    {simpleMutation.error instanceof Error
-                      ? simpleMutation.error.message
-                      : 'Erro desconhecido'}
-                  </p>
-                )}
-              </CardContent>
-            </Card>
+            <div className="rounded-3xl border border-border-button-default bg-background-primary-default p-5 text-text-primary shadow-xs">
+              <form
+                className="flex flex-col gap-3"
+                onSubmit={(e) => {
+                  e.preventDefault()
+                  if (document.trim()) simpleMutation.mutate()
+                }}
+              >
+                <Input
+                  aria-label="CNPJ ou CPF"
+                  placeholder="CNPJ ou CPF — ex: 33.986.733/0001-04"
+                  value={document}
+                  onChange={setDocument}
+                  leadingIcon={RiSearchLine}
+                  inputClassName="font-mono"
+                  className="flex-1"
+                />
+                <div className="flex items-end gap-3">
+                  <Button
+                    type="submit"
+                    aria-label={simpleMutation.isPending ? 'Validando…' : undefined}
+                    disabled={simpleMutation.isPending || !document.trim()}
+                  >
+                    {simpleMutation.isPending ? (
+                      <Spinner size="sm" aria-hidden className="text-text-white" />
+                    ) : (
+                      'Validar'
+                    )}
+                  </Button>
+                </div>
+              </form>
+              {simpleMutation.isError && (
+                <Alert
+                  variant="error"
+                  closable={false}
+                  className="mt-2"
+                  message={
+                    simpleMutation.error instanceof Error ? simpleMutation.error.message : 'Erro desconhecido'
+                  }
+                />
+              )}
+            </div>
 
             {/* Resultado da Validação - full width abaixo do formulário */}
             {activeValidation && (
-              <Card>
-                <CardContent className="p-5">
-                  <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-4">
-                    Resultado da Validação
-                  </h3>
-                  <div className="space-y-3">
-                    <div className="flex items-center gap-2">
-                      <span
-                        className={cx(
-                          activeValidation.verdict === 'CONFIRMED_COMMERCIAL'
-                            ? 'bg-emerald-100 text-emerald-800'
-                            : 'bg-red-100 text-red-800',
-                          'inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium',
-                        )}
-                      >
-                        {activeValidation.verdict === 'CONFIRMED_COMMERCIAL' ? (
-                          <CheckCircle2 className="size-3.5" />
-                        ) : (
-                          <XCircle className="size-3.5" />
-                        )}
-                        {activeValidation.verdict}
-                      </span>
-                      <span className="text-xs font-mono text-muted-foreground">
-                        {activeValidation.score?.toFixed(3) ?? '—'}
-                      </span>
+              <div className="rounded-3xl border border-border-button-default bg-background-primary-default p-5 text-text-primary shadow-xs">
+                <h3 className="mb-4 text-caption-1-semibold uppercase text-text-tertiary">
+                  Resultado da Validação
+                </h3>
+                <div className="space-y-3">
+                  <div className="flex items-center gap-2">
+                    <Chip
+                      variant="caption"
+                      color={activeValidation.verdict === 'CONFIRMED_COMMERCIAL' ? 'lime' : 'rose'}
+                      className="gap-1 rounded-full"
+                    >
+                      {activeValidation.verdict === 'CONFIRMED_COMMERCIAL' ? (
+                        <RiCheckboxCircleLine className="size-3.5" aria-hidden />
+                      ) : (
+                        <RiCloseCircleLine className="size-3.5" aria-hidden />
+                      )}
+                      {activeValidation.verdict}
+                    </Chip>
+                    <span className="font-mono text-caption-1-regular text-text-secondary">
+                      {activeValidation.score?.toFixed(3) ?? '—'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    <div className="rounded-lg bg-background-secondary-default p-2">
+                      <p className="text-caption-2-regular uppercase text-text-secondary">Confiança</p>
+                      <p className="text-body-medium text-text-primary">
+                        {activeValidation.confidence?.toFixed(2) ?? '—'}
+                      </p>
                     </div>
-                    <div className="grid grid-cols-3 gap-2">
-                      <div className="bg-muted/50 p-2 rounded">
-                        <p className="text-[10px] text-muted-foreground uppercase">Confiança</p>
-                        <p className="text-sm font-medium">
-                          {activeValidation.confidence?.toFixed(2) ?? '—'}
-                        </p>
-                      </div>
-                      <div className="bg-muted/50 p-2 rounded">
-                        <p className="text-[10px] text-muted-foreground uppercase">Score</p>
-                        <p className="text-sm font-medium">{activeValidation.score?.toFixed(3) ?? '—'}</p>
-                      </div>
-                      <div className="bg-muted/50 p-2 rounded">
-                        <p className="text-[10px] text-muted-foreground uppercase">Status</p>
-                        <p className="text-sm font-medium">{activeValidation.status}</p>
-                      </div>
+                    <div className="rounded-lg bg-background-secondary-default p-2">
+                      <p className="text-caption-2-regular uppercase text-text-secondary">Score</p>
+                      <p className="text-body-medium text-text-primary">
+                        {activeValidation.score?.toFixed(3) ?? '—'}
+                      </p>
+                    </div>
+                    <div className="rounded-lg bg-background-secondary-default p-2">
+                      <p className="text-caption-2-regular uppercase text-text-secondary">Status</p>
+                      <p className="text-body-medium text-text-primary">{activeValidation.status}</p>
                     </div>
                   </div>
-                </CardContent>
-              </Card>
+                </div>
+              </div>
             )}
 
             {history.length > 0 && (
               <div className="mt-4">
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-3">
-                  Histórico
-                </h3>
+                <h3 className="mb-3 text-caption-1-semibold uppercase text-text-tertiary">Histórico</h3>
                 {history.map((validation, index) => (
                   <ValidationCard
                     key={validation.validation_id}
@@ -327,108 +345,112 @@ export default function Validations({
         <TabPanel value="complete" key="complete" className="mt-4">
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
             <div className="col-span-2">
-              <Card>
-                <CardContent className="p-5">
-                  <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-4">
-                    Validação Completa com Comprovante NF3e
-                  </h3>
-                  <p className="text-sm text-muted-foreground mb-6">
-                    Anexe um comprovante (PDF ou imagem) com QR Code NF3e. A referência fiscal é extraída
-                    automaticamente pelo backend.
-                  </p>
-                  <form
-                    className="space-y-4"
-                    onSubmit={(e) => {
-                      e.preventDefault()
-                      if (document.trim()) completeMutation.mutate()
-                    }}
+              <div className="rounded-3xl border border-border-button-default bg-background-primary-default p-5 text-text-primary shadow-xs">
+                <h3 className="mb-4 text-caption-1-semibold uppercase text-text-tertiary">
+                  Validação Completa com Comprovante NF3e
+                </h3>
+                <p className="mb-6 text-body-regular text-text-secondary">
+                  Anexe um comprovante (PDF ou imagem) com QR Code NF3e. A referência fiscal é extraída
+                  automaticamente pelo backend.
+                </p>
+                <form
+                  className="space-y-4"
+                  onSubmit={(e) => {
+                    e.preventDefault()
+                    if (document.trim()) completeMutation.mutate()
+                  }}
+                >
+                  <Input
+                    aria-label="CNPJ ou CPF do destinatário"
+                    placeholder="CNPJ ou CPF do destinatário"
+                    value={document}
+                    onChange={setDocument}
+                    leadingIcon={RiSearchLine}
+                    inputClassName="font-mono"
+                  />
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    aria-label="Anexar comprovante"
+                    accept="application/pdf,image/png,image/jpeg"
+                    className="sr-only"
+                    tabIndex={-1}
+                    onChange={handleFileSelect}
+                  />
+                  <Button
+                    variant="secondary"
+                    leadingIcon={RiFileUploadLine}
+                    onClick={() => fileInputRef.current?.click()}
                   >
-                    <div className="relative flex-1">
-                      <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-                      <Input
-                        placeholder="CNPJ ou CPF do destinatário"
-                        value={document}
-                        onChange={(e) => setDocument(e.target.value)}
-                        className="pl-9 font-mono text-sm"
-                      />
-                    </div>
-                    <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-input px-3 py-2 text-xs font-medium text-muted-foreground hover:bg-accent">
-                      <FileUp className="h-3 w-3" aria-hidden />
-                      <span>{file?.name || 'Anexar comprovante (PDF/imagem)'}</span>
-                      <input
-                        type="file"
-                        accept="application/pdf,image/png,image/jpeg"
-                        className="sr-only"
-                        onChange={(e) => {
-                          const f = e.target.files?.[0]
-                          if (f) setFile(f)
+                    {file?.name || 'Anexar comprovante (PDF/imagem)'}
+                  </Button>
+                  {file && (
+                    <div className="mt-2 flex items-center gap-2 rounded-xl border border-border-button-default bg-status-yellow-background p-2 text-status-yellow-text">
+                      <RiFileUploadLine className="size-4 shrink-0" aria-hidden />
+                      <span className="text-caption-1-regular">
+                        {file.name} ({file.size} bytes)
+                      </span>
+                      <CloseButton
+                        size="sm"
+                        className="ms-auto"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          setFile(null)
                         }}
+                        aria-label="Remover arquivo"
                       />
-                    </label>
-                    {file && (
-                      <div className="flex items-center gap-2 bg-amber-50 p-2 rounded border border-amber-200 mt-2">
-                        <FileUp className="size-4 text-amber-600" aria-hidden />
-                        <span className="text-xs text-amber-800">
-                          {file.name} ({file.size} bytes)
-                        </span>
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            setFile(null)
-                          }}
-                          className="ml-auto p-1 hover:bg-amber-200 rounded text-amber-600"
-                          aria-label="Remover arquivo"
-                        >
-                          <XCircle className="size-3.5" aria-hidden />
-                        </button>
-                      </div>
-                    )}
-                    <div className="flex justify-end">
-                      <Button
-                        type="submit"
-                        disabled={completeMutation.isPending || !document.trim()}
-                        className="px-6 py-2.5"
-                      >
-                        {completeMutation.isPending ? <Spinner /> : 'Validar'}
-                      </Button>
                     </div>
-                  </form>
-                  {completeMutation.isError && (
-                    <p className="mt-2 text-sm text-destructive" role="alert">
-                      {completeMutation.error instanceof Error
-                        ? completeMutation.error.message
-                        : 'Erro desconhecido'}
-                    </p>
                   )}
-                </CardContent>
-              </Card>
+                  <div className="flex justify-end">
+                    <Button
+                      type="submit"
+                      aria-label={completeMutation.isPending ? 'Validando…' : undefined}
+                      disabled={completeMutation.isPending || !document.trim()}
+                    >
+                      {completeMutation.isPending ? (
+                        <Spinner size="sm" aria-hidden className="text-text-white" />
+                      ) : (
+                        'Validar'
+                      )}
+                    </Button>
+                  </div>
+                </form>
+                {completeMutation.isError && (
+                  <Alert
+                    variant="error"
+                    closable={false}
+                    className="mt-2"
+                    message={
+                      completeMutation.error instanceof Error
+                        ? completeMutation.error.message
+                        : 'Erro desconhecido'
+                    }
+                  />
+                )}
+              </div>
             </div>
             <div className="col-span-1">
-              <Card>
-                <CardContent className="p-5">
-                  <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-4">
-                    Histórico de Consultas
-                  </h3>
-                  {history.length === 0 && (
-                    <div className="flex flex-col items-center justify-center py-10 text-center">
-                      <Timer className="mb-2 h-6 w-6 text-muted-foreground/30" />
-                      <p className="text-xs font-medium text-muted-foreground">
-                        Nenhuma validação registrada
-                      </p>
-                      <p className="mt-1 text-[10px] text-muted-foreground/70">
-                        Execute uma validação para ver o histórico
-                      </p>
-                    </div>
-                  )}
-                  {history.map((validation, index) => (
-                    <ValidationCard
-                      key={validation.validation_id}
-                      validation={validation}
-                      defaultCollapsed={index > 0}
-                    />
-                  ))}
-                </CardContent>
-              </Card>
+              <div className="rounded-3xl border border-border-button-default bg-background-primary-default p-5 text-text-primary shadow-xs">
+                <h3 className="mb-4 text-caption-1-semibold uppercase text-text-tertiary">
+                  Histórico de Consultas
+                </h3>
+                {history.length === 0 && (
+                  <div className="flex flex-col items-center justify-center py-10 text-center">
+                    <RiTimerLine className="mb-2 size-6 text-foreground-icon-quaternary" aria-hidden />
+                    <p className="text-caption-1-medium text-text-secondary">Nenhuma validação registrada</p>
+                    <p className="mt-1 text-caption-2-regular text-text-tertiary">
+                      Execute uma validação para ver o histórico
+                    </p>
+                  </div>
+                )}
+                {history.map((validation, index) => (
+                  <ValidationCard
+                    key={validation.validation_id}
+                    validation={validation}
+                    defaultCollapsed={index > 0}
+                  />
+                ))}
+              </div>
             </div>
           </div>
         </TabPanel>

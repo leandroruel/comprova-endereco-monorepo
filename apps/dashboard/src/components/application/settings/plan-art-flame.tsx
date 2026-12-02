@@ -160,7 +160,7 @@ function paintFallbackArt(size: number): HTMLCanvasElement | null {
   if (!ctx) return null
 
   const styles = getComputedStyle(document.documentElement)
-  const token = (name: string, fallback: string) => styles.getPropertyValue(name).trim() || fallback
+  const token = (name: string) => styles.getPropertyValue(name).trim() || 'transparent'
 
   // Soft-edged discs, matching the DOM fallback's positions and 70% alpha.
   // A radial gradient rather than ctx.filter = blur(): Safari leaves the
@@ -177,12 +177,12 @@ function paintFallbackArt(size: number): HTMLCanvasElement | null {
     ctx.fill()
   }
 
-  ctx.fillStyle = token('--color-background-tertiary-default', '#ebebeb')
+  ctx.fillStyle = token('--color-background-tertiary-default')
   ctx.fillRect(0, 0, size, size)
   ctx.globalAlpha = 0.7
-  blob(size * 0.125, size * 0.125, size * 0.42, token('--color-blue-400', '#3392ff'))
-  blob(size * 0.83, size * 0.58, size * 0.38, token('--color-lime-400', '#9ae600'))
-  blob(size * 0.5, size * 0.95, size * 0.42, token('--color-orange-400', '#ff8904'))
+  blob(size * 0.125, size * 0.125, size * 0.42, token('--color-chart-6'))
+  blob(size * 0.83, size * 0.58, size * 0.38, token('--color-chart-2'))
+  blob(size * 0.5, size * 0.95, size * 0.42, token('--color-chart-8'))
   ctx.globalAlpha = 1
 
   return canvas
@@ -318,9 +318,9 @@ export function PlanArtFlame({ src, className }: { src?: string; className?: str
   if (failed) {
     return (
       <div aria-hidden className={cx('relative overflow-hidden bg-background-tertiary-default', className)}>
-        <span className="absolute -top-1/4 -left-1/4 size-3/4 rounded-full bg-blue-400/70 blur-2xl" />
-        <span className="absolute top-1/4 right-0 size-2/3 rounded-full bg-lime-400/70 blur-2xl" />
-        <span className="absolute right-1/4 -bottom-1/4 size-3/4 rounded-full bg-orange-400/70 blur-2xl" />
+        <span className="absolute -top-1/4 -left-1/4 size-3/4 rounded-full bg-chart-6/70 blur-2xl" />
+        <span className="absolute top-1/4 right-0 size-2/3 rounded-full bg-chart-2/70 blur-2xl" />
+        <span className="absolute right-1/4 -bottom-1/4 size-3/4 rounded-full bg-chart-8/70 blur-2xl" />
       </div>
     )
   }

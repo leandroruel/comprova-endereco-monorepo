@@ -1,15 +1,10 @@
 'use client'
 
-import { useDirection } from '@/components/foundations/direction/direction'
 import { useEffect, useRef, useState, type ComponentType } from 'react'
-import { createPortal } from 'react-dom'
-import {
-  RiCheckboxCircleFill,
-  RiCloseLine,
-  RiLockPasswordLine,
-  RiPaletteLine,
-  RiSchoolLine,
-} from '@remixicon/react'
+import { RiCheckboxCircleFill, RiLockPasswordLine, RiPaletteLine, RiSchoolLine } from '@remixicon/react'
+import { CloseButton } from '@/components/base/buttons/close-button'
+import { Modal } from '@/components/base/modal/modal'
+import { ScrollFade, useScrollFade } from '@/components/foundations/scroll-fade/scroll-fade'
 import { cx } from '@/utils/cx'
 import { SettingsAppearance } from './settings-appearance'
 import { SettingsProfile } from './settings-profile'
@@ -70,20 +65,13 @@ const PAGE_TITLES: Record<SettingsPage, string> = {
 }
 
 export function SettingsModal({ isOpen, onClose, defaultPage = 'profile' }: SettingsModalProps) {
-  const direction = useDirection()
   const [page, setPage] = useState<SettingsPage>(defaultPage)
+  const contentRef = useRef<HTMLDivElement>(null)
+  const { reset: resetContentFade, ...contentFade } = useScrollFade()
+  const { reset: resetNavFade, ...navFade } = useScrollFade()
 
-  // Mount/visible two-phase state so both the enter and the exit play the
-  // full fade + blur + scale transition before the DOM goes away.
-  const [mounted, setMounted] = useState(false)
-  const [visible, setVisible] = useState(false)
-  const unmountTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const panelRef = useRef<HTMLDivElement>(null)
-
-  // "Saved" toast — floats half-out of the panel's bottom edge for ~2s
-  // whenever a profile field commits a change (Enter / blur). Three phases
-  // so the motion is directional: it rises in from below ("hidden" starting
-  // offset) and keeps drifting upward while fading out ("leaving" offset).
+  // "Saved" toast — floats above the panel's bottom edge for ~2s whenever a
+  // profile field commits a change (Enter / blur).
   const [savedPhase, setSavedPhase] = useState<'hidden' | 'shown' | 'leaving'>('hidden')
   const savedTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const showSavedToast = () => {
@@ -91,100 +79,44 @@ export function SettingsModal({ isOpen, onClose, defaultPage = 'profile' }: Sett
     setSavedPhase('shown')
     savedTimer.current = setTimeout(() => {
       setSavedPhase('leaving')
-      // Reset to the below-the-edge start once the fade-out finished, so the
-      // next save rises in from the bottom again (invisible: opacity 0 → 0).
       savedTimer.current = setTimeout(() => setSavedPhase('hidden'), 220)
     }, 2000)
   }
 
-  // Top fade over the scrolling page so rows dissolve under the title row
-  // instead of cutting sharply (same recipe as the medical alerts feed).
-  const [contentScrolled, setContentScrolled] = useState(false)
-
   useEffect(() => {
     if (isOpen) {
-      if (unmountTimer.current) clearTimeout(unmountTimer.current)
       setPage(defaultPage)
-      setMounted(true)
-      // Double rAF: the panel must commit its hidden state before the
-      // transition to visible starts, or the browser skips the animation.
-      requestAnimationFrame(() => requestAnimationFrame(() => setVisible(true)))
-    } else {
-      setVisible(false)
       setSavedPhase('hidden')
-      unmountTimer.current = setTimeout(() => setMounted(false), 320)
+      resetContentFade()
+      resetNavFade()
     }
-    return () => {
-      if (unmountTimer.current) clearTimeout(unmountTimer.current)
+  }, [isOpen, defaultPage, resetContentFade, resetNavFade])
+
+  useEffect(
+    () => () => {
       if (savedTimer.current) clearTimeout(savedTimer.current)
-    }
-  }, [isOpen])
+    },
+    [],
+  )
 
-  // Escape closes; focus moves into the dialog on open.
-  useEffect(() => {
-    if (!isOpen) return
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose()
-    }
-    document.addEventListener('keydown', onKeyDown)
-    panelRef.current?.focus()
-    return () => document.removeEventListener('keydown', onKeyDown)
-  }, [isOpen, onClose])
-
-  if (!mounted || typeof document === 'undefined') return null
-
-  return createPortal(
-    <div
-      dir={direction}
-      className="fixed inset-0 z-100 flex items-center justify-center p-4"
-      role="presentation"
+  return (
+    <Modal
+      isOpen={isOpen}
+      onOpenChange={(open) => {
+        if (!open) onClose()
+      }}
+      size="xl"
+      aria-label="Settings"
+      overlayClassName="[&>div:last-child]:max-w-[871px]"
+      className="h-[614px] max-h-[calc(100dvh-32px)] w-full gap-0 py-0"
     >
-      {/* Backdrop — dark-mode modal reference uses black at 70%. */}
-      <button
-        type="button"
-        aria-label="Close settings"
-        tabIndex={-1}
-        onClick={onClose}
-        className={cx(
-          'absolute inset-0 cursor-default bg-black/70 transition-opacity duration-300 ease-out',
-          visible ? 'opacity-100' : 'opacity-0',
-        )}
-      />
-
-      {/* Animated wrapper — carries the open/close transition for the panel
-          AND the saved toast, which straddles the panel's bottom edge and so
-          must live outside the panel's overflow-clip. */}
-      <div
-        className={cx(
-          'relative',
-          // Kept light on purpose: an 8px blur over the full 871×614 panel
-          // forces a huge re-filter every frame of the scale-down, which is
-          // what made the close stutter. 4px + GPU promotion stays smooth.
-          'transform-gpu transition-[opacity,transform,filter] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] will-change-[opacity,transform,filter]',
-          visible ? 'scale-100 opacity-100 blur-0' : 'scale-[0.85] opacity-0 blur-[4px]',
-        )}
-      >
-        {/* Panel */}
-        <div
-          ref={panelRef}
-          role="dialog"
-          aria-modal="true"
-          aria-label="Settings"
-          tabIndex={-1}
-          className={cx(
-            'relative flex h-[614px] max-h-[calc(100dvh-32px)] w-[871px] max-w-[calc(100vw-32px)]',
-            // overflow-CLIP, not hidden: hidden boxes are still programmatically
-            // scrollable, so focusing a switch's hidden input in a row clipped
-            // by the inner scroller made the browser scroll-reveal it through
-            // the panel too — shifting the whole modal content up with no way
-            // back. clip forbids scrolling outright.
-            'overflow-clip rounded-3xl bg-background-full shadow-xs outline-none',
-          )}
-        >
-          {/* Nav rail — the board-team dropdown group/item recipe */}
+      <div className="flex min-h-0 flex-1">
+        {/* Nav rail — the board-team dropdown group/item recipe */}
+        <div className="relative w-14 shrink-0 border-e border-separator-border bg-background-secondary-default sm:w-48 lg:w-60">
           <nav
             aria-label="Settings sections"
-            className="flex w-14 shrink-0 flex-col gap-5 overflow-y-auto border-e border-separator-border bg-background-secondary-default p-2.5 sm:w-48 lg:w-60"
+            onScroll={navFade.onScroll}
+            className="flex h-full flex-col gap-5 overflow-y-auto p-2.5"
           >
             {NAV_GROUPS.map((group) => (
               <div key={group.label} className="flex w-full flex-col gap-1.5 pt-1">
@@ -194,21 +126,25 @@ export function SettingsModal({ isOpen, onClose, defaultPage = 'profile' }: Sett
                 <div className="flex w-full flex-col gap-1">
                   {group.items.map((item) => {
                     const selected = item.page !== undefined && item.page === page
+                    const Icon = item.icon
                     return (
+                      // Plain <button>, not the ghost Button variant: ghost is
+                      // the accent-tinted action style (accent-100 background /
+                      // accent-700 label), while the settings rail is a neutral
+                      // navigation list. This is the official settings-modal
+                      // row recipe, so the rail stays neutral in light and dark.
                       <button
                         key={`${group.label}:${item.label}`}
                         type="button"
                         aria-label={item.label}
                         title={item.label}
                         aria-current={selected ? 'page' : undefined}
-                        onClick={
-                          item.page
-                            ? () => {
-                                setPage(item.page!)
-                                setContentScrolled(false)
-                              }
-                            : undefined
-                        }
+                        onClick={() => {
+                          if (!item.page) return
+                          setPage(item.page)
+                          if (contentRef.current) contentRef.current.scrollTop = 0
+                          resetContentFade()
+                        }}
                         className={cx(
                           'flex w-full cursor-pointer items-center gap-2 rounded-2lg p-2 text-start',
                           'outline-none transition-colors duration-150 ease focus-visible:ring-2 focus-visible:ring-border-focus-ring',
@@ -217,7 +153,7 @@ export function SettingsModal({ isOpen, onClose, defaultPage = 'profile' }: Sett
                             : 'hover:bg-background-secondary-hover/60',
                         )}
                       >
-                        <item.icon className="size-5 shrink-0 text-foreground-icon-secondary" aria-hidden />
+                        <Icon className="size-5 shrink-0 text-foreground-icon-secondary" aria-hidden />
                         <span
                           className={cx(
                             'hidden truncate text-body-medium sm:block',
@@ -233,70 +169,49 @@ export function SettingsModal({ isOpen, onClose, defaultPage = 'profile' }: Sett
               </div>
             ))}
           </nav>
+          <ScrollFade progress={navFade.progress} surfaceClassName="from-background-secondary-default" />
+        </div>
 
-          {/* Content pane — fixed title row, scrollable page below */}
-          <div className="flex min-w-0 flex-1 flex-col">
-            <div className={cx('flex shrink-0 items-center justify-between px-8 pt-8 pb-3')}>
-              <h2 className="text-title-3-medium text-text-primary">{PAGE_TITLES[page]}</h2>
-              <button
-                type="button"
-                aria-label="Close settings"
-                onClick={onClose}
-                className={cx(
-                  'flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full',
-                  'bg-background-tertiary-default text-foreground-icon-secondary',
-                  'transition-colors duration-150 ease hover:bg-background-tertiary-hover',
-                  'outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring',
-                )}
-              >
-                <RiCloseLine className="size-4" aria-hidden />
-              </button>
+        {/* Content pane — fixed title row, scrollable page below */}
+        <div className="flex min-w-0 flex-1 flex-col">
+          <div className="flex shrink-0 items-center justify-between px-8 pt-8 pb-3">
+            <h2 className="text-title-3-medium text-text-primary">{PAGE_TITLES[page]}</h2>
+            <CloseButton size="sm" aria-label="Close settings" onClick={onClose} />
+          </div>
+          <div className="relative min-h-0 flex-1">
+            <div
+              ref={contentRef}
+              className="h-full overflow-y-auto px-8 pb-8"
+              onScroll={contentFade.onScroll}
+            >
+              {page === 'profile' ? (
+                <SettingsProfile onSaved={showSavedToast} />
+              ) : page === 'security' ? (
+                <SettingsSecurity />
+              ) : (
+                <SettingsAppearance />
+              )}
             </div>
-            <div className="relative min-h-0 flex-1">
-              <div
-                className="h-full overflow-y-auto px-8 pb-8"
-                onScroll={(e) => setContentScrolled(e.currentTarget.scrollTop > 0)}
-              >
-                {page === 'profile' ? (
-                  <SettingsProfile onSaved={showSavedToast} />
-                ) : page === 'security' ? (
-                  <SettingsSecurity />
-                ) : (
-                  <SettingsAppearance />
-                )}
-              </div>
-              {/* Progressive top fade — eases in once the page is scrolled so
-                content dissolves under the title row instead of hard-cutting. */}
-              <div
-                aria-hidden
-                className={cx(
-                  'pointer-events-none absolute inset-x-0 top-0 h-10 bg-linear-to-b from-background-primary-default to-transparent',
-                  'transition-opacity duration-200 ease-out',
-                  contentScrolled ? 'opacity-100' : 'opacity-0',
-                )}
-              />
-            </div>
+            <ScrollFade progress={contentFade.progress} surfaceClassName="from-background-full" />
           </div>
         </div>
-
-        {/* Saved toast — straddles the panel's bottom edge, half in / half out. */}
-        <div
-          aria-live="polite"
-          className={cx(
-            'pointer-events-none absolute bottom-0 left-1/2 z-10 flex -translate-x-1/2 items-center gap-1',
-            'rounded-full border border-border-button-default bg-background-primary-default py-1 pe-2.5 ps-1.5 shadow-dropdown',
-            'transition-[opacity,transform,filter] duration-200 ease-out',
-            savedPhase === 'shown' && 'translate-y-1/2 opacity-100 scale-100 blur-0',
-            // Starts below the resting spot, rises in; keeps drifting up on exit.
-            savedPhase === 'hidden' && 'translate-y-[calc(50%+12px)] opacity-0 scale-90 blur-[2px]',
-            savedPhase === 'leaving' && 'translate-y-[calc(50%-10px)] opacity-0 scale-90 blur-[2px]',
-          )}
-        >
-          <RiCheckboxCircleFill className="size-4 shrink-0 text-lime-600" aria-hidden />
-          <span className="text-body-2-medium whitespace-nowrap text-text-primary">Saved</span>
-        </div>
       </div>
-    </div>,
-    document.body,
+
+      {/* Saved toast — rises above the panel's bottom edge after a save. */}
+      <div
+        aria-live="polite"
+        className={cx(
+          'pointer-events-none absolute bottom-4 left-1/2 z-10 flex -translate-x-1/2 items-center gap-1',
+          'rounded-full border border-border-button-default bg-background-primary-default py-1 ps-1.5 pe-2.5 shadow-dropdown',
+          'transition-[opacity,transform,filter] duration-200 ease-out',
+          savedPhase === 'shown' && 'translate-y-0 scale-100 opacity-100 blur-0',
+          savedPhase === 'hidden' && 'translate-y-3 scale-90 opacity-0 blur-[2px]',
+          savedPhase === 'leaving' && '-translate-y-2.5 scale-90 opacity-0 blur-[2px]',
+        )}
+      >
+        <RiCheckboxCircleFill className="size-4 shrink-0 text-notification-success-foreground" aria-hidden />
+        <span className="text-body-2-medium whitespace-nowrap text-text-primary">Saved</span>
+      </div>
+    </Modal>
   )
 }
