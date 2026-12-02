@@ -96,74 +96,46 @@ def test_ready_verifica_idioma_configurado(monkeypatch) -> None:
 # ---------------------------------------------------------------------------
 
 def test_warmup_executa_ocr_real(monkeypatch) -> None:
-    """Warmup bem-sucedido deve marcar parser_warmed = True e executar OCR real."""
+    """Warmup usa o OCR do parser sem reabrir o PDF temporário."""
     from document_intelligence.schemas import (
         DocumentInfo,
         ParseResponse,
         ProcessingMetadata,
     )
 
-    ocr_lines_called = []
+    parse_calls = []
 
     def fake_build_warmup_pdf():
         return b"%PDF-1.4\n1 0 obj\n<< >>\nendobj\ntrailer\n<< >>\n%%EOF"
 
     def fake_build_parse_response(path, document_id, size_bytes=0):
+        import os
+
+        parse_calls.append(path)
+        # Reproduz a falha do Render: uma segunda abertura do PDF falharia
+        # mesmo depois de o parser ter concluído o OCR com sucesso.
+        os.unlink(path)
         return ParseResponse(
             document_id=document_id,
             status="completed",
             document=DocumentInfo(
                 mime_type="application/pdf", page_count=1, size_bytes=0
             ),
-            content={"text": "ok", "markdown": "ok"},
+            content={"text": "texto reconhecido", "markdown": "texto reconhecido"},
             pages=[],
             metadata=ProcessingMetadata(
                 processor_version="5.3.4", processing_time_ms=1
             ),
         )
 
-    def fake_render_page_to_image(path, page_number, dpi=200, output_path=None):
-        import tempfile, os
-
-        fd, tmp_path = tempfile.mkstemp(suffix=".png")
-        os.close(fd)
-        return tmp_path, 800, 1100
-
-    def fake_ocr_image(
-        image_path, lang="por", page_width_px=None, page_height_px=None, dpi=200
-    ):
-        from document_intelligence.ocr import OcrLine
-
-        ocr_lines_called.append(True)
-        return [
-            OcrLine(
-                text="texto reconhecido",
-                x1=10,
-                y1=10,
-                x2=100,
-                y2=30,
-                confidence=90,
-                word_count=2,
-            )
-        ]
-
-    # Patch nos modulos de origem (importados dentro de _warmup)
     monkeypatch.setattr(
         "document_intelligence.warmup.build_warmup_pdf", fake_build_warmup_pdf
     )
     monkeypatch.setattr(main, "build_parse_response", fake_build_parse_response)
-    monkeypatch.setattr(
-        "document_intelligence.ocr.render_page_to_image", fake_render_page_to_image
-    )
-    monkeypatch.setattr(
-        "document_intelligence.ocr.ocr_image", fake_ocr_image
-    )
     monkeypatch.setattr(main.settings, "warmup", True)
-    monkeypatch.setattr(main.settings, "ocr_dpi", 200)
 
     main.parser_warmed = False
 
-    # Executa o warmup diretamente (síncrono, via _run_warmup que define parser_warmed).
     import asyncio
 
     async def run_warmup():
@@ -172,12 +144,11 @@ def test_warmup_executa_ocr_real(monkeypatch) -> None:
     asyncio.run(run_warmup())
 
     assert main.parser_warmed is True
-    assert len(ocr_lines_called) == 1
+    assert len(parse_calls) == 1
 
 
 def test_warmup_ocr_vazio_nao_marca_aquecido(monkeypatch) -> None:
     """Warmup com OCR vazio deve falhar e nao marcar parser_warmed."""
-    from document_intelligence.ocr import OcrLine
     from document_intelligence.schemas import (
         DocumentInfo,
         ParseResponse,
@@ -194,35 +165,45 @@ def test_warmup_ocr_vazio_nao_marca_aquecido(monkeypatch) -> None:
             document=DocumentInfo(
                 mime_type="application/pdf", page_count=1, size_bytes=0
             ),
-            content={"text": "ok", "markdown": "ok"},
+            content={"text": "", "markdown": ""},
             pages=[],
             metadata=ProcessingMetadata(
                 processor_version="5.3.4", processing_time_ms=1
             ),
         )
 
-    def fake_render_page_to_image(path, page_number, dpi=200, output_path=None):
-        import tempfile, os
+    monkeypatch.setattr(
+        "document_intelligence.warmup.build_warmup_pdf", fake_build_warmup_pdf
+    )
+    monkeypatch.setattr(main, "build_parse_response", fake_build_parse_response)
+    monkeypatch.setattr(main.settings, "warmup", True)
 
-        fd, tmp_path = tempfile.mkstemp(suffix=".png")
-        os.close(fd)
-        return tmp_path, 800, 1100
+    main.parser_warmed = False
 
-    def fake_ocr_image_vazio(
-        image_path, lang="por", page_width_px=None, page_height_px=None, dpi=200
-    ):
-        return []  # Sem texto reconhecido
+    # _warmup levanta excecao diretamente (nao eh engolida por _run_warmup).
+    try:
+        main._warmup()
+        assert False, "Deveria ter levantado exceção"
+    except RuntimeError:
+        pass
+
+    assert main.parser_warmed is False
+
+
+def test_warmup_tesseract_indisponivel_nao_marca_aquecido(monkeypatch) -> None:
+    """Warmup com Tesseract indisponível deve falhar e nao marcar parser_warmed."""
+    from document_intelligence.ocr import TesseractNotAvailableError
+
+    def fake_build_warmup_pdf():
+        return b"%PDF-1.4\n1 0 obj\n<< >>\nendobj\ntrailer\n<< >>\n%%EOF"
+
+    def fake_build_parse_response(path, document_id, size_bytes=0):
+        raise TesseractNotAvailableError("idioma nao disponível")
 
     monkeypatch.setattr(
         "document_intelligence.warmup.build_warmup_pdf", fake_build_warmup_pdf
     )
     monkeypatch.setattr(main, "build_parse_response", fake_build_parse_response)
-    monkeypatch.setattr(
-        "document_intelligence.ocr.render_page_to_image", fake_render_page_to_image
-    )
-    monkeypatch.setattr(
-        "document_intelligence.ocr.ocr_image", fake_ocr_image_vazio
-    )
     monkeypatch.setattr(main.settings, "warmup", True)
     monkeypatch.setattr(main.settings, "ocr_dpi", 200)
 
@@ -241,114 +222,17 @@ def test_warmup_ocr_vazio_nao_marca_aquecido(monkeypatch) -> None:
 def test_warmup_tesseract_indisponivel_nao_marca_aquecido(monkeypatch) -> None:
     """Warmup com Tesseract indisponível deve falhar e nao marcar parser_warmed."""
     from document_intelligence.ocr import TesseractNotAvailableError
-    from document_intelligence.schemas import (
-        DocumentInfo,
-        ParseResponse,
-        ProcessingMetadata,
-    )
 
     def fake_build_warmup_pdf():
         return b"%PDF-1.4\n1 0 obj\n<< >>\nendobj\ntrailer\n<< >>\n%%EOF"
 
     def fake_build_parse_response(path, document_id, size_bytes=0):
-        return ParseResponse(
-            document_id=document_id,
-            status="completed",
-            document=DocumentInfo(
-                mime_type="application/pdf", page_count=1, size_bytes=0
-            ),
-            content={"text": "ok", "markdown": "ok"},
-            pages=[],
-            metadata=ProcessingMetadata(
-                processor_version="5.3.4", processing_time_ms=1
-            ),
-        )
-
-    def fake_render_page_to_image(path, page_number, dpi=200, output_path=None):
-        import tempfile, os
-
-        fd, tmp_path = tempfile.mkstemp(suffix=".png")
-        os.close(fd)
-        return tmp_path, 800, 1100
-
-    def fake_ocr_image_erro(
-        image_path, lang="por", page_width_px=None, page_height_px=None, dpi=200
-    ):
         raise TesseractNotAvailableError("idioma nao disponível")
 
     monkeypatch.setattr(
         "document_intelligence.warmup.build_warmup_pdf", fake_build_warmup_pdf
     )
     monkeypatch.setattr(main, "build_parse_response", fake_build_parse_response)
-    monkeypatch.setattr(
-        "document_intelligence.ocr.render_page_to_image", fake_render_page_to_image
-    )
-    monkeypatch.setattr(
-        "document_intelligence.ocr.ocr_image", fake_ocr_image_erro
-    )
-    monkeypatch.setattr(main.settings, "warmup", True)
-    monkeypatch.setattr(main.settings, "ocr_dpi", 200)
-
-    main.parser_warmed = False
-
-    # _warmup levanta excecao diretamente (nao eh engolida por _run_warmup).
-    try:
-        main._warmup()
-        assert False, "Deveria ter levantado exceção"
-    except RuntimeError:
-        pass
-
-    assert main.parser_warmed is False
-
-
-def test_warmup_tesseract_indisponivel_nao_marca_aquecido(monkeypatch) -> None:
-    """Warmup com Tesseract indisponível deve falhar e nao marcar parser_warmed."""
-    from document_intelligence.ocr import TesseractNotAvailableError
-    from document_intelligence.schemas import (
-        DocumentInfo,
-        ParseResponse,
-        ProcessingMetadata,
-    )
-
-    def fake_build_warmup_pdf():
-        return b"%PDF-1.4\n1 0 obj\n<< >>\nendobj\ntrailer\n<< >>\n%%EOF"
-
-    def fake_build_parse_response(path, document_id, size_bytes=0):
-        return ParseResponse(
-            document_id=document_id,
-            status="completed",
-            document=DocumentInfo(
-                mime_type="application/pdf", page_count=1, size_bytes=0
-            ),
-            content={"text": "ok", "markdown": "ok"},
-            pages=[],
-            metadata=ProcessingMetadata(
-                processor_version="5.3.4", processing_time_ms=1
-            ),
-        )
-
-    def fake_render_page_to_image(path, page_number, dpi=200, output_path=None):
-        import tempfile, os
-
-        fd, tmp_path = tempfile.mkstemp(suffix=".png")
-        os.close(fd)
-        return tmp_path, 800, 1100
-
-    def fake_ocr_image_erro(
-        image_path, lang="por", page_width_px=None, page_height_px=None, dpi=200
-    ):
-        raise TesseractNotAvailableError("idioma nao disponível")
-
-    monkeypatch.setattr(
-        "document_intelligence.warmup.build_warmup_pdf", fake_build_warmup_pdf
-    )
-    monkeypatch.setattr(main, "build_parse_response", fake_build_parse_response)
-    monkeypatch.setattr(
-        "document_intelligence.ocr.render_page_to_image", fake_render_page_to_image
-    )
-    monkeypatch.setattr(
-        "document_intelligence.ocr.ocr_image", fake_ocr_image_erro
-    )
     monkeypatch.setattr(main.settings, "warmup", True)
     monkeypatch.setattr(main.settings, "ocr_dpi", 200)
 
@@ -382,6 +266,7 @@ def test_warmup_agendado_apenas_quando_warmup_true(monkeypatch) -> None:
         return b"%PDF-1.4\n1 0 obj\n<< >>\nendobj\ntrailer\n<< >>\n%%EOF"
 
     def fake_build_parse_response(path, document_id, size_bytes=0):
+        warmup_chamado.append(True)
         return ParseResponse(
             document_id=document_id,
             status="completed",
@@ -395,42 +280,10 @@ def test_warmup_agendado_apenas_quando_warmup_true(monkeypatch) -> None:
             ),
         )
 
-    def fake_render_page_to_image(path, page_number, dpi=200, output_path=None):
-        import tempfile, os
-
-        fd, tmp_path = tempfile.mkstemp(suffix=".png")
-        os.close(fd)
-        return tmp_path, 800, 1100
-
-    def fake_ocr_image(
-        image_path, lang="por", page_width_px=None, page_height_px=None, dpi=200
-    ):
-        from document_intelligence.ocr import OcrLine
-
-        warmup_chamado.append(True)
-        return [
-            OcrLine(
-                text="texto reconhecido",
-                x1=10,
-                y1=10,
-                x2=100,
-                y2=30,
-                confidence=90,
-                word_count=2,
-            )
-        ]
-
     monkeypatch.setattr(
         "document_intelligence.warmup.build_warmup_pdf", fake_build_warmup_pdf
     )
     monkeypatch.setattr(main, "build_parse_response", fake_build_parse_response)
-    monkeypatch.setattr(
-        "document_intelligence.ocr.render_page_to_image", fake_render_page_to_image
-    )
-    monkeypatch.setattr(
-        "document_intelligence.ocr.ocr_image", fake_ocr_image
-    )
-    monkeypatch.setattr(main.settings, "ocr_dpi", 200)
 
     # Teste 1: DI_WARMUP=true → executa warmup
     monkeypatch.setattr(main.settings, "warmup", True)

@@ -159,9 +159,6 @@ def _warmup() -> None:
     do Tesseract; o warmup só eh considerado concluido se o OCR retornar
     texto reconhecido.
     """
-    import os
-
-    from .ocr import ocr_image, render_page_to_image
     from .security import temporary_pdf_path
     from .warmup import build_warmup_pdf
 
@@ -171,34 +168,18 @@ def _warmup() -> None:
         with temporary_pdf_path(
             build_warmup_pdf(), prefix="di-warmup-", dir=settings.temp_dir
         ) as path:
+            # O PDF sintético não tem camada textual, portanto este parser já
+            # executa o OCR real. Não reabra o arquivo para repetir o trabalho:
+            # além de redundante, uma segunda abertura pode falhar em runtime.
             response = build_parse_response(path, "warmup", size_bytes=0)
             if response.status != "completed":
-                raise RuntimeError(
-                    f"aquecimento falhou: {response.error_code}"
-                )
+                raise RuntimeError(f"aquecimento falhou: {response.error_code}")
 
-            # Exercita o caminho de OCR do Tesseract: renderiza a pagina e
-            # executa OCR para garantir que o binario e o idioma estejam prontos.
-            img_path, width_px, height_px = render_page_to_image(
-                path, 1, dpi=settings.ocr_dpi
-            )
-            try:
-                lines = ocr_image(
-                    img_path,
-                    lang=settings.ocr_lang,
-                    page_width_px=width_px,
-                    page_height_px=height_px,
-                    dpi=settings.ocr_dpi,
+            text = response.content.get("text")
+            if not isinstance(text, str) or not text.strip():
+                raise RuntimeError(
+                    "aquecimento falhou: OCR nao retornou texto reconhecido"
                 )
-                if not lines:
-                    raise RuntimeError(
-                        "aquecimento falhou: OCR nao retornou texto reconhecido"
-                    )
-            finally:
-                try:
-                    os.unlink(img_path)
-                except FileNotFoundError:
-                    pass
         logger.info(
             "pipeline_ocr_aquecido",
             duracao_ms=int((time.perf_counter() - start) * 1000),
