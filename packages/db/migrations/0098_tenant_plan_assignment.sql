@@ -154,7 +154,8 @@ DECLARE
     v_plan RECORD;
 BEGIN
     -- SECURITY: verifica se a sessão pertence ao tenant que está sendo alterado
-    IF app_tenant_id() IS NOT NULL AND app_tenant_id() != p_tenant_id THEN
+    -- Usa IS DISTINCT FROM para tratar corretamente NULL (sessão sem tenant)
+    IF app_tenant_id() IS DISTINCT FROM p_tenant_id THEN
         RAISE EXCEPTION 'Acesso negado: sessão não pertence ao tenant %', p_tenant_id;
     END IF;
 
