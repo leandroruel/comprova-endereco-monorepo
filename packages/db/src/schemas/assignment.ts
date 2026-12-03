@@ -1,13 +1,4 @@
-import {
-  index,
-  pgEnum,
-  pgTable,
-  text,
-  timestamp,
-  uuid,
-  bigint,
-  jsonb,
-} from 'drizzle-orm/pg-core'
+import { index, pgEnum, pgTable, text, timestamp, uuid, bigint, jsonb } from 'drizzle-orm/pg-core'
 import { tenant } from './tenancy.js'
 import { billingPlan } from './billing.js'
 import { tenantSubscription } from './billing.js'
