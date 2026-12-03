@@ -188,10 +188,10 @@ export default function OrganizationsPage({
         format: (value) => <StatusBadge status={String(value)} />,
       },
       {
-        key: 'plan',
-        header: 'Plano atual',
+        key: 'assignedPlan',
+        header: 'Plano atribuído',
         width: 160,
-        format: (value) => (value as OrganizationRow['plan'])?.name ?? 'Sem plano',
+        format: (value) => (value as OrganizationRow['assignedPlan'])?.name ?? 'Sem plano atribuído',
       },
       {
         key: 'subscriptionStatus',

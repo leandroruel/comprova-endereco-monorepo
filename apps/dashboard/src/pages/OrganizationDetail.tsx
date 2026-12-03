@@ -16,6 +16,7 @@ import { Button } from '@/components/base/buttons/button'
 import { Select, SelectItem } from '@/components/base/select/select'
 import { Spinner } from '@/components/base/spinner/spinner'
 import { cx } from '@/utils/cx'
+import { PlanAssignmentSection } from './plan-assignment-section'
 
 const SUBSCRIPTION_LABELS: Record<AdminSubscriptionStatus, string> = {
   incomplete: 'Incompleta',
@@ -303,7 +304,7 @@ export default function OrganizationDetailPage({
   }
 
   const detail = query.data as AdminOrganizationDetailResponse
-  const { organization, subscription, usage: currentUsage, finance, members } = detail
+  const { organization, assignment, subscription, usage: currentUsage, finance, members } = detail
   const usage = usagePeriod === 'current' ? currentUsage : usageQuery.data?.usage
 
   return (
@@ -373,7 +374,13 @@ export default function OrganizationDetailPage({
         </div>
       </Section>
 
-      <Section title="Plano e assinatura">
+      <PlanAssignmentSection
+        tenantId={organization.tenantId}
+        assignment={assignment}
+        subscriptionStatus={subscription?.status ?? null}
+      />
+
+      <Section title="Assinatura">
         {subscription === null ? (
           <div className="rounded-xl border border-border-button-default bg-background-secondary-default p-4 text-body-regular text-text-secondary">
             Esta organização não possui assinatura. A contratação não faz parte desta etapa.
