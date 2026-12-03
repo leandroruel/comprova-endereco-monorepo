@@ -13,6 +13,11 @@ SET application_name = 'comprova-migrations';
 -- o plano, etc.
 
 -- ============================================================================
+-- Extensão necessária para GiST uuid equality
+-- ============================================================================
+CREATE EXTENSION IF NOT EXISTS btree_gist;
+
+-- ============================================================================
 -- Tabela tenant_plan_assignment
 -- ============================================================================
 CREATE TABLE IF NOT EXISTS tenant_plan_assignment (
@@ -51,8 +56,10 @@ CREATE TABLE IF NOT EXISTS tenant_plan_assignment (
     updated_at timestamptz NOT NULL DEFAULT now(),
 
     -- Constraint: apenas UMA atribuição vigente por tenant
+    -- Usa tstzrange para suportar timestamptz, com bounds [) para permitir
+    -- substituições adjacentes (end = start não conflita)
     CONSTRAINT uq_tenant_one_active_assignment
-        EXCLUDE USING gist (tenant_id WITH =, daterange(started_at, ended_at, '[]') WITH &&)
+        EXCLUDE USING gist (tenant_id WITH =, tstzrange(started_at, ended_at, '[)') WITH &&)
 );
 
 -- Índices de apoio
@@ -83,11 +90,14 @@ EXCEPTION WHEN OTHERS THEN
 END $$;
 
 -- Admin global (adminDb) precisa ler/escrever sem restrição de tenant
+-- IMPORTANTE: esta policy é restrita a um role administrativo específico,
+-- não ao app_user genérico, para evitar que qualquer sessão de aplicação
+-- possa acessar dados de outros tenants
 DO $$
 BEGIN
     DROP POLICY IF EXISTS admin_global_access ON tenant_plan_assignment;
     CREATE POLICY admin_global_access ON tenant_plan_assignment
-      FOR ALL TO app_user
+      FOR ALL TO admin
       USING (true)
       WITH CHECK (true);
 EXCEPTION WHEN OTHERS THEN
@@ -143,6 +153,12 @@ DECLARE
     v_new_assignment tenant_plan_assignment%ROWTYPE;
     v_plan RECORD;
 BEGIN
+    -- SECURITY: verifica se a sessão pertence ao tenant que está sendo alterado
+    -- Usa IS DISTINCT FROM para tratar corretamente NULL (sessão sem tenant)
+    IF app_tenant_id() IS DISTINCT FROM p_tenant_id THEN
+        RAISE EXCEPTION 'Acesso negado: sessão não pertence ao tenant %', p_tenant_id;
+    END IF;
+
     -- Busca atribuição vigente
     SELECT * INTO v_current_assignment
     FROM tenant_plan_assignment
@@ -196,6 +212,19 @@ BEGIN
 END $$;
 
 GRANT EXECUTE ON FUNCTION end_current_assignment(uuid, text, uuid, text) TO app_user;
+
+-- ============================================================================
+-- Função auxiliar: update_updated_at_column
+-- ============================================================================
+-- Cria a função se não existir (usada pela trigger de updated_at)
+CREATE OR REPLACE FUNCTION update_updated_at_column()
+RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    NEW.updated_at = now();
+    RETURN NEW;
+END;
+$$;
 
 -- ============================================================================
 -- Trigger: updated_at automático
