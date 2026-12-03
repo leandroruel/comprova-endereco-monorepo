@@ -371,6 +371,47 @@ describe('activateBilling + tenant_plan_assignment', () => {
     expect(operations[0]).toMatchObject({ idempotencyKey, planId: PLAN_ID, status: 'succeeded' })
   })
 
+  it('rejeita retry com a mesma chave quando a atribuição foi substituída', async () => {
+    const tenantId = randomUUID()
+    await pool.db.insert(t.tenant).values({ tenantId, name: 'Tenant Atribuição Substituída' })
+    const assignment = await assign(tenantId)
+    const idempotencyKey = randomUUID()
+
+    provider.customerFailure = new Error('falha ao criar customer')
+    await expect(
+      subscriptionService.activateBilling({
+        tenantId,
+        planId: PLAN_ID,
+        billingContact,
+        idempotencyKey,
+      }),
+    ).rejects.toThrow('falha ao criar customer')
+    provider.resetFailures()
+
+    await assignmentService.replaceAssignment({
+      tenantId,
+      planId: PLAN_ID,
+      expectedAssignmentId: assignment.assignment.assignmentId,
+      adminUserId: ADMIN_ID,
+    })
+
+    await expect(
+      subscriptionService.activateBilling({
+        tenantId,
+        planId: PLAN_ID,
+        billingContact,
+        idempotencyKey,
+      }),
+    ).rejects.toMatchObject({ kind: 'validation' })
+
+    expect(provider.createSubscriptionCalls).toBe(0)
+    expect(await operationOf(idempotencyKey)).toMatchObject({
+      status: 'failed',
+      failureClass: 'pre_provider',
+      assignmentId: assignment.assignment.assignmentId,
+    })
+  })
+
   it('falha na criação do Customer é definitiva e libera a atribuição', async () => {
     provider.customerFailure = new Error('falha ao criar customer')
     const idempotencyKey = randomUUID()

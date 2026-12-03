@@ -179,6 +179,11 @@ export class SubscriptionService {
       if (activeAssignment.assignment.planId !== input.planId) {
         throw new PlanMismatchError(activeAssignment.assignment.planId, input.planId)
       }
+      // Uma atribuição substituída é outra decisão comercial. Reutilizar a
+      // chave congelaria preço/trial e o vínculo da operação anterior.
+      if (existingOperation && existingOperation.assignmentId !== activeAssignment.assignment.assignmentId) {
+        throw new BillingError('validation', 'A atribuição foi substituída; use uma nova idempotency key')
+      }
       const block = await assignments.getAssignmentBlock(input.tenantId, tx)
       const isRetryOfSameFailedOperation =
         existingOperation?.status === 'failed' &&
