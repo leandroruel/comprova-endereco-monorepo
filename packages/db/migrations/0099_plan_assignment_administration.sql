@@ -13,34 +13,19 @@ SET application_name = 'comprova-migrations';
 --   subscription efetiva candidata para o tenant;
 -- * expõe uma view com os casos que exigem reconciliação manual.
 
--- Snapshot comercial versionado. O preço efetivamente negociado permanece em
--- agreed_price_micros; o snapshot guarda o preço de catálogo e as condições
--- que explicam a oferta no momento da atribuição.
+-- Snapshot comercial versionado. O preço efetivamente atribuído é registrado
+-- também no JSON, além da coluna agreed_price_micros, para que o histórico não
+-- dependa da leitura de colunas mutáveis do catálogo.
 ALTER TABLE tenant_plan_assignment
   ADD COLUMN IF NOT EXISTS commercial_snapshot jsonb NOT NULL DEFAULT '{}'::jsonb;
 
-ALTER TABLE tenant_plan_assignment
-  ADD CONSTRAINT ck_tenant_plan_assignment_snapshot_object
-  CHECK (jsonb_typeof(commercial_snapshot) = 'object'),
-  ADD CONSTRAINT ck_tenant_plan_assignment_period
-  CHECK (ended_at IS NULL OR ended_at >= started_at),
-  ADD CONSTRAINT ck_tenant_plan_assignment_end_reason
-  CHECK (
-    (ended_at IS NULL AND end_reason IS NULL)
-    OR (ended_at IS NOT NULL AND end_reason IS NOT NULL)
-  ),
-  ADD CONSTRAINT ck_tenant_plan_assignment_agreed_price
-  CHECK (agreed_price_micros >= 0);
-
--- Reforço explícito e barato da regra de uma única vigência por tenant.
--- A constraint EXCLUDE da 0098 continua protegendo também intervalos futuros.
-CREATE UNIQUE INDEX IF NOT EXISTS uq_tenant_active_assignment
-  ON tenant_plan_assignment (tenant_id)
-  WHERE ended_at IS NULL;
-
 -- Snapshot canônico usado apenas no backfill. Novas atribuições são montadas
 -- pela camada de domínio, com o mesmo contrato JSON (version = 1).
-CREATE OR REPLACE FUNCTION billing_plan_commercial_snapshot(p_plan_id uuid)
+DROP FUNCTION IF EXISTS billing_plan_commercial_snapshot(uuid);
+CREATE OR REPLACE FUNCTION billing_plan_commercial_snapshot(
+  p_plan_id uuid,
+  p_agreed_price_micros bigint DEFAULT NULL
+)
 RETURNS jsonb
 LANGUAGE sql STABLE
 SET search_path = public, pg_temp AS $$
@@ -51,6 +36,7 @@ SET search_path = public, pg_temp AS $$
     'billingModel', bp.billing_model,
     'currency', bp.currency,
     'planMonthlyPriceMicros', bp.monthly_price_micros,
+    'agreedPriceMicros', COALESCE(p_agreed_price_micros, bp.monthly_price_micros),
     'includedValidations', bp.included_validations,
     'includedCredentials', bp.included_credentials,
     'pricePerValidationMicros', bp.price_per_validation_micros,
@@ -85,8 +71,88 @@ $$;
 -- Preenche snapshots de atribuições que porventura tenham sido criadas entre
 -- a 0098 e esta migration. Não sobrescreve snapshots já capturados.
 UPDATE tenant_plan_assignment tpa
-SET commercial_snapshot = billing_plan_commercial_snapshot(tpa.plan_id)
+SET commercial_snapshot = billing_plan_commercial_snapshot(tpa.plan_id, tpa.agreed_price_micros)
 WHERE tpa.commercial_snapshot = '{}'::jsonb;
+
+-- ============================================================================
+-- Preflight das CHECK constraints
+-- ============================================================================
+-- A tabela já existe desde a 0098. Se houver dados legados incompatíveis, a
+-- migration deve falhar de forma explícita, listando os IDs, em vez de corrigir
+-- silenciosamente preço, período ou motivo de encerramento.
+DO $$
+DECLARE
+  v_total bigint;
+  v_sample text;
+BEGIN
+  SELECT count(*) INTO v_total
+  FROM tenant_plan_assignment tpa
+  WHERE tpa.commercial_snapshot IS NULL
+     OR jsonb_typeof(tpa.commercial_snapshot) <> 'object'
+     OR (tpa.ended_at IS NOT NULL AND tpa.ended_at < tpa.started_at)
+     OR ((tpa.ended_at IS NULL) <> (tpa.end_reason IS NULL))
+     OR tpa.agreed_price_micros < 0;
+
+  IF v_total > 0 THEN
+    SELECT string_agg(assignment_id::text, ', ' ORDER BY assignment_id) INTO v_sample
+    FROM (
+      SELECT tpa.assignment_id
+      FROM tenant_plan_assignment tpa
+      WHERE tpa.commercial_snapshot IS NULL
+         OR jsonb_typeof(tpa.commercial_snapshot) <> 'object'
+         OR (tpa.ended_at IS NOT NULL AND tpa.ended_at < tpa.started_at)
+         OR ((tpa.ended_at IS NULL) <> (tpa.end_reason IS NULL))
+         OR tpa.agreed_price_micros < 0
+      ORDER BY tpa.assignment_id
+      LIMIT 50
+    ) bad;
+
+    RAISE EXCEPTION
+      '0099 preflight: % atribuição(ões) incompatível(is) com as novas CHECK constraints. IDs (até 50): %',
+      v_total,
+      v_sample;
+  END IF;
+END $$;
+
+ALTER TABLE tenant_plan_assignment
+  ADD CONSTRAINT ck_tenant_plan_assignment_snapshot_object
+  CHECK (commercial_snapshot IS NOT NULL AND jsonb_typeof(commercial_snapshot) = 'object') NOT VALID,
+  ADD CONSTRAINT ck_tenant_plan_assignment_period
+  CHECK (ended_at IS NULL OR ended_at >= started_at) NOT VALID,
+  ADD CONSTRAINT ck_tenant_plan_assignment_end_reason
+  CHECK (
+    (ended_at IS NULL AND end_reason IS NULL)
+    OR (ended_at IS NOT NULL AND end_reason IS NOT NULL)
+  ) NOT VALID,
+  ADD CONSTRAINT ck_tenant_plan_assignment_agreed_price
+  CHECK (agreed_price_micros >= 0) NOT VALID;
+
+-- Garante NOT NULL sem um segundo full scan: o CHECK validado prova a
+-- invariante e permite que o PostgreSQL evite a varredura no SET NOT NULL.
+ALTER TABLE tenant_plan_assignment
+  ADD CONSTRAINT ck_tenant_plan_assignment_snapshot_not_null
+  CHECK (commercial_snapshot IS NOT NULL) NOT VALID;
+ALTER TABLE tenant_plan_assignment
+  VALIDATE CONSTRAINT ck_tenant_plan_assignment_snapshot_not_null;
+ALTER TABLE tenant_plan_assignment
+  ALTER COLUMN commercial_snapshot SET NOT NULL;
+ALTER TABLE tenant_plan_assignment
+  DROP CONSTRAINT ck_tenant_plan_assignment_snapshot_not_null;
+
+ALTER TABLE tenant_plan_assignment
+  VALIDATE CONSTRAINT ck_tenant_plan_assignment_snapshot_object;
+ALTER TABLE tenant_plan_assignment
+  VALIDATE CONSTRAINT ck_tenant_plan_assignment_period;
+ALTER TABLE tenant_plan_assignment
+  VALIDATE CONSTRAINT ck_tenant_plan_assignment_end_reason;
+ALTER TABLE tenant_plan_assignment
+  VALIDATE CONSTRAINT ck_tenant_plan_assignment_agreed_price;
+
+-- Reforço explícito e barato da regra de uma única vigência por tenant.
+-- A constraint EXCLUDE da 0098 continua protegendo também intervalos futuros.
+CREATE UNIQUE INDEX IF NOT EXISTS uq_tenant_active_assignment
+  ON tenant_plan_assignment (tenant_id)
+  WHERE ended_at IS NULL;
 
 -- Backfill inequívoco. Status efetivos representam contratação existente;
 -- incomplete é operação em andamento e canceled/incomplete_expired não provam
@@ -120,7 +186,7 @@ SET search_path = public, pg_temp AS $$
     ts.period_start,
     ts.agreed_price_micros,
     ts.currency,
-    billing_plan_commercial_snapshot(ts.plan_id),
+    billing_plan_commercial_snapshot(ts.plan_id, ts.agreed_price_micros),
     'migration',
     NULL,
     'Backfill conservador da migration 0099: única subscription efetiva',
@@ -155,7 +221,7 @@ SELECT backfill_tenant_plan_assignment_0099();
 
 -- Funções de migração não fazem parte da superfície do app_user. Em PostgreSQL,
 -- EXECUTE é concedido a PUBLIC por padrão, portanto a revogação é obrigatória.
-REVOKE ALL ON FUNCTION billing_plan_commercial_snapshot(uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION billing_plan_commercial_snapshot(uuid, bigint) FROM PUBLIC;
 REVOKE ALL ON FUNCTION backfill_tenant_plan_assignment_0099() FROM PUBLIC;
 
 -- Relatório permanente e sempre atualizado dos casos não migrados. Não contém
@@ -206,6 +272,8 @@ CREATE TABLE IF NOT EXISTS tenant_billing_operation (
   idempotency_key text NOT NULL UNIQUE,
   status text NOT NULL DEFAULT 'in_progress'
     CHECK (status IN ('in_progress', 'succeeded', 'failed')),
+  failure_class text
+    CHECK (failure_class IS NULL OR failure_class IN ('pre_provider', 'uncertain', 'persistence')),
   provider_subscription_id text,
   last_error text,
   created_at timestamptz NOT NULL DEFAULT now(),
@@ -218,6 +286,16 @@ CREATE TABLE IF NOT EXISTS tenant_billing_operation (
   ),
   CONSTRAINT ck_tenant_billing_operation_reconciliation CHECK (
     reconciled_at IS NULL OR status = 'failed'
+  ),
+  CONSTRAINT ck_tenant_billing_operation_failure_class CHECK (
+    (status = 'failed' AND failure_class IS NOT NULL)
+    OR (status <> 'failed' AND failure_class IS NULL)
+  ),
+  CONSTRAINT ck_tenant_billing_operation_persistence_id CHECK (
+    failure_class <> 'persistence' OR provider_subscription_id IS NOT NULL
+  ),
+  CONSTRAINT ck_tenant_billing_operation_pre_provider_id CHECK (
+    failure_class <> 'pre_provider' OR provider_subscription_id IS NULL
   )
 );
 
@@ -251,3 +329,5 @@ COMMENT ON TABLE tenant_billing_operation IS
   'Operações de contratação com identidade própria. in_progress bloqueia alteração da atribuição sem manter transação aberta no provider.';
 COMMENT ON COLUMN tenant_billing_operation.idempotency_key IS
   'Chave única por tentativa lógica; também usada como idempotency key do provider.';
+COMMENT ON COLUMN tenant_billing_operation.failure_class IS
+  'pre_provider = falha comprovada antes da assinatura (não bloqueia); uncertain/persistence = resultado externo pendente de retry ou reconciliação.';

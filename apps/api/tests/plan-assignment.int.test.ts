@@ -249,6 +249,7 @@ describe('Tenant plan assignment API e domínio', () => {
       version: 1,
       planName: 'Plano Pro',
       planMonthlyPriceMicros: 149_900_000,
+      agreedPriceMicros: 149_900_000,
     })
     expect(assignment.commercialSnapshot.services).toEqual([
       expect.objectContaining({ serviceId: SERVICE_ID, includedQuantity: 100, maxUsage: 200 }),
@@ -358,7 +359,7 @@ describe('Tenant plan assignment API e domínio', () => {
     expect(locked.json().code).toBe('ASSIGNMENT_LOCKED')
     await adminPool.db
       .update(t.tenantBillingOperation)
-      .set({ status: 'failed', completedAt: new Date() })
+      .set({ status: 'failed', failureClass: 'uncertain', completedAt: new Date() })
       .where(eq(t.tenantBillingOperation.operationId, operation!.operationId))
     expect((await replace(operationTenant, operationAssignment.assignmentId)).statusCode).toBe(409)
     await adminPool.db

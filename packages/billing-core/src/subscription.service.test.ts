@@ -1,5 +1,5 @@
 import { afterAll, beforeEach, describe, expect, it } from 'vitest'
-import { createDbPool, eq, runMigrations, sql } from '@comprova/db'
+import { createDbPool, eq, runMigrations, sql, withTenant } from '@comprova/db'
 import * as t from '@comprova/db'
 import { startTestDb, TEST_APP_DB_PASSWORD } from '@comprova/testing'
 import type {
@@ -22,6 +22,7 @@ const appPool = createDbPool(testDb.appUrl)
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
 const PLAN_ID = '22222222-2222-4222-8222-222222222222'
+const OTHER_PLAN_ID = '44444444-4444-4444-8444-444444444444'
 const SUBSCRIPTION_ID = '33333333-3333-4333-8333-333333333333'
 const PROVIDER_CUSTOMER_ID = 'cus_test_billing'
 const PROVIDER_SUBSCRIPTION_ID = 'sub_test_billing'
@@ -55,6 +56,18 @@ class FakeStripeProvider {
   invoice: ProviderInvoice | null = null
   subscriptionError: Error | null = null
   getSubscriptionCalls = 0
+  updateSubscriptionCalls = 0
+  cancelSubscriptionCalls = 0
+
+  async updateSubscription(): Promise<void> {
+    this.updateSubscriptionCalls++
+  }
+
+  async cancelSubscription(): Promise<void> {
+    this.cancelSubscriptionCalls++
+  }
+
+  async attachPaymentMethod(): Promise<void> {}
 
   async getSubscription(): Promise<ProviderSubscription | null> {
     this.getSubscriptionCalls++
@@ -142,18 +155,32 @@ await adminPool.db.insert(t.tenant).values({
   stripeCustomerId: PROVIDER_CUSTOMER_ID,
 })
 
-await adminPool.db.insert(t.billingPlan).values({
-  id: PLAN_ID,
-  name: 'Plano de teste',
-  slug: 'plano-de-teste',
-  billingModel: 'postpaid',
-  currency: 'BRL',
-  providerName: 'stripe',
-  providerProductId: 'prod_test',
-  providerPriceId: 'price_test',
-  monthlyPriceMicros: 0,
-  includedValidations: 0,
-})
+await adminPool.db.insert(t.billingPlan).values([
+  {
+    id: PLAN_ID,
+    name: 'Plano de teste',
+    slug: 'plano-de-teste',
+    billingModel: 'postpaid',
+    currency: 'BRL',
+    providerName: 'stripe',
+    providerProductId: 'prod_test',
+    providerPriceId: 'price_test',
+    monthlyPriceMicros: 0,
+    includedValidations: 0,
+  },
+  {
+    id: OTHER_PLAN_ID,
+    name: 'Outro plano',
+    slug: 'outro-plano',
+    billingModel: 'postpaid',
+    currency: 'BRL',
+    providerName: 'stripe',
+    providerProductId: 'prod_other',
+    providerPriceId: 'price_other',
+    monthlyPriceMicros: 0,
+    includedValidations: 0,
+  },
+])
 
 await adminPool.db.insert(t.tenantSubscription).values({
   id: SUBSCRIPTION_ID,
@@ -175,6 +202,8 @@ beforeEach(async () => {
   provider.invoice = null
   provider.subscriptionError = null
   provider.getSubscriptionCalls = 0
+  provider.updateSubscriptionCalls = 0
+  provider.cancelSubscriptionCalls = 0
   await resetLocalSubscription()
   await adminPool.db.delete(t.providerWebhookEvent)
   await adminPool.db
@@ -559,5 +588,61 @@ describe('efeitos de negócio por tipo de evento', () => {
     // Taxa não é reclassificada como crédito/cobrança.
     expect(items[1]).toMatchObject({ id: 'il_test_2', type: 'tax', amountMicros: 990_000 })
     expect((await getWebhookRow('evt_invoice_paid'))?.processedAt).not.toBeNull()
+  })
+})
+
+describe('updateSubscription', () => {
+  it('preserva atualizações comuns de cancelamento, trial e payment method', async () => {
+    const trialEnd = new Date('2026-02-15T00:00:00Z')
+    const updated = await withTenant(appPool.db, TENANT_ID, (tx) =>
+      service.updateSubscription(
+        SUBSCRIPTION_ID,
+        {
+          cancelAtPeriodEnd: true,
+          trialEnd,
+          paymentMethodId: 'pm_updated',
+        },
+        tx,
+      ),
+    )
+
+    expect(updated).toMatchObject({
+      cancelAtPeriodEnd: true,
+      trialEnd,
+      paymentMethodId: 'pm_updated',
+      planId: PLAN_ID,
+    })
+    expect(provider.cancelSubscriptionCalls).toBe(1)
+    expect(provider.updateSubscriptionCalls).toBe(2)
+  })
+
+  it('rejeita mudança isolada de plano sem chamar provider nem alterar a atribuição', async () => {
+    const [assignment] = await adminPool.db
+      .insert(t.tenantPlanAssignment)
+      .values({
+        tenantId: TENANT_ID,
+        planId: PLAN_ID,
+        agreedPriceMicros: 0,
+        commercialSnapshot: { version: 1 } as t.CommercialPlanSnapshot,
+      })
+      .returning()
+
+    await expect(
+      withTenant(appPool.db, TENANT_ID, (tx) =>
+        service.updateSubscription(SUBSCRIPTION_ID, { planId: OTHER_PLAN_ID }, tx),
+      ),
+    ).rejects.toMatchObject({
+      kind: 'conflict',
+      code: 'SUBSCRIPTION_PLAN_CHANGE_UNSUPPORTED',
+    })
+
+    expect(provider.updateSubscriptionCalls).toBe(0)
+    expect(provider.cancelSubscriptionCalls).toBe(0)
+    expect((await getLocalSubscription()).planId).toBe(PLAN_ID)
+    const [currentAssignment] = await adminPool.db
+      .select()
+      .from(t.tenantPlanAssignment)
+      .where(eq(t.tenantPlanAssignment.assignmentId, assignment!.assignmentId))
+    expect(currentAssignment).toMatchObject({ planId: PLAN_ID, endedAt: null })
   })
 })

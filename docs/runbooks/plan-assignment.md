@@ -4,17 +4,17 @@
 
 ### `tenant_plan_assignment`
 
-| Campo                                            | Finalidade                                                                          |
-| ------------------------------------------------ | ----------------------------------------------------------------------------------- |
-| `assignment_id`                                  | Identidade otimista usada pelo frontend em substituições/cancelamentos              |
-| `tenant_id`, `plan_id`                           | FKs obrigatórias para organização e catálogo                                        |
-| `subscription_id`                                | Vínculo opcional com a contratação; não é pré-requisito da atribuição               |
-| `started_at`, `ended_at`, `end_reason`           | Vigência e estado derivado (`active`, `superseded`, `canceled`)                     |
-| `agreed_price_micros`, `currency`                | Preço negociado e moeda capturados na atribuição                                    |
-| `commercial_snapshot`                            | Oferta comercial versionada (`version = 1`), sem IDs do provider                    |
-| `source`, `created_by_admin_id`, `change_reason` | Origem, autoria e motivo; autor é `NULL` apenas em origens sistêmicas como migração |
-| `provider_sync_status`, `last_synced_at`         | Reconciliação com a contratação, separada do estado comercial                       |
-| `metadata`, `created_at`, `updated_at`           | Extensibilidade e auditoria                                                         |
+| Campo                                            | Finalidade                                                                                  |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------- |
+| `assignment_id`                                  | Identidade otimista usada pelo frontend em substituições/cancelamentos                      |
+| `tenant_id`, `plan_id`                           | FKs obrigatórias para organização e catálogo                                                |
+| `subscription_id`                                | Vínculo opcional com a contratação; não é pré-requisito da atribuição                       |
+| `started_at`, `ended_at`, `end_reason`           | Vigência e estado derivado (`active`, `superseded`, `canceled`)                             |
+| `agreed_price_micros`, `currency`                | Preço efetivamente atribuído (catálogo por padrão) e moeda                                  |
+| `commercial_snapshot`                            | Oferta comercial versionada (`version = 1`), incluindo o preço efetivo; sem IDs do provider |
+| `source`, `created_by_admin_id`, `change_reason` | Origem, autoria e motivo; autor é `NULL` apenas em origens sistêmicas como migração         |
+| `provider_sync_status`, `last_synced_at`         | Reconciliação com a contratação, separada do estado comercial                               |
+| `metadata`, `created_at`, `updated_at`           | Extensibilidade e auditoria                                                                 |
 
 Garantias estruturais:
 
@@ -27,7 +27,7 @@ Garantias estruturais:
 
 ### `tenant_billing_operation`
 
-Reserva a contratação sem deixar transação aberta no Stripe. Uma operação `in_progress` bloqueia alteração administrativa. Uma operação `failed` também bloqueia enquanto `reconciled_at IS NULL`, pois um timeout pode ter ocorrido depois de o provider efetivar a subscription.
+Reserva a contratação sem deixar transação aberta no Stripe. Uma operação `in_progress` bloqueia alteração administrativa. Uma operação `failed` só bloqueia enquanto `reconciled_at IS NULL` quando o resultado é `uncertain` (a criação pode ter sido processada) ou `persistence` (o provider confirmou, mas a persistência local falhou). Falhas `pre_provider` são comprovadamente anteriores à criação da assinatura, não bloqueiam a atribuição e podem ser repetidas com a mesma chave.
 
 ## 2. API administrativa
 
@@ -41,6 +41,10 @@ Todas as rotas exigem `admin` ou `superadmin`, validam UUIDs/payload e retornam 
 | `PUT /v1/admin/organizations/:tenantId/plan-assignment`         | Substitui a vigente; body: `{ planId, expectedAssignmentId, reason? }` |
 
 O administrador é obtido de `request.sessionUser`; não existe `adminUserId` no payload. `DELETE` não foi exposto porque o cancelamento ainda não possui um fluxo funcional no painel.
+
+A atribuição administrativa usa o preço vigente do catálogo (`billing_plan.monthly_price_micros`). O payload não aceita `agreedPriceMicros`: não há regra comercial aprovada para preço individual por organização. O valor efetivo é gravado em `agreed_price_micros` e no `commercial_snapshot.agreedPriceMicros` para preservar o histórico.
+
+A alteração de plano de uma assinatura existente **não** é feita por `updateSubscription`; esse caminho retorna `409 SUBSCRIPTION_PLAN_CHANGE_UNSUPPORTED`. Atualizações de cancelamento, trial e payment method continuam funcionando. A troca sincronizada de plano pertence ao fluxo futuro de upgrade/downgrade.
 
 Erros de domínio:
 
@@ -61,7 +65,7 @@ A listagem usa `assignedPlan` para **Plano atribuído** e `subscriptionStatus` p
 
 No detalhe:
 
-- “Plano comercial atribuído” mostra oferta, preço acordado, data, autor, motivo e histórico;
+- “Plano comercial atribuído” mostra oferta, preço efetivamente atribuído, data, autor, motivo e histórico;
 - “Assinatura” mostra contratação, período, trial e serviços contratados;
 - ausência de plano e ausência de assinatura são estados independentes;
 - ação desabilitada quando há contratação efetiva/em andamento;
@@ -104,9 +108,21 @@ SELECT backfill_tenant_plan_assignment_0099();
 
 As funções de snapshot/backfill têm `EXECUTE` revogado de `PUBLIC`.
 
+Antes de aplicar as novas CHECK constraints, a 0099 executa um preflight sobre `tenant_plan_assignment`. Se encontrar snapshot que não seja objeto JSON, `ended_at` anterior a `started_at`, `ended_at`/`end_reason` desemparelhados ou `agreed_price_micros` negativo, a migration **aborta** e lista até 50 `assignment_id`. Nenhum preço, período ou motivo é corrigido silenciosamente. Nesses casos, revisar o histórico com aprovação comercial/auditoria, corrigir apenas dados comprovadamente inválidos e reexecutar a migration.
+
 ## 5. Falha durante contratação
 
-Uma falha com resultado incerto deixa a atribuição bloqueada. Primeiro tentar o replay da mesma operação com a **mesma `idempotency_key`**; o provider também recebe essa chave e não deve criar outra subscription.
+Toda operação falha registra `failure_class`:
+
+| Classe         | Quando ocorre                                                              | Bloqueia atribuição? | Recuperação                                       |
+| -------------- | -------------------------------------------------------------------------- | -------------------- | ------------------------------------------------- |
+| `pre_provider` | validação, Customer ou Payment Method falharam antes de criar a assinatura | não                  | repetir com a mesma chave ou alterar a atribuição |
+| `uncertain`    | criação da assinatura lançou erro/timeout; o provider pode ter processado  | sim                  | retry com a mesma chave ou reconciliação manual   |
+| `persistence`  | provider confirmou a assinatura, mas a gravação local falhou               | sim                  | retry com a mesma chave ou reconciliação manual   |
+
+A `idempotency_key` é obrigatória, tem 16–255 caracteres e é definida pelo consumidor. Ela é persistida no ledger **antes** da chamada ao provider e deve ser reutilizada exatamente como está em toda tentativa da mesma operação. O serviço não gera chave internamente. Uma chave já usada não pode ser reaproveitada para outro tenant ou plano.
+
+Para `uncertain`/`persistence`, primeiro tentar o replay da mesma operação com a **mesma `idempotency_key`**; o provider também recebe essa chave e não deve criar outra subscription. Em `persistence`, o `provider_subscription_id` já fica gravado no ledger e deve ser usado na reconciliação.
 
 Somente após verificar provider e banco, uma reconciliação manual pode liberar a operação:
 

@@ -7,7 +7,7 @@
 
 import type { Db, DbTx } from '@comprova/db'
 import * as t from '@comprova/db'
-import { and, desc, eq, inArray, isNull, or, sql } from '@comprova/db'
+import { and, desc, eq, inArray, isNotNull, isNull, or, sql } from '@comprova/db'
 
 export interface AssignmentAdmin {
   readonly id: string
@@ -72,6 +72,10 @@ export interface AssignPlanInput {
   readonly planId: string
   readonly adminUserId: string
   readonly reason?: string
+  /**
+   * Reservado para importação/backfill. A API administrativa não expõe preço
+   * negociado; sem valor, usa o preço vigente do catálogo.
+   */
   readonly agreedPriceMicros?: number
 }
 
@@ -133,6 +137,7 @@ const getPlan = async (client: Db | DbTx, planId: string): Promise<t.BillingPlan
 const buildCommercialSnapshot = async (
   client: Db | DbTx,
   plan: t.BillingPlan,
+  agreedPriceMicros: number,
 ): Promise<t.CommercialPlanSnapshot> => {
   const services = await client
     .select({
@@ -156,6 +161,7 @@ const buildCommercialSnapshot = async (
     billingModel: plan.billingModel,
     currency: plan.currency,
     planMonthlyPriceMicros: plan.monthlyPriceMicros,
+    agreedPriceMicros,
     includedValidations: plan.includedValidations,
     includedCredentials: plan.includedCredentials,
     pricePerValidationMicros: plan.pricePerValidationMicros,
@@ -230,7 +236,19 @@ export const makeAssignmentService = (deps: AssignmentServiceDeps) => {
           eq(t.tenantBillingOperation.tenantId, tenantId),
           or(
             eq(t.tenantBillingOperation.status, 'in_progress'),
-            and(eq(t.tenantBillingOperation.status, 'failed'), isNull(t.tenantBillingOperation.reconciledAt)),
+            and(
+              eq(t.tenantBillingOperation.status, 'failed'),
+              isNull(t.tenantBillingOperation.reconciledAt),
+              // Falhas comprovadamente anteriores ao provider não bloqueiam a
+              // atribuição. Resultados incertos, falhas de persistência e
+              // registros legados sem classificação continuam bloqueando.
+              or(
+                eq(t.tenantBillingOperation.failureClass, 'uncertain'),
+                eq(t.tenantBillingOperation.failureClass, 'persistence'),
+                isNull(t.tenantBillingOperation.failureClass),
+                isNotNull(t.tenantBillingOperation.providerSubscriptionId),
+              ),
+            ),
           ),
         ),
       )
@@ -298,14 +316,15 @@ export const makeAssignmentService = (deps: AssignmentServiceDeps) => {
     source: t.AssignmentSource,
   ): Promise<ActivePlanAssignment> => {
     const plan = await getPlan(tx, input.planId)
-    const snapshot = await buildCommercialSnapshot(tx, plan)
+    const agreedPriceMicros = input.agreedPriceMicros ?? plan.monthlyPriceMicros
+    const snapshot = await buildCommercialSnapshot(tx, plan, agreedPriceMicros)
     const [assignment] = await tx
       .insert(t.tenantPlanAssignment)
       .values({
         tenantId: input.tenantId,
         planId: input.planId,
         startedAt: sql`now()`,
-        agreedPriceMicros: input.agreedPriceMicros ?? plan.monthlyPriceMicros,
+        agreedPriceMicros,
         currency: plan.currency,
         commercialSnapshot: snapshot,
         source,

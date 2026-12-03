@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { afterAll, describe, expect, it } from 'vitest'
-import { createDbPool, eq, runMigrations, sql } from '@comprova/db'
+import { afterAll, beforeEach, describe, expect, it } from 'vitest'
+import { createDbPool, eq, inArray, runMigrations, sql } from '@comprova/db'
 import * as t from '@comprova/db'
 import { startTestDb, TEST_APP_DB_PASSWORD } from '@comprova/testing'
 import type { BillingProvider, ProviderSubscription } from './provider.js'
@@ -22,6 +22,11 @@ afterAll(async () => {
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
 const OTHER_TENANT_ID = '99999999-9999-4999-8999-999999999999'
 const FAIL_TENANT_ID = '88888888-8888-4888-8888-888888888888'
+const CUSTOMER_TENANT_ID = '77777777-7777-4777-8777-777777777777'
+const PAYMENT_TENANT_ID = '66666666-6666-4666-8666-666666666666'
+const PERSISTENCE_TENANT_ID = '55555555-5555-4555-8555-555555555555'
+const RECONCILE_TENANT_ID = '44444444-4444-4444-8444-444444444444'
+const KEY_TENANT_ID = '12121212-1212-4212-8212-121212121212'
 const PLAN_ID = '22222222-2222-4222-8222-222222222222'
 const OTHER_PLAN_ID = '33333333-3333-4333-8333-333333333333'
 const ADMIN_ID = randomUUID()
@@ -34,6 +39,31 @@ await pool.db.insert(t.tenant).values([
   { tenantId: TENANT_ID, name: 'Tenant Billing' },
   { tenantId: OTHER_TENANT_ID, name: 'Tenant Sem Plano' },
   { tenantId: FAIL_TENANT_ID, name: 'Tenant Falha Provider' },
+  { tenantId: CUSTOMER_TENANT_ID, name: 'Tenant Falha Customer' },
+  {
+    tenantId: PAYMENT_TENANT_ID,
+    name: 'Tenant Falha Payment Method',
+    providerName: 'stripe',
+    stripeCustomerId: 'cus_payment_test',
+  },
+  {
+    tenantId: PERSISTENCE_TENANT_ID,
+    name: 'Tenant Falha Persistência',
+    providerName: 'stripe',
+    stripeCustomerId: 'cus_persistence_test',
+  },
+  {
+    tenantId: RECONCILE_TENANT_ID,
+    name: 'Tenant Reconciliação',
+    providerName: 'stripe',
+    stripeCustomerId: 'cus_reconcile_test',
+  },
+  {
+    tenantId: KEY_TENANT_ID,
+    name: 'Tenant Chave',
+    providerName: 'stripe',
+    stripeCustomerId: 'cus_key_test',
+  },
 ])
 await pool.db.insert(t.billingPlan).values([
   {
@@ -80,41 +110,72 @@ const providerSubscription: ProviderSubscription = {
   items: [],
 }
 
+/**
+ * Provider controlável. `createSubscription` pode ser pausado uma vez para
+ * exercitar a concorrência; os demais modos simulam falhas por fase.
+ */
 class DeferredProvider {
   readonly name = 'stripe'
   createSubscriptionCalls = 0
+  updateCustomerCalls = 0
+  attachPaymentMethodCalls = 0
   idempotencyKeys: string[] = []
-  failure: Error | null = null
-  private markStarted: (() => void) | undefined
-  private release: (() => void) | undefined
-  readonly started = new Promise<void>((resolve) => {
-    this.markStarted = resolve
-  })
-  private readonly gate = new Promise<void>((resolve) => {
-    this.release = resolve
-  })
+  subscriptionFailure: Error | null = null
+  customerFailure: Error | null = null
+  paymentMethodFailure: Error | null = null
+  private deferNextCreate = false
+  private markStarted: (() => void) | null = null
+  private releaseCreate: (() => void) | null = null
+  started: Promise<void> = Promise.resolve()
+
+  /** Pausa a próxima criação até `complete()`, sinalizando quando começou. */
+  deferCreate(): void {
+    this.deferNextCreate = true
+    this.started = new Promise<void>((resolve) => {
+      this.markStarted = resolve
+    })
+  }
 
   async createCustomer() {
+    if (this.customerFailure) throw this.customerFailure
     return { id: 'cus_provider_test' }
   }
 
   async updateCustomer() {
+    this.updateCustomerCalls++
+    if (this.customerFailure) throw this.customerFailure
     return { id: 'cus_provider_test' }
   }
 
-  async attachPaymentMethod() {}
+  async attachPaymentMethod() {
+    this.attachPaymentMethodCalls++
+    if (this.paymentMethodFailure) throw this.paymentMethodFailure
+  }
 
   async createSubscription(input: { idempotencyKey: string }): Promise<ProviderSubscription> {
     this.createSubscriptionCalls++
     this.idempotencyKeys.push(input.idempotencyKey)
-    this.markStarted?.()
-    await this.gate
-    if (this.failure) throw this.failure
+    if (this.deferNextCreate) {
+      this.deferNextCreate = false
+      this.markStarted?.()
+      this.markStarted = null
+      await new Promise<void>((resolve) => {
+        this.releaseCreate = resolve
+      })
+    }
+    if (this.subscriptionFailure) throw this.subscriptionFailure
     return { ...providerSubscription, id: `sub_${input.idempotencyKey}` }
   }
 
   complete() {
-    this.release?.()
+    this.releaseCreate?.()
+    this.releaseCreate = null
+  }
+
+  resetFailures() {
+    this.subscriptionFailure = null
+    this.customerFailure = null
+    this.paymentMethodFailure = null
   }
 }
 
@@ -130,11 +191,16 @@ const subscriptionService = new SubscriptionService(
   new InvoiceService(pool.db, registry, customerService),
 )
 const assignmentService = makeAssignmentService({ db: pool.db })
-const initialAssignment = await assignmentService.assignPlan({
-  tenantId: TENANT_ID,
-  planId: PLAN_ID,
-  adminUserId: ADMIN_ID,
-})
+
+const assign = (tenantId: string, planId = PLAN_ID) =>
+  assignmentService.assignPlan({ tenantId, planId, adminUserId: ADMIN_ID })
+
+const initialAssignment = await assign(TENANT_ID)
+const customerAssignment = await assign(CUSTOMER_TENANT_ID)
+const paymentAssignment = await assign(PAYMENT_TENANT_ID)
+const persistenceAssignment = await assign(PERSISTENCE_TENANT_ID)
+const reconcileAssignment = await assign(RECONCILE_TENANT_ID)
+await assign(KEY_TENANT_ID)
 
 const billingContact = {
   email: 'billing@test.local',
@@ -143,9 +209,34 @@ const billingContact = {
   address: { street: 'Rua Teste', city: 'São Paulo', state: 'SP', zip: '01000000' },
 }
 
+const operationOf = async (idempotencyKey: string) => {
+  const [operation] = await pool.db
+    .select()
+    .from(t.tenantBillingOperation)
+    .where(eq(t.tenantBillingOperation.idempotencyKey, idempotencyKey))
+  return operation
+}
+
+const replacePlan = (tenantId: string, expectedAssignmentId: string, planId = OTHER_PLAN_ID) =>
+  assignmentService.replaceAssignment({
+    tenantId,
+    planId,
+    expectedAssignmentId,
+    adminUserId: ADMIN_ID,
+  })
+
+beforeEach(() => {
+  provider.resetFailures()
+  provider.createSubscriptionCalls = 0
+  provider.updateCustomerCalls = 0
+  provider.attachPaymentMethodCalls = 0
+  provider.idempotencyKeys = []
+})
+
 describe('activateBilling + tenant_plan_assignment', () => {
   it('bloqueia substituição durante o provider e faz replay idempotente após concluir', async () => {
     const idempotencyKey = randomUUID()
+    provider.deferCreate()
     const activation = subscriptionService.activateBilling({
       tenantId: TENANT_ID,
       planId: PLAN_ID,
@@ -154,14 +245,9 @@ describe('activateBilling + tenant_plan_assignment', () => {
     })
     await provider.started
 
-    await expect(
-      assignmentService.replaceAssignment({
-        tenantId: TENANT_ID,
-        planId: OTHER_PLAN_ID,
-        expectedAssignmentId: initialAssignment.assignment.assignmentId,
-        adminUserId: ADMIN_ID,
-      }),
-    ).rejects.toMatchObject({ code: 'ASSIGNMENT_LOCKED' })
+    await expect(replacePlan(TENANT_ID, initialAssignment.assignment.assignmentId)).rejects.toMatchObject({
+      code: 'ASSIGNMENT_LOCKED',
+    })
 
     provider.complete()
     const created = await activation
@@ -174,11 +260,11 @@ describe('activateBilling + tenant_plan_assignment', () => {
       subscriptionId: created.id,
       providerSyncStatus: 'synced',
     })
-    const [operation] = await pool.db
-      .select()
-      .from(t.tenantBillingOperation)
-      .where(eq(t.tenantBillingOperation.idempotencyKey, idempotencyKey))
-    expect(operation).toMatchObject({ status: 'succeeded', providerSubscriptionId: `sub_${idempotencyKey}` })
+    const operation = await operationOf(idempotencyKey)
+    expect(operation).toMatchObject({
+      status: 'succeeded',
+      providerSubscriptionId: `sub_${idempotencyKey}`,
+    })
 
     const replay = await subscriptionService.activateBilling({
       tenantId: TENANT_ID,
@@ -188,6 +274,7 @@ describe('activateBilling + tenant_plan_assignment', () => {
     })
     expect(replay.id).toBe(created.id)
     expect(provider.createSubscriptionCalls).toBe(1)
+    expect(await operationOf(idempotencyKey)).toMatchObject({ operationId: operation?.operationId })
   })
 
   it('exige atribuição vigente antes de qualquer chamada ao provider', async () => {
@@ -199,17 +286,112 @@ describe('activateBilling + tenant_plan_assignment', () => {
         idempotencyKey: randomUUID(),
       }),
     ).rejects.toMatchObject({ code: 'PLAN_ASSIGNMENT_REQUIRED' })
-    expect(provider.createSubscriptionCalls).toBe(1)
+    expect(provider.createSubscriptionCalls).toBe(0)
   })
 
-  it('mantém falha externa bloqueada até retry ou reconciliação e conclui com a mesma chave', async () => {
-    const assignment = await assignmentService.assignPlan({
-      tenantId: FAIL_TENANT_ID,
-      planId: PLAN_ID,
-      adminUserId: ADMIN_ID,
-    })
+  it.each([
+    ['curta', 'curta'],
+    ['com caractere inválido', 'chave com espaço e tamanho suficiente'],
+    ['longa demais', 'a'.repeat(256)],
+  ])('rejeita chave de idempotência inválida (%s) antes de qualquer efeito', async (_label, key) => {
+    await expect(
+      subscriptionService.activateBilling({
+        tenantId: OTHER_TENANT_ID,
+        planId: PLAN_ID,
+        billingContact,
+        idempotencyKey: key,
+      }),
+    ).rejects.toMatchObject({ kind: 'validation' })
+
+    expect(provider.createSubscriptionCalls).toBe(0)
+    const [operation] = await pool.db
+      .select()
+      .from(t.tenantBillingOperation)
+      .where(eq(t.tenantBillingOperation.idempotencyKey, key))
+    expect(operation).toBeUndefined()
+  })
+
+  it('rejeita reutilização da mesma chave para outra operação comercial', async () => {
     const idempotencyKey = randomUUID()
-    provider.failure = new Error('timeout do provider')
+    await subscriptionService.activateBilling({
+      tenantId: KEY_TENANT_ID,
+      planId: PLAN_ID,
+      billingContact,
+      idempotencyKey,
+    })
+
+    await expect(
+      subscriptionService.activateBilling({
+        tenantId: KEY_TENANT_ID,
+        planId: OTHER_PLAN_ID,
+        billingContact,
+        idempotencyKey,
+      }),
+    ).rejects.toMatchObject({ kind: 'validation' })
+
+    const operations = await pool.db
+      .select()
+      .from(t.tenantBillingOperation)
+      .where(eq(t.tenantBillingOperation.tenantId, KEY_TENANT_ID))
+    expect(operations).toHaveLength(1)
+    expect(operations[0]).toMatchObject({ idempotencyKey, planId: PLAN_ID, status: 'succeeded' })
+  })
+
+  it('falha na criação do Customer é definitiva e libera a atribuição', async () => {
+    provider.customerFailure = new Error('falha ao criar customer')
+    const idempotencyKey = randomUUID()
+
+    await expect(
+      subscriptionService.activateBilling({
+        tenantId: CUSTOMER_TENANT_ID,
+        planId: PLAN_ID,
+        billingContact,
+        idempotencyKey,
+      }),
+    ).rejects.toThrow('falha ao criar customer')
+
+    expect(provider.createSubscriptionCalls).toBe(0)
+    expect(await operationOf(idempotencyKey)).toMatchObject({
+      status: 'failed',
+      failureClass: 'pre_provider',
+      providerSubscriptionId: null,
+      reconciledAt: null,
+    })
+
+    const replaced = await replacePlan(CUSTOMER_TENANT_ID, customerAssignment.assignment.assignmentId)
+    expect(replaced.assignment.planId).toBe(OTHER_PLAN_ID)
+  })
+
+  it('falha ao anexar Payment Method é definitiva e libera a atribuição', async () => {
+    provider.paymentMethodFailure = new Error('falha ao anexar payment method')
+    const idempotencyKey = randomUUID()
+
+    await expect(
+      subscriptionService.activateBilling({
+        tenantId: PAYMENT_TENANT_ID,
+        planId: PLAN_ID,
+        billingContact,
+        paymentMethodId: 'pm_test',
+        idempotencyKey,
+      }),
+    ).rejects.toThrow('falha ao anexar payment method')
+
+    expect(provider.createSubscriptionCalls).toBe(0)
+    expect(provider.attachPaymentMethodCalls).toBe(1)
+    expect(await operationOf(idempotencyKey)).toMatchObject({
+      status: 'failed',
+      failureClass: 'pre_provider',
+      providerSubscriptionId: null,
+    })
+
+    const replaced = await replacePlan(PAYMENT_TENANT_ID, paymentAssignment.assignment.assignmentId)
+    expect(replaced.assignment.planId).toBe(OTHER_PLAN_ID)
+  })
+
+  it('timeout na criação é incerto, bloqueia atribuição e conclui com a mesma chave', async () => {
+    const assignment = await assign(FAIL_TENANT_ID)
+    const idempotencyKey = randomUUID()
+    provider.subscriptionFailure = new Error('timeout do provider')
     await expect(
       subscriptionService.activateBilling({
         tenantId: FAIL_TENANT_ID,
@@ -218,21 +400,18 @@ describe('activateBilling + tenant_plan_assignment', () => {
         idempotencyKey,
       }),
     ).rejects.toThrow('timeout do provider')
-    provider.failure = null
+    provider.resetFailures()
 
-    await expect(
-      assignmentService.replaceAssignment({
-        tenantId: FAIL_TENANT_ID,
-        planId: OTHER_PLAN_ID,
-        expectedAssignmentId: assignment.assignment.assignmentId,
-        adminUserId: ADMIN_ID,
-      }),
-    ).rejects.toMatchObject({ code: 'ASSIGNMENT_LOCKED' })
-    const [failed] = await pool.db
-      .select()
-      .from(t.tenantBillingOperation)
-      .where(eq(t.tenantBillingOperation.idempotencyKey, idempotencyKey))
-    expect(failed).toMatchObject({ status: 'failed', reconciledAt: null })
+    await expect(replacePlan(FAIL_TENANT_ID, assignment.assignment.assignmentId)).rejects.toMatchObject({
+      code: 'ASSIGNMENT_LOCKED',
+    })
+    const failed = await operationOf(idempotencyKey)
+    expect(failed).toMatchObject({
+      status: 'failed',
+      failureClass: 'uncertain',
+      providerSubscriptionId: null,
+      reconciledAt: null,
+    })
 
     const retry = await subscriptionService.activateBilling({
       tenantId: FAIL_TENANT_ID,
@@ -241,11 +420,137 @@ describe('activateBilling + tenant_plan_assignment', () => {
       idempotencyKey,
     })
     expect(retry.providerSubscriptionId).toBe(`sub_${idempotencyKey}`)
-    const [completed] = await pool.db
+    expect(provider.idempotencyKeys).toEqual([idempotencyKey, idempotencyKey])
+
+    const operations = await pool.db
       .select()
       .from(t.tenantBillingOperation)
+      .where(eq(t.tenantBillingOperation.tenantId, FAIL_TENANT_ID))
+    expect(operations).toHaveLength(1)
+    expect(operations[0]).toMatchObject({
+      status: 'succeeded',
+      providerSubscriptionId: `sub_${idempotencyKey}`,
+    })
+  })
+
+  it('provider cria a assinatura mas persistência local falha: preserva ID e permite retry', async () => {
+    const idempotencyKey = randomUUID()
+    await pool.db.execute(sql`DROP FUNCTION IF EXISTS fail_subscription_insert() CASCADE`)
+    await pool.db.execute(sql`
+      CREATE FUNCTION fail_subscription_insert() RETURNS trigger AS $$
+      BEGIN
+        IF NEW.tenant_id = '55555555-5555-4555-8555-555555555555'::uuid THEN
+          RAISE EXCEPTION 'falha forçada de persistência';
+        END IF;
+        RETURN NEW;
+      END
+      $$ LANGUAGE plpgsql
+    `)
+    await pool.db.execute(sql`
+      CREATE TRIGGER fail_subscription_insert
+      BEFORE INSERT ON tenant_subscription
+      FOR EACH ROW EXECUTE FUNCTION fail_subscription_insert()
+    `)
+
+    try {
+      await expect(
+        subscriptionService.activateBilling({
+          tenantId: PERSISTENCE_TENANT_ID,
+          planId: PLAN_ID,
+          billingContact,
+          idempotencyKey,
+        }),
+      ).rejects.toThrow()
+    } finally {
+      await pool.db.execute(sql`DROP TRIGGER IF EXISTS fail_subscription_insert ON tenant_subscription`)
+      await pool.db.execute(sql`DROP FUNCTION IF EXISTS fail_subscription_insert() CASCADE`)
+    }
+
+    expect(await operationOf(idempotencyKey)).toMatchObject({
+      status: 'failed',
+      failureClass: 'persistence',
+      providerSubscriptionId: `sub_${idempotencyKey}`,
+    })
+    await expect(
+      replacePlan(PERSISTENCE_TENANT_ID, persistenceAssignment.assignment.assignmentId),
+    ).rejects.toMatchObject({ code: 'ASSIGNMENT_LOCKED' })
+
+    const retry = await subscriptionService.activateBilling({
+      tenantId: PERSISTENCE_TENANT_ID,
+      planId: PLAN_ID,
+      billingContact,
+      idempotencyKey,
+    })
+    expect(retry.providerSubscriptionId).toBe(`sub_${idempotencyKey}`)
+    expect(provider.idempotencyKeys).toEqual([idempotencyKey, idempotencyKey])
+    expect(await operationOf(idempotencyKey)).toMatchObject({
+      status: 'succeeded',
+      providerSubscriptionId: `sub_${idempotencyKey}`,
+    })
+
+    const subscriptions = await pool.db
+      .select()
+      .from(t.tenantSubscription)
+      .where(eq(t.tenantSubscription.tenantId, PERSISTENCE_TENANT_ID))
+    expect(subscriptions).toHaveLength(1)
+  })
+
+  it('reconciliação manual de resultado incerto libera a atribuição', async () => {
+    const idempotencyKey = randomUUID()
+    provider.subscriptionFailure = new Error('timeout sem confirmação')
+    await expect(
+      subscriptionService.activateBilling({
+        tenantId: RECONCILE_TENANT_ID,
+        planId: PLAN_ID,
+        billingContact,
+        idempotencyKey,
+      }),
+    ).rejects.toThrow('timeout sem confirmação')
+    provider.resetFailures()
+
+    await expect(
+      replacePlan(RECONCILE_TENANT_ID, reconcileAssignment.assignment.assignmentId),
+    ).rejects.toMatchObject({ code: 'ASSIGNMENT_LOCKED' })
+
+    await pool.db
+      .update(t.tenantBillingOperation)
+      .set({ reconciledAt: sql`now()`, updatedAt: sql`now()` })
       .where(eq(t.tenantBillingOperation.idempotencyKey, idempotencyKey))
-    expect(completed?.status).toBe('succeeded')
-    expect(provider.createSubscriptionCalls).toBe(3)
+
+    const replaced = await replacePlan(RECONCILE_TENANT_ID, reconcileAssignment.assignment.assignmentId)
+    expect(replaced.assignment.planId).toBe(OTHER_PLAN_ID)
+  })
+
+  it('contratações legítimas distintas usam chaves distintas', async () => {
+    const tenantA = randomUUID()
+    const tenantB = randomUUID()
+    await pool.db.insert(t.tenant).values([
+      { tenantId: tenantA, name: 'Tenant Chave A' },
+      { tenantId: tenantB, name: 'Tenant Chave B' },
+    ])
+    await assign(tenantA)
+    await assign(tenantB)
+
+    const keyA = randomUUID()
+    const keyB = randomUUID()
+    await subscriptionService.activateBilling({
+      tenantId: tenantA,
+      planId: PLAN_ID,
+      billingContact,
+      idempotencyKey: keyA,
+    })
+    await subscriptionService.activateBilling({
+      tenantId: tenantB,
+      planId: PLAN_ID,
+      billingContact,
+      idempotencyKey: keyB,
+    })
+
+    const operations = await pool.db
+      .select()
+      .from(t.tenantBillingOperation)
+      .where(inArray(t.tenantBillingOperation.tenantId, [tenantA, tenantB]))
+    expect(operations.map((operation) => operation.idempotencyKey).sort()).toEqual([keyA, keyB].sort())
+    expect(provider.idempotencyKeys).toEqual(expect.arrayContaining([keyA, keyB]))
   })
 })

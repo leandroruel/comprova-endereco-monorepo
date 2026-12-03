@@ -59,7 +59,10 @@ export interface CommercialPlanSnapshotV1 {
   readonly planSlug: string
   readonly billingModel: string
   readonly currency: string
+  /** Preço de catálogo no momento da atribuição. */
   readonly planMonthlyPriceMicros: number
+  /** Preço efetivamente atribuído (catálogo ou negociado, quando houver). */
+  readonly agreedPriceMicros: number
   readonly includedValidations: number
   readonly includedCredentials: number
   readonly pricePerValidationMicros: number
@@ -164,6 +167,18 @@ export const assignmentStatus = (
 
 export type BillingOperationStatus = 'in_progress' | 'succeeded' | 'failed'
 
+/**
+ * Classifica uma operação `failed` conforme a possibilidade de efeito externo.
+ *
+ * - `pre_provider`: falhou comprovadamente antes de criar assinatura no provider;
+ *   não bloqueia alteração administrativa e pode ser repetida com a mesma chave.
+ * - `uncertain`: a chamada de criação pode ter sido processada; exige retry com a
+ *   mesma chave ou reconciliação manual.
+ * - `persistence`: o provider confirmou a assinatura, mas a persistência local
+ *   falhou; preserva o ID do provider e exige retry/reconciliação.
+ */
+export type BillingFailureClass = 'pre_provider' | 'uncertain' | 'persistence'
+
 export const tenantBillingOperation = pgTable(
   'tenant_billing_operation',
   {
@@ -179,6 +194,7 @@ export const tenantBillingOperation = pgTable(
       .references(() => tenantPlanAssignment.assignmentId),
     idempotencyKey: text('idempotency_key').notNull().unique(),
     status: text('status').$type<BillingOperationStatus>().notNull().default('in_progress'),
+    failureClass: text('failure_class').$type<BillingFailureClass>(),
     providerSubscriptionId: text('provider_subscription_id'),
     lastError: text('last_error'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),

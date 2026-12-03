@@ -35,13 +35,42 @@ export interface ActivateBillingInput {
   readonly paymentMethodId?: string
   readonly trialDays?: number
   readonly billingContact: BillingContact
-  /** Identidade da tentativa lógica. Nunca derivada apenas de tenant + plano. */
-  readonly idempotencyKey?: string
+  /**
+   * Identidade estável da tentativa lógica. Obrigatória: o consumidor precisa
+   * reutilizá-la em retries e falhas de timeout. Nunca é gerada internamente,
+   * pois isso tornaria a operação irrecuperável.
+   */
+  readonly idempotencyKey: string
+}
+
+/**
+ * Formato aceito pelo ledger e pelos providers (inclui o limite de 255
+ * caracteres do Stripe). Exige tamanho mínimo para evitar chaves triviais e
+ * colisões acidentais.
+ */
+const IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{15,254}$/
+
+const assertIdempotencyKey = (idempotencyKey: string): void => {
+  if (!IDEMPOTENCY_KEY_PATTERN.test(idempotencyKey)) {
+    throw new BillingError(
+      'validation',
+      'idempotencyKey deve ter de 16 a 255 caracteres e usar apenas letras, números, ponto, dois-pontos, hífen ou sublinhado',
+    )
+  }
 }
 
 export interface SubscriptionWithPlan {
   readonly subscription: t.TenantSubscription
   readonly plan: t.BillingPlan
+}
+
+export class SubscriptionPlanChangeError extends BillingError {
+  readonly code = 'SUBSCRIPTION_PLAN_CHANGE_UNSUPPORTED'
+
+  constructor() {
+    super('conflict', 'Alteração de plano após contratação exige o fluxo controlado de upgrade/downgrade')
+    this.name = 'SubscriptionPlanChangeError'
+  }
 }
 
 export class SubscriptionService {
@@ -61,6 +90,7 @@ export class SubscriptionService {
    * plano entre a validação e a chamada externa.
    */
   async activateBilling(input: ActivateBillingInput): Promise<t.TenantSubscription> {
+    assertIdempotencyKey(input.idempotencyKey)
     const assignments = makeAssignmentService({ db: this.db })
     const prepared = await this.db.transaction(async (tx) => {
       const tenant = await tx.execute(
@@ -68,7 +98,7 @@ export class SubscriptionService {
       )
       if (tenant.length === 0) throw new BillingError('not_found', 'Tenant not found')
 
-      const idempotencyKey = input.idempotencyKey ?? randomUUID()
+      const idempotencyKey = input.idempotencyKey
       const [existingOperation] = await tx
         .select()
         .from(t.tenantBillingOperation)
@@ -127,6 +157,7 @@ export class SubscriptionService {
               .set({
                 assignmentId: activeAssignment.assignment.assignmentId,
                 status: 'in_progress',
+                failureClass: null,
                 lastError: null,
                 completedAt: null,
                 reconciledAt: null,
@@ -156,6 +187,9 @@ export class SubscriptionService {
     const { operation, plan } = prepared
     const provider = this.providerRegistry.get(plan.providerName)
     let providerSubscriptionId: string | undefined
+    // Enquanto não houver chamada de criação, uma falha é comprovadamente
+    // anterior ao provider e não bloqueia alterações administrativas.
+    let failureClass: t.BillingFailureClass = 'pre_provider'
 
     try {
       const customer = await this.customerService.ensureCustomer(
@@ -166,6 +200,9 @@ export class SubscriptionService {
       if (input.paymentMethodId) {
         await provider.attachPaymentMethod(customer.providerCustomerId, input.paymentMethodId)
       }
+      // A partir daqui a chamada pode ter sido processada mesmo em caso de
+      // erro/timeout; o resultado é incerto até retry/reconciliação.
+      failureClass = 'uncertain'
       const subscription = await provider.createSubscription({
         customerId: customer.providerCustomerId,
         priceId: plan.providerPriceId!,
@@ -180,6 +217,9 @@ export class SubscriptionService {
         idempotencyKey: operation.idempotencyKey,
       })
       providerSubscriptionId = subscription.id
+      // Provider confirmou a assinatura: falhas restantes são de persistência
+      // local e precisam preservar o ID externo para reconciliação.
+      failureClass = 'persistence'
 
       return await this.db.transaction(async (tx) => {
         await tx.execute(sql`SELECT tenant_id FROM tenant WHERE tenant_id = ${input.tenantId} FOR UPDATE`)
@@ -270,6 +310,7 @@ export class SubscriptionService {
         .update(t.tenantBillingOperation)
         .set({
           status: 'failed',
+          failureClass,
           providerSubscriptionId,
           lastError: (error instanceof Error ? error.message : String(error)).slice(0, 2000),
           completedAt: sql`now()`,
@@ -296,10 +337,11 @@ export class SubscriptionService {
   ): Promise<t.TenantSubscription> {
     const db = tx ?? this.db
     const sub = await this.getSubscriptionOrThrow(subscriptionId, db)
+    if (input.planId !== undefined && input.planId !== sub.planId) {
+      throw new SubscriptionPlanChangeError()
+    }
     const provider = this.providerRegistry.get(sub.providerName)
 
-    const planChange =
-      input.planId && input.planId !== sub.planId ? await this.applyPlanChange(sub, input.planId, db) : {}
     const cancelChange =
       input.cancelAtPeriodEnd === undefined
         ? {}
@@ -318,7 +360,6 @@ export class SubscriptionService {
         : await this.applyPaymentMethod(sub, input.paymentMethodId, provider)
 
     const updateData: Partial<t.NewTenantSubscription> = {
-      ...planChange,
       ...cancelChange,
       ...trialChange,
       ...paymentMethodChange,
@@ -335,32 +376,6 @@ export class SubscriptionService {
     }
 
     return updated
-  }
-
-  /**
-   * Aplica upgrade/downgrade de plano no provider (efeito) e devolve o patch local.
-   */
-  private async applyPlanChange(
-    sub: t.TenantSubscription,
-    planId: string,
-    db: Db | DbTx,
-  ): Promise<Partial<t.NewTenantSubscription>> {
-    const newPlan = await this.planService.getPlan(planId, db)
-    if (newPlan.providerName !== sub.providerName) {
-      throw new Error('Cannot change provider via update. Create new subscription.')
-    }
-
-    const priceId = newPlan.providerPriceId ?? ''
-    if (!priceId) {
-      throw new Error('New plan has no providerPriceId')
-    }
-
-    await this.providerRegistry.get(sub.providerName).updateSubscription(sub.providerSubscriptionId ?? '', {
-      priceId,
-      prorationBehavior: 'create_prorations',
-    })
-
-    return { planId }
   }
 
   /**

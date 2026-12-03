@@ -47,6 +47,7 @@ export type {
   TenantBillingOperation,
   NewTenantBillingOperation,
   BillingOperationStatus,
+  BillingFailureClass,
 } from './assignment.js'
 export type {
   CatalogService,

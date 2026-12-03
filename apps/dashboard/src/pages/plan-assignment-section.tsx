@@ -55,7 +55,7 @@ function AssignmentFields({ assignment }: { readonly assignment: AdminPlanAssign
         </dd>
       </div>
       <div>
-        <dt className="text-caption-1-semibold text-text-tertiary">Preço acordado</dt>
+        <dt className="text-caption-1-semibold text-text-tertiary">Preço atribuído</dt>
         <dd className="text-body-regular text-text-primary">
           {formatMoney(assignment.agreedPriceMicros, assignment.currency)} / {assignment.plan.interval}
         </dd>

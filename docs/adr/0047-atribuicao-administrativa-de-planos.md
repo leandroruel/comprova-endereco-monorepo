@@ -30,7 +30,7 @@ Agendamento (`scheduled`) não faz parte desta versão. A restrição `EXCLUDE` 
 
 ### 2. Snapshot comercial
 
-Cada atribuição guarda `commercial_snapshot` com `version = 1`, contendo nome/slug, modelo, moeda, preço de catálogo, franquias, preços adicionais, limites, features, intervalo, trial e serviços vinculados com suas configurações. `agreed_price_micros` permanece em coluna própria e registra o preço negociado.
+Cada atribuição guarda `commercial_snapshot` com `version = 1`, contendo nome/slug, modelo, moeda, preço de catálogo, preço efetivamente atribuído (`agreedPriceMicros`), franquias, preços adicionais, limites, features, intervalo, trial e serviços vinculados com suas configurações. `agreed_price_micros` permanece em coluna própria e é a fonte do valor efetivo; o JSON também o registra para que a leitura histórica não dependa do catálogo atual.
 
 Não copiamos IDs do provider, status de sincronização, metadata operacional ou timestamps do plano. Não interpretamos franquia como unidade definitiva de cobrança; essa decisão continua vinculada ao ADR-0044. Uma versão futura do snapshot deverá ser aditiva e explicitamente versionada.
 
@@ -42,7 +42,8 @@ Não copiamos IDs do provider, status de sincronização, metadata operacional o
 - `incomplete` e operações de contratação em andamento bloqueiam alterações.
 - `active`, `trialing`, `past_due`, `paused` e `unpaid` são contratação efetiva e bloqueiam alteração isolada. Upgrade/downgrade será um fluxo posterior sincronizado com o provider.
 - `canceled` e `incomplete_expired` são históricos e não bloqueiam uma nova atribuição.
-- Falha de operação com resultado externo incerto permanece bloqueante até retry idempotente ou `reconciled_at` registrado por reconciliação administrativa.
+- `updateSubscription` rejeita alteração isolada de `planId` com `409 SUBSCRIPTION_PLAN_CHANGE_UNSUPPORTED`; os demais campos (cancelamento, trial, payment method) continuam suportados. A troca de plano exige o fluxo futuro de upgrade/downgrade, que atualizará atribuição, subscription local, provider e snapshot na mesma operação.
+- Falha de contratação é classificada antes de bloquear: `pre_provider` (comprovadamente antes da criação da assinatura) não bloqueia e permite retry; `uncertain` (timeout/erro na criação) e `persistence` (provider confirmou, persistência local falhou) bloqueiam até retry idempotente ou `reconciled_at` registrado por reconciliação administrativa.
 
 ### 4. Concorrência e idempotência
 
@@ -55,7 +56,7 @@ Toda mutação da atribuição executa, nesta ordem:
 
 `activateBilling` usa o mesmo lock do tenant em duas transações curtas. Entre elas persiste `tenant_billing_operation(status = 'in_progress')`, que bloqueia a alteração administrativa enquanto o provider é chamado. Nenhuma transação PostgreSQL fica aberta durante chamada externa.
 
-Cada tentativa lógica possui `idempotency_key` própria, usada também no provider; não se reutiliza a antiga chave derivada apenas de tenant e plano. O par `(expectedAssignmentId, banco transacional)` evita sobrescrita silenciosa. O índice único parcial e a constraint de exclusão são a garantia final mesmo diante de um consumidor que não respeite o protocolo de lock.
+Cada tentativa lógica possui `idempotency_key` obrigatória, definida pelo consumidor e usada também no provider. A chave é validada (16–255 caracteres), persistida no ledger antes da chamada externa e obrigatoriamente reutilizada em retries; o serviço não gera UUID interno, pois isso tornaria a operação irrecuperável após timeout. Uma chave não pode ser reaproveitada para outro tenant/plano. O par `(expectedAssignmentId, banco transacional)` evita sobrescrita silenciosa. O índice único parcial e a constraint de exclusão são a garantia final mesmo diante de um consumidor que não respeite o protocolo de lock.
 
 ### 5. Backfill
 
@@ -69,10 +70,14 @@ Os endpoints administrativos usam `requireAdmin`, sessão Better Auth do dashboa
 
 O Verifier não recebe endpoint de alteração nem etapa de escolha de plano. Uma futura leitura deverá ser somente `GET /v1/organizations/:tenantId/plan-assignment`, protegida por sessão e membership, com tenant validado no servidor. Esse contrato está documentado, mas não implementado nesta etapa.
 
+### 7. Preço da atribuição administrativa
+
+A atribuição administrativa usa o preço vigente de `billing_plan.monthly_price_micros`. Nem a API nem o painel aceitam preço individual: `agreed_price_micros` existe no domínio para importação/backfill e é preenchido com o preço do catálogo quando não informado. Não há regra comercial aprovada para preço negociado por organização; essa decisão permanece pendente e não deve ser simulada pela interface. O snapshot registra o preço efetivamente atribuído, de modo que uma mudança futura no catálogo não reescreva o histórico.
+
 ## Consequências
 
 - Organizações podem existir sem plano, customer, assinatura ou pagamento; também podem ter plano atribuído sem contratação.
 - Mudanças no catálogo não reescrevem a explicação comercial das atribuições históricas.
 - Uma alteração após contratação exige fluxo dedicado; esta etapa deliberadamente retorna `409 ASSIGNMENT_LOCKED`.
-- Operações falhas podem exigir intervenção manual. Essa indisponibilidade é preferível a criar uma contratação para um plano que o administrador substituiu durante um timeout.
+- Operações com resultado incerto ou falha de persistência podem exigir intervenção manual. Essa indisponibilidade é preferível a criar uma contratação para um plano que o administrador substituiu durante um timeout. Falhas comprovadamente anteriores ao provider não bloqueiam a organização.
 - A política operacional de liberação da Etapa 1 e o comportamento financeiro de invoices/webhooks não foram alterados.
