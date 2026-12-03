@@ -116,7 +116,7 @@ export const makeAssignmentService = (deps: AssignmentServiceDeps) => {
       createdByAdminId,
       changeReason,
       agreedPriceMicros,
-      currency = 'BRL',
+      currency,
       tx,
     } = options
 
@@ -130,10 +130,10 @@ export const makeAssignmentService = (deps: AssignmentServiceDeps) => {
 
     const agreedPrice = agreedPriceMicros ?? plan.monthlyPriceMicros
 
-    // Verifica se já existe atribuição vigente
-    const activeAssignment = await getActiveAssignmentForUpdate(tenantId, tx ?? db)
-
     return client.transaction(async (tx) => {
+      // Busca atribuição vigente COM lock DENTRO da transação
+      const activeAssignment = await getActiveAssignmentForUpdate(tenantId, tx)
+
       if (activeAssignment) {
         // Encerra atribuição anterior
         const endReason =
@@ -144,7 +144,7 @@ export const makeAssignmentService = (deps: AssignmentServiceDeps) => {
           .set({
             endedAt: sql`now()`,
             endReason,
-            changeReason: changeReason ?? `Substituído por atribuição ${source}`,
+            // Preserva o changeReason original da atribuição antiga
             updatedAt: sql`now()`,
           })
           .where(eq(t.tenantPlanAssignment.assignmentId, activeAssignment.assignment.assignmentId))
@@ -158,9 +158,10 @@ export const makeAssignmentService = (deps: AssignmentServiceDeps) => {
           planId,
           startedAt: sql`now()`,
           agreedPriceMicros: agreedPrice,
-          currency,
+          currency: currency ?? plan.currency,
           source,
           createdByAdminId,
+          // Novo motivo é armazenado apenas na nova atribuição
           changeReason: changeReason ?? `Atribuição inicial (${source})`,
         })
         .returning()
@@ -186,7 +187,7 @@ export const makeAssignmentService = (deps: AssignmentServiceDeps) => {
     const [updated] = await client
       .update(t.tenantPlanAssignment)
       .set({
-        endedAt: sql`now()`,
+        endedAt: sql`statement_timestamp()`,
         endReason,
         updatedAt: sql`now()`,
       })
