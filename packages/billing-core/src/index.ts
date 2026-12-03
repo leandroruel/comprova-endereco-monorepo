@@ -28,6 +28,23 @@ export {
 export { CustomerService } from './customer.service.js'
 export { SubscriptionService } from './subscription.service.js'
 export { InvoiceService } from './invoice.service.js'
+export {
+  makeAssignmentService,
+  PlanAssignmentError,
+  PlanMismatchError,
+  AssignmentLockedError,
+} from './assignment.service.js'
+export type {
+  AssignmentService,
+  AssignmentServiceDeps,
+  ActivePlanAssignment,
+  AssignmentAdmin,
+  AssignmentBlock,
+  AssignPlanInput,
+  ReplaceAssignmentInput,
+  CancelAssignmentInput,
+  PlanAssignmentErrorCode,
+} from './assignment.service.js'
 
 // Types re-exportados para conveniência
 export type { PlanFeatures, PlanPricing } from './provider.js'

@@ -13,6 +13,13 @@ import { eq, and, desc, isNull, isNotNull, lt, or, sql } from '@comprova/db'
 import { BillingPlanService } from './plan.service.js'
 import { CustomerService } from './customer.service.js'
 import { InvoiceService } from './invoice.service.js'
+import {
+  makeAssignmentService,
+  AssignmentLockedError,
+  PlanAssignmentError,
+  PlanMismatchError,
+} from './assignment.service.js'
+import { BillingError } from './errors.js'
 import { randomUUID } from 'node:crypto'
 
 /**
@@ -28,6 +35,8 @@ export interface ActivateBillingInput {
   readonly paymentMethodId?: string
   readonly trialDays?: number
   readonly billingContact: BillingContact
+  /** Identidade da tentativa lógica. Nunca derivada apenas de tenant + plano. */
+  readonly idempotencyKey?: string
 }
 
 export interface SubscriptionWithPlan {
@@ -45,98 +54,231 @@ export class SubscriptionService {
   ) {}
 
   /**
-   * Ativa billing para um tenant (chamado pelo admin).
-   * Cria customer no provider, anexa payment method se fornecido,
-   * e cria a subscription.
+   * Ativa billing sem manter transação PostgreSQL aberta no provider.
+   *
+   * Uma operação persistida reserva a contratação. Início e conclusão usam o
+   * mesmo lock do tenant que o AssignmentService, impedindo substituição do
+   * plano entre a validação e a chamada externa.
    */
-  async activateBilling(input: ActivateBillingInput, tx?: DbTx): Promise<t.TenantSubscription> {
-    const db = tx ?? this.db
+  async activateBilling(input: ActivateBillingInput): Promise<t.TenantSubscription> {
+    const assignments = makeAssignmentService({ db: this.db })
+    const prepared = await this.db.transaction(async (tx) => {
+      const tenant = await tx.execute(
+        sql`SELECT tenant_id FROM tenant WHERE tenant_id = ${input.tenantId} FOR UPDATE`,
+      )
+      if (tenant.length === 0) throw new BillingError('not_found', 'Tenant not found')
 
-    // 1. Valida plano
-    const plan = await this.planService.getPlan(input.planId, db)
-    if (!plan.isActive) {
-      throw new Error(`Plan is not active: ${input.planId}`)
-    }
+      const idempotencyKey = input.idempotencyKey ?? randomUUID()
+      const [existingOperation] = await tx
+        .select()
+        .from(t.tenantBillingOperation)
+        .where(eq(t.tenantBillingOperation.idempotencyKey, idempotencyKey))
+        .limit(1)
+      if (existingOperation) {
+        if (existingOperation.tenantId !== input.tenantId || existingOperation.planId !== input.planId) {
+          throw new BillingError('validation', 'Idempotency key already belongs to another operation')
+        }
+        if (existingOperation.status === 'in_progress') {
+          throw new BillingError('conflict', 'Billing activation is already in progress')
+        }
+        if (existingOperation.status === 'succeeded') {
+          const [existingSubscription] = await tx
+            .select()
+            .from(t.tenantSubscription)
+            .where(
+              eq(t.tenantSubscription.providerSubscriptionId, existingOperation.providerSubscriptionId ?? ''),
+            )
+            .limit(1)
+          if (!existingSubscription) {
+            throw new BillingError('provider', 'Completed billing operation requires reconciliation')
+          }
+          return { existingSubscription }
+        }
+      }
 
-    const provider = this.providerRegistry.get(plan.providerName)
-    const priceId = plan.providerPriceId ?? ''
-    if (!priceId) {
-      throw new Error('Plan has no providerPriceId')
-    }
+      const activeAssignment = await assignments.getActiveAssignmentForUpdate(input.tenantId, tx)
+      if (!activeAssignment) {
+        throw new PlanAssignmentError(
+          'PLAN_ASSIGNMENT_REQUIRED',
+          'A organização precisa de uma atribuição vigente antes da contratação',
+        )
+      }
+      if (activeAssignment.assignment.planId !== input.planId) {
+        throw new PlanMismatchError(activeAssignment.assignment.planId, input.planId)
+      }
+      const block = await assignments.getAssignmentBlock(input.tenantId, tx)
+      const isRetryOfSameFailedOperation =
+        existingOperation?.status === 'failed' &&
+        block?.code === 'CONTRACTING_RECONCILIATION' &&
+        block.operationId === existingOperation.operationId
+      if (block && !isRetryOfSameFailedOperation) {
+        throw new AssignmentLockedError(input.tenantId, 'Já existe contratação efetiva ou em andamento')
+      }
 
-    // 2. Garante customer no provider
-    const customerResult = await this.customerService.ensureCustomer(input.tenantId, input.billingContact, db)
+      const plan = await this.planService.getPlan(input.planId, tx)
+      if (!plan.isActive || plan.status !== 'active')
+        throw new BillingError('validation', 'Plan is not active')
+      if (!plan.providerPriceId) throw new BillingError('validation', 'Plan has no providerPriceId')
 
-    // 3. Anexa payment method se fornecido
-    if (input.paymentMethodId) {
-      await provider.attachPaymentMethod(customerResult.providerCustomerId, input.paymentMethodId)
-    }
-
-    // 4. Cria subscription no provider - sempre allow_incomplete para permitir 3DS
-    const subscription = await provider.createSubscription({
-      customerId: customerResult.providerCustomerId,
-      priceId,
-      trialDays: input.trialDays ?? plan.trialPeriodDays ?? undefined,
-      defaultPaymentMethodId: input.paymentMethodId,
-      paymentBehavior: 'allow_incomplete',
-      metadata: {
-        comprova_tenant_id: input.tenantId,
-        comprova_plan_id: plan.id,
-      },
-      idempotencyKey: `sub-${input.tenantId}-${plan.id}`,
+      const operation = existingOperation
+        ? (
+            await tx
+              .update(t.tenantBillingOperation)
+              .set({
+                assignmentId: activeAssignment.assignment.assignmentId,
+                status: 'in_progress',
+                lastError: null,
+                completedAt: null,
+                reconciledAt: null,
+                updatedAt: sql`now()`,
+              })
+              .where(eq(t.tenantBillingOperation.operationId, existingOperation.operationId))
+              .returning()
+          )[0]
+        : (
+            await tx
+              .insert(t.tenantBillingOperation)
+              .values({
+                tenantId: input.tenantId,
+                planId: input.planId,
+                assignmentId: activeAssignment.assignment.assignmentId,
+                idempotencyKey,
+              })
+              .returning()
+          )[0]
+      if (!operation) throw new Error('Failed to reserve billing operation')
+      return { operation, plan }
     })
 
-    const now = new Date()
-    const periodEnd = subscription.currentPeriodEnd ?? new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000)
+    if ('existingSubscription' in prepared && prepared.existingSubscription) {
+      return prepared.existingSubscription
+    }
+    const { operation, plan } = prepared
+    const provider = this.providerRegistry.get(plan.providerName)
+    let providerSubscriptionId: string | undefined
 
-    // 5. Salva subscription local
-    const [created] = await db
-      .insert(t.tenantSubscription)
-      .values({
-        id: randomUUID(),
-        tenantId: input.tenantId,
-        planId: input.planId,
-        providerName: plan.providerName,
-        providerCustomerId: customerResult.providerCustomerId,
-        providerSubscriptionId: subscription.id,
-        status: subscription.status,
-        currentPeriodStart: subscription.currentPeriodStart ?? now,
-        currentPeriodEnd: periodEnd,
-        trialStart: subscription.trialStart,
-        trialEnd: subscription.trialEnd,
-        cancelAtPeriodEnd: subscription.cancelAtPeriodEnd,
-        canceledAt: subscription.canceledAt,
-        pausedAt: subscription.pausedAt,
-        paymentMethodId: subscription.defaultPaymentMethodId ?? input.paymentMethodId,
-        billingContactEmail: input.billingContact.email,
-        billingCompanyName: input.billingContact.companyName,
-        billingCnpj: input.billingContact.taxId,
-        billingAddress: input.billingContact.address,
-        billingCycleAnchor: subscription.currentPeriodStart ?? now,
-        periodStart: subscription.currentPeriodStart ?? now,
-        periodEnd,
+    try {
+      const customer = await this.customerService.ensureCustomer(
+        input.tenantId,
+        input.billingContact,
+        this.db,
+      )
+      if (input.paymentMethodId) {
+        await provider.attachPaymentMethod(customer.providerCustomerId, input.paymentMethodId)
+      }
+      const subscription = await provider.createSubscription({
+        customerId: customer.providerCustomerId,
+        priceId: plan.providerPriceId!,
+        trialDays: input.trialDays ?? plan.trialPeriodDays ?? undefined,
+        defaultPaymentMethodId: input.paymentMethodId,
+        paymentBehavior: 'allow_incomplete',
         metadata: {
           comprova_tenant_id: input.tenantId,
           comprova_plan_id: plan.id,
+          comprova_operation_id: operation.operationId,
         },
+        idempotencyKey: operation.idempotencyKey,
       })
-      .returning()
+      providerSubscriptionId = subscription.id
 
-    if (!created) {
-      throw new Error('Failed to create tenant subscription')
+      return await this.db.transaction(async (tx) => {
+        await tx.execute(sql`SELECT tenant_id FROM tenant WHERE tenant_id = ${input.tenantId} FOR UPDATE`)
+        const [existing] = await tx
+          .select()
+          .from(t.tenantSubscription)
+          .where(eq(t.tenantSubscription.providerSubscriptionId, subscription.id))
+          .limit(1)
+        if (existing) {
+          await tx
+            .update(t.tenantBillingOperation)
+            .set({
+              status: 'succeeded',
+              providerSubscriptionId: subscription.id,
+              completedAt: sql`now()`,
+              updatedAt: sql`now()`,
+            })
+            .where(eq(t.tenantBillingOperation.operationId, operation.operationId))
+          return existing
+        }
+
+        const now = new Date()
+        const periodEnd = subscription.currentPeriodEnd ?? new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000)
+        const [created] = await tx
+          .insert(t.tenantSubscription)
+          .values({
+            id: randomUUID(),
+            tenantId: input.tenantId,
+            planId: input.planId,
+            providerName: plan.providerName,
+            providerCustomerId: customer.providerCustomerId,
+            providerSubscriptionId: subscription.id,
+            status: subscription.status,
+            currentPeriodStart: subscription.currentPeriodStart ?? now,
+            currentPeriodEnd: periodEnd,
+            trialStart: subscription.trialStart,
+            trialEnd: subscription.trialEnd,
+            cancelAtPeriodEnd: subscription.cancelAtPeriodEnd,
+            canceledAt: subscription.canceledAt,
+            pausedAt: subscription.pausedAt,
+            paymentMethodId: subscription.defaultPaymentMethodId ?? input.paymentMethodId,
+            billingContactEmail: input.billingContact.email,
+            billingCompanyName: input.billingContact.companyName,
+            billingCnpj: input.billingContact.taxId,
+            billingAddress: input.billingContact.address,
+            billingCycleAnchor: subscription.currentPeriodStart ?? now,
+            periodStart: subscription.currentPeriodStart ?? now,
+            periodEnd,
+            metadata: {
+              comprova_tenant_id: input.tenantId,
+              comprova_plan_id: plan.id,
+              comprova_operation_id: operation.operationId,
+            },
+          })
+          .returning()
+        if (!created) throw new Error('Failed to create tenant subscription')
+
+        await tx
+          .update(t.tenantPlanAssignment)
+          .set({
+            subscriptionId: created.id,
+            providerSyncStatus: 'synced',
+            lastSyncedAt: sql`now()`,
+            updatedAt: sql`now()`,
+          })
+          .where(eq(t.tenantPlanAssignment.assignmentId, operation.assignmentId))
+        await tx
+          .update(t.tenant)
+          .set({
+            providerName: plan.providerName,
+            stripeCustomerId: customer.providerCustomerId,
+            stripePaymentMethodId: input.paymentMethodId,
+          })
+          .where(eq(t.tenant.tenantId, input.tenantId))
+        await tx
+          .update(t.tenantBillingOperation)
+          .set({
+            status: 'succeeded',
+            providerSubscriptionId: subscription.id,
+            completedAt: sql`now()`,
+            updatedAt: sql`now()`,
+          })
+          .where(eq(t.tenantBillingOperation.operationId, operation.operationId))
+        return created
+      })
+    } catch (error) {
+      await this.db
+        .update(t.tenantBillingOperation)
+        .set({
+          status: 'failed',
+          providerSubscriptionId,
+          lastError: (error instanceof Error ? error.message : String(error)).slice(0, 2000),
+          completedAt: sql`now()`,
+          updatedAt: sql`now()`,
+        })
+        .where(eq(t.tenantBillingOperation.operationId, operation.operationId))
+        .catch(() => undefined)
+      throw error
     }
-
-    // 6. Atualiza tenant com provider info
-    await db
-      .update(t.tenant)
-      .set({
-        providerName: plan.providerName,
-        stripeCustomerId: customerResult.providerCustomerId,
-        stripePaymentMethodId: input.paymentMethodId,
-      })
-      .where(eq(t.tenant.tenantId, input.tenantId))
-
-    return created
   }
 
   /**
