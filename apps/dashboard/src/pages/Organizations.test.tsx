@@ -23,6 +23,7 @@ const makeOrganization = (
   onboardingStatus: 'completed',
   createdAt: NOW,
   plan: { id: PLAN_ID, name: 'Plano Pro', slug: 'plano-pro' },
+  assignedPlan: { id: PLAN_ID, name: 'Plano Pro', slug: 'plano-pro' },
   subscriptionStatus: 'active',
   currentPeriodEnd: '2026-12-31T00:00:00.000Z',
   usage: { units: 12, eventCount: 4 },

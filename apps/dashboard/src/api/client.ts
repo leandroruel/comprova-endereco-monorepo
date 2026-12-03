@@ -689,6 +689,7 @@ export interface AdminOrganizationListItemDto {
   readonly onboardingStatus: string
   readonly createdAt: string
   readonly plan: AdminOrganizationPlanDto | null
+  readonly assignedPlan: AdminOrganizationPlanDto | null
   readonly subscriptionStatus: AdminSubscriptionStatus | null
   readonly currentPeriodEnd: string | null
   readonly usage: {
@@ -771,6 +772,32 @@ export interface AdminSubscriptionDto {
     readonly trialPeriodDays: number | null
   }
   readonly services: AdminPlanServiceDto[]
+}
+
+export type AdminPlanAssignmentStatus = 'active' | 'superseded' | 'canceled'
+
+export interface AdminPlanAssignmentDto {
+  readonly assignmentId: string
+  readonly status: AdminPlanAssignmentStatus
+  readonly startedAt: string
+  readonly endedAt: string | null
+  readonly endReason: string | null
+  readonly agreedPriceMicros: number
+  readonly currency: string
+  readonly source: string
+  readonly changeReason: string | null
+  readonly providerSyncStatus: string
+  readonly subscriptionId: string | null
+  readonly commercialSnapshot: Record<string, unknown>
+  readonly plan: AdminSubscriptionDto['plan'] & {
+    readonly status: string
+    readonly isActive: boolean
+  }
+  readonly createdByAdmin: {
+    readonly id: string
+    readonly name: string
+    readonly email: string
+  } | null
 }
 
 export interface AdminUsageBySourceDto {
@@ -867,6 +894,7 @@ export interface AdminOrganizationDetailResponse {
     readonly createdAt: string
   }
   readonly members: AdminOrganizationMemberDto[]
+  readonly assignment: AdminPlanAssignmentDto | null
   readonly subscription: AdminSubscriptionDto | null
   readonly usage: AdminUsageDto
   readonly finance: AdminFinanceDto
@@ -885,6 +913,48 @@ export async function getAdminOrganizationUsage(
   if (period?.periodEnd) params.set('periodEnd', period.periodEnd)
   const suffix = params.size > 0 ? `?${params.toString()}` : ''
   return catalogRequest<{ usage: AdminUsageDto }>(`/admin/organizations/${tenantId}/usage${suffix}`)
+}
+
+export async function getAdminPlanAssignment(
+  tenantId: string,
+): Promise<{ assignment: AdminPlanAssignmentDto | null }> {
+  return catalogRequest<{ assignment: AdminPlanAssignmentDto | null }>(
+    `/admin/organizations/${tenantId}/plan-assignment`,
+  )
+}
+
+export async function getAdminPlanAssignmentHistory(
+  tenantId: string,
+): Promise<{ history: AdminPlanAssignmentDto[] }> {
+  return catalogRequest<{ history: AdminPlanAssignmentDto[] }>(
+    `/admin/organizations/${tenantId}/plan-assignment/history`,
+  )
+}
+
+export async function createAdminPlanAssignment(
+  tenantId: string,
+  input: { readonly planId: string; readonly reason?: string },
+): Promise<{ assignment: AdminPlanAssignmentDto }> {
+  return catalogRequest<{ assignment: AdminPlanAssignmentDto }>(
+    `/admin/organizations/${tenantId}/plan-assignment`,
+    {
+      method: 'POST',
+      body: JSON.stringify(input),
+    },
+  )
+}
+
+export async function replaceAdminPlanAssignment(
+  tenantId: string,
+  input: { readonly planId: string; readonly expectedAssignmentId: string; readonly reason?: string },
+): Promise<{ assignment: AdminPlanAssignmentDto }> {
+  return catalogRequest<{ assignment: AdminPlanAssignmentDto }>(
+    `/admin/organizations/${tenantId}/plan-assignment`,
+    {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    },
+  )
 }
 
 export type ServiceStatus = 'active' | 'archived'

@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { page } from 'vitest/browser'
 import { render } from 'vitest-browser-react'
-import type { AdminOrganizationDetailResponse } from '@/api/client'
+import type { AdminOrganizationDetailResponse, PlanDto } from '@/api/client'
 import { Alerts } from '@/components/base/alert/alert'
 import { AppProviders } from '@/test-utils/app-providers'
 import { jsonResponse, mockFetch } from '@/test-utils/mock-fetch'
@@ -10,6 +10,65 @@ import OrganizationDetailPage from './OrganizationDetail'
 
 const TENANT_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 const NOW = '2026-11-30T12:00:00.000Z'
+const ASSIGNMENT_ID = 'abababab-abab-4bab-8bab-abababababab'
+
+const makeAssignment = (
+  overrides: Partial<NonNullable<AdminOrganizationDetailResponse['assignment']>> = {},
+): AdminOrganizationDetailResponse['assignment'] => ({
+  assignmentId: ASSIGNMENT_ID,
+  status: 'active',
+  startedAt: '2026-11-01T00:00:00.000Z',
+  endedAt: null,
+  endReason: null,
+  agreedPriceMicros: 149_900_000,
+  currency: 'BRL',
+  source: 'admin',
+  changeReason: 'Oferta negociada',
+  providerSyncStatus: 'synced',
+  subscriptionId: 'cdcdcdcd-cdcd-4dcd-8dcd-cdcdcdcdcdcd',
+  commercialSnapshot: { version: 1 },
+  plan: {
+    id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+    name: 'Plano Pro',
+    slug: 'plano-pro',
+    currency: 'BRL',
+    monthlyPriceMicros: 149_900_000,
+    interval: 'month',
+    intervalCount: 1,
+    trialPeriodDays: 14,
+    status: 'active',
+    isActive: true,
+  },
+  createdByAdmin: { id: 'admin-1', name: 'Admin Comercial', email: 'admin@comprova.test' },
+  ...overrides,
+})
+
+const makePlan = (overrides: Partial<PlanDto> = {}): PlanDto => ({
+  id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+  name: 'Plano Pro',
+  slug: 'plano-pro',
+  description: null,
+  billingModel: 'postpaid',
+  currency: 'BRL',
+  monthlyPriceMicros: 149_900_000,
+  includedValidations: 100,
+  includedCredentials: 0,
+  pricePerValidationMicros: 20_000,
+  pricePerCredentialMicros: 0,
+  features: {},
+  status: 'active',
+  metadata: {},
+  createdAt: NOW,
+  updatedAt: NOW,
+  providerName: 'stripe',
+  providerProductId: 'prod_pro',
+  providerPriceId: 'price_pro',
+  interval: 'month',
+  intervalCount: 1,
+  trialPeriodDays: 14,
+  isActive: true,
+  ...overrides,
+})
 
 const makeDetail = (
   overrides: Partial<AdminOrganizationDetailResponse> = {},
@@ -40,6 +99,7 @@ const makeDetail = (
       joinedAt: NOW,
     },
   ],
+  assignment: makeAssignment(),
   subscription: {
     id: 'cdcdcdcd-cdcd-4dcd-8dcd-cdcdcdcdcdcd',
     status: 'active',
@@ -167,7 +227,7 @@ describe('OrganizationDetailPage', () => {
     await expect.element(page.getByRole('heading', { name: 'Alpha Corp', exact: true })).toBeVisible()
     await expect.element(page.getByText('Alpha Corp Ltda', { exact: true })).toBeVisible()
     await expect.element(page.getByText('Membro Alpha', { exact: true })).toBeVisible()
-    await expect.element(page.getByText('Plano Pro', { exact: true })).toBeVisible()
+    await expect.element(page.getByText('Plano Pro', { exact: true }).first()).toBeVisible()
     await expect.element(page.getByText('Consumo por fonte', { exact: true })).toBeVisible()
     await expect.element(page.getByText(/novembro de 2026/).first()).toBeVisible()
     await expect.element(page.getByText('Validação de endereço', { exact: true })).toBeVisible()
@@ -252,7 +312,7 @@ describe('OrganizationDetailPage', () => {
 
     await expect.element(page.getByText('Não foi possível carregar o consumo do período')).toBeVisible()
     await expect.element(page.getByText('Falha no consumo')).toBeVisible()
-    await expect.element(page.getByText('Plano Pro', { exact: true })).toBeVisible()
+    await expect.element(page.getByText('Plano Pro', { exact: true }).first()).toBeVisible()
     await page.getByRole('button', { name: 'Tentar novamente' }).click()
     await expect.element(page.getByText(/outubro de 2026/).first()).toBeVisible()
     expect(usageResponse).toHaveBeenCalledTimes(2)
@@ -260,6 +320,7 @@ describe('OrganizationDetailPage', () => {
 
   it('distingue ausência de assinatura e ausência de eventos', async () => {
     const detail = makeDetail({
+      assignment: null,
       subscription: null,
       usage: {
         ...makeDetail().usage,
@@ -291,6 +352,7 @@ describe('OrganizationDetailPage', () => {
       .toBeVisible()
     await expect.element(page.getByText('Não há eventos de consumo registrados neste período.')).toBeVisible()
     await expect.element(page.getByText('Nenhuma invoice registrada.')).toBeVisible()
+    await expect.element(page.getByText(/Nenhum plano comercial atribuído/)).toBeVisible()
   })
 
   it('exibe erro e permite tentar novamente', async () => {
@@ -322,5 +384,114 @@ describe('OrganizationDetailPage', () => {
     await page.getByRole('button', { name: 'Voltar para organizações' }).click()
 
     expect(onNavigate).toHaveBeenCalledWith('organizations')
+  })
+
+  it('atribui um plano sem criar assinatura e atualiza o detalhe', async () => {
+    let detail = makeDetail({ assignment: null, subscription: null })
+    const requests = mockFetch(({ method, path }) => {
+      if (method === 'GET' && path === `/v1/admin/organizations/${TENANT_ID}`) {
+        return jsonResponse(detail)
+      }
+      if (method === 'GET' && path === '/v1/plans') return jsonResponse({ plans: [makePlan()] })
+      if (method === 'POST' && path === `/v1/admin/organizations/${TENANT_ID}/plan-assignment`) {
+        detail = makeDetail({ subscription: null })
+        return jsonResponse({ assignment: detail.assignment }, 201)
+      }
+    })
+
+    await renderPage()
+    await page.getByRole('button', { name: 'Atribuir plano', exact: true }).click()
+    await expect.element(page.getByRole('dialog')).toBeVisible()
+    await page.getByRole('button', { name: /Selecione um plano/ }).click({ timeout: 3000 })
+    await page.getByRole('option', { name: /Plano Pro/ }).click()
+    await page.getByRole('textbox', { name: 'Motivo administrativo (opcional)' }).fill('Negociação inicial')
+    await page.getByRole('button', { name: 'Confirmar atribuição', exact: true }).click()
+
+    await expect.element(page.getByText('Plano atribuído', { exact: true }).first()).toBeVisible()
+    const request = requests().find((item) => item.method === 'POST')
+    expect(request?.body).toMatchObject({ planId: makePlan().id, reason: 'Negociação inicial' })
+    await expect.element(page.getByText('Admin Comercial', { exact: true })).toBeVisible()
+  })
+
+  it('substitui o plano usando a atribuição esperada', async () => {
+    const basicPlan = makePlan({
+      id: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+      name: 'Plano Basic',
+      slug: 'plano-basic',
+      monthlyPriceMicros: 49_900_000,
+    })
+    let detail = makeDetail({ subscription: null })
+    const requests = mockFetch(({ method, path }) => {
+      if (method === 'GET' && path === `/v1/admin/organizations/${TENANT_ID}`) return jsonResponse(detail)
+      if (method === 'GET' && path === '/v1/plans') return jsonResponse({ plans: [makePlan(), basicPlan] })
+      if (method === 'PUT' && path === `/v1/admin/organizations/${TENANT_ID}/plan-assignment`) {
+        detail = makeDetail({
+          subscription: null,
+          assignment: makeAssignment({
+            plan: { ...makeAssignment()!.plan, id: basicPlan.id, name: basicPlan.name, slug: basicPlan.slug },
+          }),
+        })
+        return jsonResponse({ assignment: detail.assignment })
+      }
+    })
+
+    await renderPage()
+    await page.getByRole('button', { name: 'Alterar plano', exact: true }).click()
+    await page.getByRole('button', { name: /Selecione um plano/ }).click()
+    await page.getByRole('option', { name: /Plano Basic/ }).click()
+    await page.getByRole('button', { name: 'Confirmar alteração', exact: true }).click()
+
+    await expect.element(page.getByText('Plano substituído', { exact: true })).toBeVisible()
+    expect(requests().find((item) => item.method === 'PUT')?.body).toMatchObject({
+      planId: basicPlan.id,
+      expectedAssignmentId: ASSIGNMENT_ID,
+    })
+  })
+
+  it('mostra conflito de concorrência sem simular sucesso', async () => {
+    mockFetch(({ method, path }) => {
+      if (method === 'GET' && path === `/v1/admin/organizations/${TENANT_ID}`) {
+        return jsonResponse(makeDetail({ subscription: null }))
+      }
+      if (method === 'GET' && path === '/v1/plans') return jsonResponse({ plans: [makePlan()] })
+      if (method === 'PUT' && path === `/v1/admin/organizations/${TENANT_ID}/plan-assignment`) {
+        return jsonResponse({ title: 'A atribuição foi alterada por outra operação' }, 409)
+      }
+    })
+
+    await renderPage()
+    await page.getByRole('button', { name: 'Alterar plano', exact: true }).click()
+    await page.getByRole('button', { name: /Selecione um plano/ }).click()
+    await page.getByRole('option', { name: /Plano Pro/ }).click()
+    await page.getByRole('button', { name: 'Confirmar alteração', exact: true }).click()
+
+    await expect.element(page.getByText('A atribuição foi alterada por outra operação')).toBeVisible()
+    await expect.element(page.getByRole('button', { name: 'Confirmar alteração', exact: true })).toBeVisible()
+  })
+
+  it('exibe o histórico e bloqueia alteração com assinatura efetiva', async () => {
+    mockFetch(({ method, path }) => {
+      if (method === 'GET' && path === `/v1/admin/organizations/${TENANT_ID}`)
+        return jsonResponse(makeDetail())
+      if (method === 'GET' && path === `/v1/admin/organizations/${TENANT_ID}/plan-assignment/history`) {
+        return jsonResponse({
+          history: [
+            makeAssignment(),
+            makeAssignment({
+              assignmentId: '99999999-9999-4999-8999-999999999999',
+              status: 'superseded',
+              endedAt: NOW,
+            }),
+          ],
+        })
+      }
+    })
+
+    await renderPage()
+    await expect.element(page.getByRole('button', { name: 'Alterar plano', exact: true })).toBeDisabled()
+    await expect.element(page.getByText(/alteração administrativa está bloqueada/)).toBeVisible()
+    await page.getByRole('button', { name: 'Ver histórico', exact: true }).click()
+    await expect.element(page.getByText('Histórico de atribuições', { exact: true })).toBeVisible()
+    await expect.element(page.getByText('Substituída', { exact: true })).toBeVisible()
   })
 })
