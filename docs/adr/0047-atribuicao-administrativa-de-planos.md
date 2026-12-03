@@ -58,6 +58,8 @@ Toda mutação da atribuição executa, nesta ordem:
 
 Cada tentativa lógica possui `idempotency_key` obrigatória, definida pelo consumidor e usada também no provider. A chave é validada (16–255 caracteres), persistida no ledger antes da chamada externa e obrigatoriamente reutilizada em retries; o serviço não gera UUID interno, pois isso tornaria a operação irrecuperável após timeout. Uma chave não pode ser reaproveitada para outro tenant/plano. O par `(expectedAssignmentId, banco transacional)` evita sobrescrita silenciosa. O índice único parcial e a constraint de exclusão são a garantia final mesmo diante de um consumidor que não respeite o protocolo de lock.
 
+Os termos enviados ao provider (`provider_price_id` e `provider_trial_days`) são congelados na reserva e reutilizados em retries, para que uma mudança de catálogo não faça a mesma chave enviar parâmetros diferentes. Se a operação já tem `provider_subscription_id`, o retry consulta a assinatura existente e não cria outra. Sem ID externo, retries são aceitos apenas dentro da janela de 24h em que o provider pode reter a chave; depois disso a operação exige reconciliação manual.
+
 ### 5. Backfill
 
 A migration 0099 atribui automaticamente somente quando há exatamente uma subscription efetiva e nenhuma `incomplete` no tenant. Preserva preço, moeda e subscription vinculada; `created_by_admin_id` permanece `NULL` e `source = 'migration'`.

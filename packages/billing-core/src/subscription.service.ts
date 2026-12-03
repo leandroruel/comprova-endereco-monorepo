@@ -50,6 +50,13 @@ export interface ActivateBillingInput {
  */
 const IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{15,254}$/
 
+/**
+ * O Stripe pode descartar a chave de idempotência depois de 24h. Passado esse
+ * prazo, um retry sem ID externo conhecido pode criar uma segunda assinatura;
+ * nesse caso a operação exige reconciliação manual.
+ */
+const PROVIDER_IDEMPOTENCY_WINDOW_MS = 24 * 60 * 60 * 1000
+
 const assertIdempotencyKey = (idempotencyKey: string): void => {
   if (!IDEMPOTENCY_KEY_PATTERN.test(idempotencyKey)) {
     throw new BillingError(
@@ -70,6 +77,18 @@ export class SubscriptionPlanChangeError extends BillingError {
   constructor() {
     super('conflict', 'Alteração de plano após contratação exige o fluxo controlado de upgrade/downgrade')
     this.name = 'SubscriptionPlanChangeError'
+  }
+}
+
+export class BillingRetryWindowExpiredError extends BillingError {
+  readonly code = 'BILLING_RECONCILIATION_REQUIRED'
+
+  constructor() {
+    super(
+      'conflict',
+      'A janela de idempotência do provider expirou; reconcilie a operação antes de tentar novamente',
+    )
+    this.name = 'BillingRetryWindowExpiredError'
   }
 }
 
@@ -124,6 +143,14 @@ export class SubscriptionService {
           }
           return { existingSubscription }
         }
+        // Sem ID externo conhecido, a chave só protege enquanto o provider
+        // ainda pode retê-la. Depois da janela, repetir a criação é inseguro.
+        if (
+          !existingOperation.providerSubscriptionId &&
+          Date.now() - existingOperation.createdAt.getTime() >= PROVIDER_IDEMPOTENCY_WINDOW_MS
+        ) {
+          throw new BillingRetryWindowExpiredError()
+        }
       }
 
       const activeAssignment = await assignments.getActiveAssignmentForUpdate(input.tenantId, tx)
@@ -174,6 +201,10 @@ export class SubscriptionService {
                 planId: input.planId,
                 assignmentId: activeAssignment.assignment.assignmentId,
                 idempotencyKey,
+                // Congela os termos enviados ao provider. Retries reutilizam
+                // estes valores mesmo se o catálogo mudar.
+                providerPriceId: plan.providerPriceId,
+                providerTrialDays: input.trialDays ?? plan.trialPeriodDays ?? null,
               })
               .returning()
           )[0]
@@ -185,37 +216,55 @@ export class SubscriptionService {
       return prepared.existingSubscription
     }
     const { operation, plan } = prepared
-    const provider = this.providerRegistry.get(plan.providerName)
-    let providerSubscriptionId: string | undefined
-    // Enquanto não houver chamada de criação, uma falha é comprovadamente
-    // anterior ao provider e não bloqueia alterações administrativas.
-    let failureClass: t.BillingFailureClass = 'pre_provider'
+    // Um ID já confirmado em tentativa anterior é reutilizado via lookup no
+    // provider, sem criar uma segunda assinatura.
+    let providerSubscriptionId: string | undefined = operation.providerSubscriptionId ?? undefined
+    // Sem ID externo, uma falha antes da criação é comprovadamente anterior ao
+    // provider. Com ID, qualquer falha restante é de persistência/reconciliação.
+    let failureClass: t.BillingFailureClass = providerSubscriptionId ? 'persistence' : 'pre_provider'
+    const retryWindowExpired = Date.now() - operation.createdAt.getTime() >= PROVIDER_IDEMPOTENCY_WINDOW_MS
 
     try {
-      const customer = await this.customerService.ensureCustomer(
-        input.tenantId,
-        input.billingContact,
-        this.db,
-      )
-      if (input.paymentMethodId) {
-        await provider.attachPaymentMethod(customer.providerCustomerId, input.paymentMethodId)
+      // A resolução do provider também precisa estar sob o tratamento de erro:
+      // um provider não registrado não pode deixar a reserva em in_progress.
+      const provider = this.providerRegistry.get(plan.providerName)
+      let subscription = providerSubscriptionId
+        ? await provider.getSubscription(providerSubscriptionId)
+        : null
+      if (!subscription && retryWindowExpired) throw new BillingRetryWindowExpiredError()
+
+      let providerCustomerId: string
+      if (subscription) {
+        providerCustomerId = subscription.customerId
+      } else {
+        const customer = await this.customerService.ensureCustomer(
+          input.tenantId,
+          input.billingContact,
+          this.db,
+        )
+        providerCustomerId = customer.providerCustomerId
+        if (input.paymentMethodId) {
+          await provider.attachPaymentMethod(providerCustomerId, input.paymentMethodId)
+        }
+        // A partir daqui a chamada pode ter sido processada mesmo em caso de
+        // erro/timeout; o resultado é incerto até retry/reconciliação.
+        failureClass = 'uncertain'
+        subscription = await provider.createSubscription({
+          customerId: providerCustomerId,
+          // Termos congelados na reserva: o retry não pode enviar preço/trial
+          // diferentes sob a mesma chave se o catálogo mudar.
+          priceId: operation.providerPriceId ?? plan.providerPriceId!,
+          trialDays: operation.providerTrialDays ?? undefined,
+          defaultPaymentMethodId: input.paymentMethodId,
+          paymentBehavior: 'allow_incomplete',
+          metadata: {
+            comprova_tenant_id: input.tenantId,
+            comprova_plan_id: plan.id,
+            comprova_operation_id: operation.operationId,
+          },
+          idempotencyKey: operation.idempotencyKey,
+        })
       }
-      // A partir daqui a chamada pode ter sido processada mesmo em caso de
-      // erro/timeout; o resultado é incerto até retry/reconciliação.
-      failureClass = 'uncertain'
-      const subscription = await provider.createSubscription({
-        customerId: customer.providerCustomerId,
-        priceId: plan.providerPriceId!,
-        trialDays: input.trialDays ?? plan.trialPeriodDays ?? undefined,
-        defaultPaymentMethodId: input.paymentMethodId,
-        paymentBehavior: 'allow_incomplete',
-        metadata: {
-          comprova_tenant_id: input.tenantId,
-          comprova_plan_id: plan.id,
-          comprova_operation_id: operation.operationId,
-        },
-        idempotencyKey: operation.idempotencyKey,
-      })
       providerSubscriptionId = subscription.id
       // Provider confirmou a assinatura: falhas restantes são de persistência
       // local e precisam preservar o ID externo para reconciliação.
@@ -250,7 +299,7 @@ export class SubscriptionService {
             tenantId: input.tenantId,
             planId: input.planId,
             providerName: plan.providerName,
-            providerCustomerId: customer.providerCustomerId,
+            providerCustomerId,
             providerSubscriptionId: subscription.id,
             status: subscription.status,
             currentPeriodStart: subscription.currentPeriodStart ?? now,
@@ -290,7 +339,7 @@ export class SubscriptionService {
           .update(t.tenant)
           .set({
             providerName: plan.providerName,
-            stripeCustomerId: customer.providerCustomerId,
+            stripeCustomerId: providerCustomerId,
             stripePaymentMethodId: input.paymentMethodId,
           })
           .where(eq(t.tenant.tenantId, input.tenantId))

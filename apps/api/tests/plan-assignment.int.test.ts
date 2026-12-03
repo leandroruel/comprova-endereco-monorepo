@@ -493,6 +493,17 @@ describe('Tenant plan assignment API e domínio', () => {
     await insertSubscription(canceled, 'canceled')
     const expired = await createTenant('Backfill expirado')
     await insertSubscription(expired, 'incomplete_expired')
+    const historical = await createTenant('Backfill com histórico encerrado')
+    await adminPool.db.insert(t.tenantPlanAssignment).values({
+      tenantId: historical,
+      planId: PLAN_PRO,
+      startedAt: new Date('2026-01-01T00:00:00Z'),
+      endedAt: new Date('2026-02-01T00:00:00Z'),
+      endReason: 'admin_override',
+      agreedPriceMicros: 123_000_000,
+      commercialSnapshot: { version: 1 } as t.CommercialPlanSnapshot,
+    })
+    await insertSubscription(historical, 'active')
 
     await adminPool.db.execute(sql`SELECT backfill_tenant_plan_assignment_0099()`)
 
@@ -506,7 +517,7 @@ describe('Tenant plan assignment API e domínio', () => {
       agreedPriceMicros: 123_000_000,
     })
     expect(migrated[0]!.commercialSnapshot).toMatchObject({ version: 1, planName: 'Plano Pro' })
-    for (const tenantId of [multiple, incomplete, effectiveAndIncomplete, canceled, expired]) {
+    for (const tenantId of [multiple, incomplete, effectiveAndIncomplete, canceled, expired, historical]) {
       expect(await activeAssignments(tenantId)).toHaveLength(0)
     }
     const reviewReason = async (tenantId: string) => {
@@ -522,6 +533,7 @@ describe('Tenant plan assignment API e domínio', () => {
     expect(await reviewReason(effectiveAndIncomplete)).toBe('CONTRACTING_INCOMPLETE')
     expect(await reviewReason(canceled)).toBe('NO_EFFECTIVE_SUBSCRIPTION')
     expect(await reviewReason(expired)).toBe('NO_EFFECTIVE_SUBSCRIPTION')
+    expect(await reviewReason(historical)).toBe('HISTORICAL_ASSIGNMENT_REQUIRES_REVIEW')
   })
 
   it('exibe atribuição sem assinatura na listagem e no detalhe administrativo', async () => {

@@ -1,5 +1,6 @@
 import {
   index,
+  integer,
   pgEnum,
   pgTable,
   text,
@@ -196,6 +197,9 @@ export const tenantBillingOperation = pgTable(
     status: text('status').$type<BillingOperationStatus>().notNull().default('in_progress'),
     failureClass: text('failure_class').$type<BillingFailureClass>(),
     providerSubscriptionId: text('provider_subscription_id'),
+    /** Termos do provider congelados na reserva para retries idempotentes. */
+    providerPriceId: text('provider_price_id'),
+    providerTrialDays: integer('provider_trial_days'),
     lastError: text('last_error'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),

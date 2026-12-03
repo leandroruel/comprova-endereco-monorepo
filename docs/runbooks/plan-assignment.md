@@ -84,7 +84,7 @@ Não migrado automaticamente:
 - múltiplas subscriptions efetivas;
 - qualquer contratação `incomplete`, mesmo coexistindo com uma efetiva;
 - somente `canceled` ou `incomplete_expired`;
-- tenant que já possui qualquer atribuição histórica.
+- tenant que já possui qualquer atribuição histórica (inclusive encerrada).
 
 Consultar o relatório:
 
@@ -99,6 +99,7 @@ Decisões de revisão:
 1. `MULTIPLE_EFFECTIVE_SUBSCRIPTIONS`: reconciliar primeiro as subscriptions no provider e localmente; não escolher a mais recente apenas por data.
 2. `CONTRACTING_INCOMPLETE`: aguardar conclusão/timeout e sincronizar o estado real; não presumir contratação.
 3. `NO_EFFECTIVE_SUBSCRIPTION`: avaliar comercialmente se uma nova oferta deve ser atribuída pelo painel; não inferir vigência de uma subscription cancelada.
+4. `HISTORICAL_ASSIGNMENT_REQUIRES_REVIEW`: existe assinatura efetiva única, mas o tenant só tem atribuição encerrada; decidir no painel se a oferta atual deve ser preservada, substituída ou reatribuída, sem reescrever o histórico.
 
 Depois de corrigir a causa, executar a atribuição pela API. O backfill é idempotente e pode ser reexecutado pelo administrador do banco quando necessário:
 
@@ -122,7 +123,9 @@ Toda operação falha registra `failure_class`:
 
 A `idempotency_key` é obrigatória, tem 16–255 caracteres e é definida pelo consumidor. Ela é persistida no ledger **antes** da chamada ao provider e deve ser reutilizada exatamente como está em toda tentativa da mesma operação. O serviço não gera chave internamente. Uma chave já usada não pode ser reaproveitada para outro tenant ou plano.
 
-Para `uncertain`/`persistence`, primeiro tentar o replay da mesma operação com a **mesma `idempotency_key`**; o provider também recebe essa chave e não deve criar outra subscription. Em `persistence`, o `provider_subscription_id` já fica gravado no ledger e deve ser usado na reconciliação.
+Para `uncertain`/`persistence`, primeiro tentar o replay da mesma operação com a **mesma `idempotency_key`**; o provider também recebe essa chave e não deve criar outra subscription. Os termos enviados (`provider_price_id` e `provider_trial_days`) ficam congelados na reserva, então o retry não muda preço/trial mesmo que o catálogo seja editado.
+
+Em `persistence`, o `provider_subscription_id` já fica gravado no ledger: o retry consulta essa assinatura no provider e reaproveita o ID, sem criar outra. Em `uncertain` sem ID externo, o replay só é permitido dentro de 24h — janela em que o provider ainda pode reter a chave. Depois disso, a API retorna `BILLING_RECONCILIATION_REQUIRED` e a operação precisa ser reconciliada manualmente antes de qualquer novo retry.
 
 Somente após verificar provider e banco, uma reconciliação manual pode liberar a operação:
 

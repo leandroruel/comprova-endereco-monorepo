@@ -234,6 +234,12 @@ SELECT
       WHERE ts.status IN ('active', 'trialing', 'past_due', 'paused', 'unpaid')
     ) > 1 THEN 'MULTIPLE_EFFECTIVE_SUBSCRIPTIONS'
     WHEN bool_or(ts.status = 'incomplete') THEN 'CONTRACTING_INCOMPLETE'
+    WHEN EXISTS (
+      SELECT 1
+      FROM tenant_plan_assignment historical
+      WHERE historical.tenant_id = ts.tenant_id
+        AND historical.ended_at IS NOT NULL
+    ) THEN 'HISTORICAL_ASSIGNMENT_REQUIRES_REVIEW'
     ELSE 'NO_EFFECTIVE_SUBSCRIPTION'
   END AS review_reason,
   jsonb_agg(jsonb_build_object(
@@ -253,7 +259,22 @@ GROUP BY ts.tenant_id
 HAVING count(*) FILTER (
   WHERE ts.status IN ('active', 'trialing', 'past_due', 'paused', 'unpaid')
 ) <> 1
-  OR bool_or(ts.status = 'incomplete');
+  OR bool_or(ts.status = 'incomplete')
+  -- Backfill ignora tenants que já têm qualquer atribuição (inclusive
+  -- encerrada). Quando há exatamente uma assinatura efetiva, o caso precisa
+  -- aparecer para revisão em vez de ficar sem atribuição e sem relatório.
+  OR (
+    count(*) FILTER (
+      WHERE ts.status IN ('active', 'trialing', 'past_due', 'paused', 'unpaid')
+    ) = 1
+    AND NOT bool_or(ts.status = 'incomplete')
+    AND EXISTS (
+      SELECT 1
+      FROM tenant_plan_assignment historical
+      WHERE historical.tenant_id = ts.tenant_id
+        AND historical.ended_at IS NOT NULL
+    )
+  );
 
 COMMENT ON VIEW tenant_plan_assignment_backfill_review IS
   'Casos de subscription sem atribuição vigente que não puderam ser migrados automaticamente pela 0099.';
@@ -275,6 +296,11 @@ CREATE TABLE IF NOT EXISTS tenant_billing_operation (
   failure_class text
     CHECK (failure_class IS NULL OR failure_class IN ('pre_provider', 'uncertain', 'persistence')),
   provider_subscription_id text,
+  -- Congelados na reserva: um retry não pode enviar preço/trial diferentes
+  -- sob a mesma idempotency key se o catálogo mudar no meio do caminho.
+  provider_price_id text,
+  provider_trial_days integer
+    CHECK (provider_trial_days IS NULL OR provider_trial_days >= 0),
   last_error text,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
@@ -331,3 +357,7 @@ COMMENT ON COLUMN tenant_billing_operation.idempotency_key IS
   'Chave única por tentativa lógica; também usada como idempotency key do provider.';
 COMMENT ON COLUMN tenant_billing_operation.failure_class IS
   'pre_provider = falha comprovada antes da assinatura (não bloqueia); uncertain/persistence = resultado externo pendente de retry ou reconciliação.';
+COMMENT ON COLUMN tenant_billing_operation.provider_price_id IS
+  'Price do provider congelado na reserva para que retries enviem os mesmos termos.';
+COMMENT ON COLUMN tenant_billing_operation.provider_trial_days IS
+  'Trial em dias congelado na reserva para que retries enviem os mesmos termos.';

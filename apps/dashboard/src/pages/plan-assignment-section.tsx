@@ -42,6 +42,9 @@ const formatDate = (value: string | null): string =>
 const formatMoney = (micros: number, currency: string): string =>
   new Intl.NumberFormat('pt-BR', { style: 'currency', currency }).format(micros / 1_000_000)
 
+const formatInterval = (interval: string, intervalCount: number): string =>
+  intervalCount === 1 ? interval : `${intervalCount} ${interval}`
+
 function AssignmentFields({ assignment }: { readonly assignment: AdminPlanAssignmentDto }) {
   return (
     <dl className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -57,7 +60,8 @@ function AssignmentFields({ assignment }: { readonly assignment: AdminPlanAssign
       <div>
         <dt className="text-caption-1-semibold text-text-tertiary">Preço atribuído</dt>
         <dd className="text-body-regular text-text-primary">
-          {formatMoney(assignment.agreedPriceMicros, assignment.currency)} / {assignment.plan.interval}
+          {formatMoney(assignment.agreedPriceMicros, assignment.currency)} /{' '}
+          {formatInterval(assignment.plan.interval, assignment.plan.intervalCount)}
         </dd>
       </div>
       <div>
@@ -96,6 +100,12 @@ export function PlanAssignmentSection({
   const { add } = useAlerts()
   const queryClient = useQueryClient()
   const [editorOpen, setEditorOpen] = useState(false)
+  // Identidade capturada ao abrir o editor: um refetch não pode trocar o alvo
+  // do controle otimista enviado ao servidor.
+  const [editorTarget, setEditorTarget] = useState<{
+    assignmentId: string
+    planName: string
+  } | null>(null)
   const [showHistory, setShowHistory] = useState(false)
   const [planId, setPlanId] = useState('')
   const [reason, setReason] = useState('')
@@ -116,10 +126,10 @@ export function PlanAssignmentSection({
   const mutation = useMutation({
     mutationFn: async () => {
       if (!selectedPlan) throw new Error('Selecione um plano disponível')
-      if (assignment) {
+      if (editorTarget) {
         return replaceAdminPlanAssignment(tenantId, {
           planId: selectedPlan.id,
-          expectedAssignmentId: assignment.assignmentId,
+          expectedAssignmentId: editorTarget.assignmentId,
           reason: reason.trim() || undefined,
         })
       }
@@ -130,6 +140,7 @@ export function PlanAssignmentSection({
     },
     onSuccess: () => {
       setEditorOpen(false)
+      setEditorTarget(null)
       setPlanId('')
       setReason('')
       setEditorError(null)
@@ -138,7 +149,7 @@ export function PlanAssignmentSection({
       void queryClient.invalidateQueries({ queryKey: ['admin-plan-assignment-history', tenantId] })
       add({
         variant: 'info',
-        title: assignment ? 'Plano substituído' : 'Plano atribuído',
+        title: editorTarget ? 'Plano substituído' : 'Plano atribuído',
         message: 'A decisão comercial foi registrada sem criar ou alterar uma assinatura.',
       })
     },
@@ -146,6 +157,9 @@ export function PlanAssignmentSection({
   })
 
   const openEditor = () => {
+    setEditorTarget(
+      assignment ? { assignmentId: assignment.assignmentId, planName: assignment.plan.name } : null,
+    )
     setPlanId('')
     setReason('')
     setEditorError(null)
@@ -248,7 +262,7 @@ export function PlanAssignmentSection({
         {({ close }) => (
           <>
             <ModalHeader
-              title={assignment ? 'Alterar plano atribuído' : 'Atribuir plano comercial'}
+              title={editorTarget ? 'Alterar plano atribuído' : 'Atribuir plano comercial'}
               description="Revise a oferta e confirme. Esta ação não cria customer, assinatura ou cobrança no provider."
               showCloseButton
             />
@@ -265,9 +279,9 @@ export function PlanAssignmentSection({
                   mutation.mutate()
                 }}
               >
-                {assignment ? (
+                {editorTarget ? (
                   <div className="rounded-xl bg-background-secondary-default p-3 text-body-regular text-text-secondary">
-                    Plano atual: <strong className="text-text-primary">{assignment.plan.name}</strong>. A
+                    Plano atual: <strong className="text-text-primary">{editorTarget.planName}</strong>. A
                     atribuição atual será encerrada e preservada no histórico.
                   </div>
                 ) : null}
@@ -300,7 +314,8 @@ export function PlanAssignmentSection({
                   >
                     {availablePlans.map((plan) => (
                       <SelectItem key={plan.id} id={plan.id} textValue={plan.name}>
-                        {plan.name} · {formatMoney(plan.monthlyPriceMicros, plan.currency)} / {plan.interval}
+                        {plan.name} · {formatMoney(plan.monthlyPriceMicros, plan.currency)} /{' '}
+                        {formatInterval(plan.interval, plan.intervalCount)}
                       </SelectItem>
                     ))}
                   </Select>
@@ -309,8 +324,8 @@ export function PlanAssignmentSection({
                   <div className="rounded-xl border border-border-button-default p-3 text-body-regular text-text-secondary">
                     Nova oferta: {selectedPlan.name} ·{' '}
                     {formatMoney(selectedPlan.monthlyPriceMicros, selectedPlan.currency)} /{' '}
-                    {selectedPlan.interval} · {selectedPlan.includedValidations.toLocaleString('pt-BR')}{' '}
-                    validações incluídas.
+                    {formatInterval(selectedPlan.interval, selectedPlan.intervalCount)} ·{' '}
+                    {selectedPlan.includedValidations.toLocaleString('pt-BR')} validações incluídas.
                   </div>
                 ) : null}
                 <Input
@@ -335,7 +350,7 @@ export function PlanAssignmentSection({
                   >
                     {mutation.isPending
                       ? 'Salvando…'
-                      : assignment
+                      : editorTarget
                         ? 'Confirmar alteração'
                         : 'Confirmar atribuição'}
                   </Button>

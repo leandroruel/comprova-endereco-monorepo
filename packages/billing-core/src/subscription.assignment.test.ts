@@ -117,9 +117,16 @@ const providerSubscription: ProviderSubscription = {
 class DeferredProvider {
   readonly name = 'stripe'
   createSubscriptionCalls = 0
+  getSubscriptionCalls = 0
   updateCustomerCalls = 0
   attachPaymentMethodCalls = 0
   idempotencyKeys: string[] = []
+  readonly createInputs: Array<{
+    idempotencyKey: string
+    priceId: string
+    trialDays?: number
+  }> = []
+  readonly subscriptions = new Map<string, ProviderSubscription>()
   subscriptionFailure: Error | null = null
   customerFailure: Error | null = null
   paymentMethodFailure: Error | null = null
@@ -152,9 +159,18 @@ class DeferredProvider {
     if (this.paymentMethodFailure) throw this.paymentMethodFailure
   }
 
-  async createSubscription(input: { idempotencyKey: string }): Promise<ProviderSubscription> {
+  async createSubscription(input: {
+    idempotencyKey: string
+    priceId: string
+    trialDays?: number
+  }): Promise<ProviderSubscription> {
     this.createSubscriptionCalls++
     this.idempotencyKeys.push(input.idempotencyKey)
+    this.createInputs.push({
+      idempotencyKey: input.idempotencyKey,
+      priceId: input.priceId,
+      trialDays: input.trialDays,
+    })
     if (this.deferNextCreate) {
       this.deferNextCreate = false
       this.markStarted?.()
@@ -164,7 +180,14 @@ class DeferredProvider {
       })
     }
     if (this.subscriptionFailure) throw this.subscriptionFailure
-    return { ...providerSubscription, id: `sub_${input.idempotencyKey}` }
+    const subscription = { ...providerSubscription, id: `sub_${input.idempotencyKey}` }
+    this.subscriptions.set(subscription.id, subscription)
+    return subscription
+  }
+
+  async getSubscription(id: string): Promise<ProviderSubscription | null> {
+    this.getSubscriptionCalls++
+    return this.subscriptions.get(id) ?? null
   }
 
   complete() {
@@ -228,9 +251,12 @@ const replacePlan = (tenantId: string, expectedAssignmentId: string, planId = OT
 beforeEach(() => {
   provider.resetFailures()
   provider.createSubscriptionCalls = 0
+  provider.getSubscriptionCalls = 0
   provider.updateCustomerCalls = 0
   provider.attachPaymentMethodCalls = 0
   provider.idempotencyKeys = []
+  provider.createInputs.length = 0
+  provider.subscriptions.clear()
 })
 
 describe('activateBilling + tenant_plan_assignment', () => {
@@ -482,7 +508,9 @@ describe('activateBilling + tenant_plan_assignment', () => {
       idempotencyKey,
     })
     expect(retry.providerSubscriptionId).toBe(`sub_${idempotencyKey}`)
-    expect(provider.idempotencyKeys).toEqual([idempotencyKey, idempotencyKey])
+    // O ID confirmado é recuperado do provider; não se cria outra assinatura.
+    expect(provider.idempotencyKeys).toEqual([idempotencyKey])
+    expect(provider.getSubscriptionCalls).toBe(1)
     expect(await operationOf(idempotencyKey)).toMatchObject({
       status: 'succeeded',
       providerSubscriptionId: `sub_${idempotencyKey}`,
@@ -493,6 +521,128 @@ describe('activateBilling + tenant_plan_assignment', () => {
       .from(t.tenantSubscription)
       .where(eq(t.tenantSubscription.tenantId, PERSISTENCE_TENANT_ID))
     expect(subscriptions).toHaveLength(1)
+  })
+
+  it('reutiliza os termos do provider congelados na reserva durante o retry', async () => {
+    const tenantId = randomUUID()
+    await pool.db.insert(t.tenant).values({ tenantId, name: 'Tenant Termos Congelados' })
+    await assign(tenantId)
+    const idempotencyKey = randomUUID()
+
+    provider.subscriptionFailure = new Error('timeout do provider')
+    await expect(
+      subscriptionService.activateBilling({
+        tenantId,
+        planId: PLAN_ID,
+        billingContact,
+        idempotencyKey,
+      }),
+    ).rejects.toThrow('timeout do provider')
+    provider.resetFailures()
+
+    // O catálogo muda depois da primeira tentativa, mas o retry precisa enviar
+    // exatamente o preço/trial originais sob a mesma idempotency key.
+    await pool.db
+      .update(t.billingPlan)
+      .set({ providerPriceId: 'price_changed', trialPeriodDays: 30 })
+      .where(eq(t.billingPlan.id, PLAN_ID))
+    try {
+      const retry = await subscriptionService.activateBilling({
+        tenantId,
+        planId: PLAN_ID,
+        billingContact,
+        idempotencyKey,
+      })
+      expect(retry.providerSubscriptionId).toBe(`sub_${idempotencyKey}`)
+    } finally {
+      await pool.db
+        .update(t.billingPlan)
+        .set({ providerPriceId: 'price_pro', trialPeriodDays: null })
+        .where(eq(t.billingPlan.id, PLAN_ID))
+    }
+
+    expect(provider.createInputs).toHaveLength(2)
+    expect(provider.createInputs[0]).toMatchObject({ idempotencyKey, priceId: 'price_pro' })
+    // O segundo envio é idêntico ao primeiro, apesar da mudança no catálogo.
+    expect(provider.createInputs[1]).toEqual(provider.createInputs[0])
+  })
+
+  it('bloqueia retry após a janela de idempotência quando o provider não confirmou a assinatura', async () => {
+    const tenantId = randomUUID()
+    await pool.db.insert(t.tenant).values({ tenantId, name: 'Tenant Janela Expirada' })
+    const assignment = await assign(tenantId)
+    const idempotencyKey = randomUUID()
+
+    provider.subscriptionFailure = new Error('timeout do provider')
+    await expect(
+      subscriptionService.activateBilling({
+        tenantId,
+        planId: PLAN_ID,
+        billingContact,
+        idempotencyKey,
+      }),
+    ).rejects.toThrow('timeout do provider')
+    provider.resetFailures()
+
+    await pool.db
+      .update(t.tenantBillingOperation)
+      .set({ createdAt: sql`now() - interval '25 hours'` })
+      .where(eq(t.tenantBillingOperation.idempotencyKey, idempotencyKey))
+
+    await expect(
+      subscriptionService.activateBilling({
+        tenantId,
+        planId: PLAN_ID,
+        billingContact,
+        idempotencyKey,
+      }),
+    ).rejects.toMatchObject({ code: 'BILLING_RECONCILIATION_REQUIRED' })
+
+    expect(provider.createSubscriptionCalls).toBe(1)
+    expect(await operationOf(idempotencyKey)).toMatchObject({
+      status: 'failed',
+      failureClass: 'uncertain',
+    })
+    await expect(replacePlan(tenantId, assignment.assignment.assignmentId)).rejects.toMatchObject({
+      code: 'ASSIGNMENT_LOCKED',
+    })
+  })
+
+  it('provider não registrado falha a operação em vez de deixá-la em andamento', async () => {
+    const tenantId = randomUUID()
+    const planId = randomUUID()
+    await pool.db.insert(t.tenant).values({ tenantId, name: 'Tenant Provider Ausente' })
+    await pool.db.insert(t.billingPlan).values({
+      id: planId,
+      name: 'Plano Provider Ausente',
+      slug: `provider-ausente-${planId}`,
+      billingModel: 'postpaid',
+      monthlyPriceMicros: 10_000_000,
+      currency: 'BRL',
+      features: {},
+      providerName: 'provider-nao-registrado',
+      providerProductId: 'prod_ausente',
+      providerPriceId: 'price_ausente',
+    })
+    const assignment = await assign(tenantId, planId)
+    const idempotencyKey = randomUUID()
+
+    await expect(
+      subscriptionService.activateBilling({
+        tenantId,
+        planId,
+        billingContact,
+        idempotencyKey,
+      }),
+    ).rejects.toThrow()
+
+    expect(await operationOf(idempotencyKey)).toMatchObject({
+      status: 'failed',
+      failureClass: 'pre_provider',
+      providerSubscriptionId: null,
+    })
+    const replaced = await replacePlan(tenantId, assignment.assignment.assignmentId)
+    expect(replaced.assignment.planId).toBe(OTHER_PLAN_ID)
   })
 
   it('reconciliação manual de resultado incerto libera a atribuição', async () => {
