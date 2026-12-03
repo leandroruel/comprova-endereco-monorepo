@@ -111,14 +111,7 @@ export const makeAssignmentService = (deps: AssignmentServiceDeps) => {
       readonly tx?: DbTx
     } = {},
   ): Promise<t.TenantPlanAssignment> => {
-    const {
-      source = 'admin',
-      createdByAdminId,
-      changeReason,
-      agreedPriceMicros,
-      currency,
-      tx,
-    } = options
+    const { source = 'admin', createdByAdminId, changeReason, agreedPriceMicros, currency, tx } = options
 
     const client = tx ?? db
 
