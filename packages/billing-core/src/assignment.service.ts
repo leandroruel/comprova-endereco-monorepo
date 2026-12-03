@@ -22,7 +22,10 @@ export interface AssignmentServiceDeps {
  * Erro quando plano atribuído difere do plano da contratação.
  */
 export class PlanMismatchError extends Error {
-  constructor(public readonly expectedPlanId: string, public readonly actualPlanId: string) {
+  constructor(
+    public readonly expectedPlanId: string,
+    public readonly actualPlanId: string,
+  ) {
     super(`Plano informado (${actualPlanId}) difere do plano atribuído (${expectedPlanId})`)
     this.name = 'PlanMismatchError'
   }
@@ -31,166 +34,175 @@ export class PlanMismatchError extends Error {
 export const makeAssignmentService = (deps: AssignmentServiceDeps) => {
   const { db } = deps
 
-/**
- * Busca a atribuição vigente do tenant.
- */
-const getActiveAssignment = async (tenantId: string, tx?: Db | DbTx): Promise<ActivePlanAssignment | null> => {
-  const client = tx ?? db
+  /**
+   * Busca a atribuição vigente do tenant.
+   */
+  const getActiveAssignment = async (
+    tenantId: string,
+    tx?: Db | DbTx,
+  ): Promise<ActivePlanAssignment | null> => {
+    const client = tx ?? db
 
-  // Busca atribuição vigente (ended_at IS NULL)
-  const [assignmentRow] = await client
-    .select()
-    .from(t.tenantPlanAssignment)
-    .where(and(eq(t.tenantPlanAssignment.tenantId, tenantId), isNull(t.tenantPlanAssignment.endedAt)))
-    .orderBy(sql`${t.tenantPlanAssignment.startedAt} DESC`)
-    .limit(1)
+    // Busca atribuição vigente (ended_at IS NULL)
+    const [assignmentRow] = await client
+      .select()
+      .from(t.tenantPlanAssignment)
+      .where(and(eq(t.tenantPlanAssignment.tenantId, tenantId), isNull(t.tenantPlanAssignment.endedAt)))
+      .orderBy(sql`${t.tenantPlanAssignment.startedAt} DESC`)
+      .limit(1)
 
-  if (!assignmentRow) return null
+    if (!assignmentRow) return null
 
-  const [plan] = await client
-    .select()
-    .from(t.billingPlan)
-    .where(eq(t.billingPlan.id, assignmentRow.planId))
-    .limit(1)
+    const [plan] = await client
+      .select()
+      .from(t.billingPlan)
+      .where(eq(t.billingPlan.id, assignmentRow.planId))
+      .limit(1)
 
-  if (!plan) return null
+    if (!plan) return null
 
-  return { assignment: assignmentRow, plan }
-}
-
-/**
- * Busca atribuição vigente COM lock (FOR UPDATE).
- * Usado antes de operações de billing para prevenir race conditions.
- */
-const getActiveAssignmentForUpdate = async (tenantId: string, tx: Db | DbTx): Promise<ActivePlanAssignment | null> => {
-  const client = tx
-
-  const [assignmentRow] = await client
-    .select()
-    .from(t.tenantPlanAssignment)
-    .where(and(eq(t.tenantPlanAssignment.tenantId, tenantId), isNull(t.tenantPlanAssignment.endedAt)))
-    .orderBy(sql`${t.tenantPlanAssignment.startedAt} DESC`)
-    .limit(1)
-    .for('update')
-
-  if (!assignmentRow) return null
-
-  const [plan] = await client
-    .select()
-    .from(t.billingPlan)
-    .where(eq(t.billingPlan.id, assignmentRow.planId))
-    .limit(1)
-
-  if (!plan) return null
-
-  return { assignment: assignmentRow, plan }
-}
-
-/**
- * Cria uma nova atribuição de plano (inicial ou upgrade/downgrade).
- * Se já existe atribuição vigente, encerra a anterior antes de criar nova.
- */
-const createAssignment = async (
-  tenantId: string,
-  planId: string,
-  options: {
-    readonly source?: 'admin' | 'onboarding' | 'upgrade' | 'downgrade' | 'webhook_sync' | 'migration'
-    readonly createdByAdminId?: string
-    readonly changeReason?: string
-    readonly agreedPriceMicros?: number
-    readonly currency?: string
-    readonly tx?: DbTx
-  } = {}
-): Promise<t.TenantPlanAssignment> => {
-  const {
-    source = 'admin',
-    createdByAdminId,
-    changeReason,
-    agreedPriceMicros,
-    currency = 'BRL',
-    tx,
-  } = options
-
-  const client = tx ?? db
-
-  // Busca plano
-  const [plan] = await client.select().from(t.billingPlan).where(eq(t.billingPlan.id, planId)).limit(1)
-  if (!plan) {
-    throw new Error(`Plan not found: ${planId}`)
+    return { assignment: assignmentRow, plan }
   }
 
-  const agreedPrice = agreedPriceMicros ?? plan.monthlyPriceMicros
+  /**
+   * Busca atribuição vigente COM lock (FOR UPDATE).
+   * Usado antes de operações de billing para prevenir race conditions.
+   */
+  const getActiveAssignmentForUpdate = async (
+    tenantId: string,
+    tx: Db | DbTx,
+  ): Promise<ActivePlanAssignment | null> => {
+    const client = tx
 
-  // Verifica se já existe atribuição vigente
-  const activeAssignment = await getActiveAssignmentForUpdate(tenantId, tx ?? db)
+    const [assignmentRow] = await client
+      .select()
+      .from(t.tenantPlanAssignment)
+      .where(and(eq(t.tenantPlanAssignment.tenantId, tenantId), isNull(t.tenantPlanAssignment.endedAt)))
+      .orderBy(sql`${t.tenantPlanAssignment.startedAt} DESC`)
+      .limit(1)
+      .for('update')
 
-  return client.transaction(async (tx) => {
-    if (activeAssignment) {
-      // Encerra atribuição anterior
-      const endReason = source === 'upgrade' ? 'upgrade'
-        : source === 'downgrade' ? 'downgrade'
-        : 'admin_override'
+    if (!assignmentRow) return null
 
-      await tx
-        .update(t.tenantPlanAssignment)
-        .set({
-          endedAt: new Date(),
-          endReason,
-          changeReason: changeReason ?? `Substituído por atribuição ${source}`,
-          updatedAt: new Date(),
-        })
-        .where(eq(t.tenantPlanAssignment.assignmentId, activeAssignment.assignment.assignmentId))
+    const [plan] = await client
+      .select()
+      .from(t.billingPlan)
+      .where(eq(t.billingPlan.id, assignmentRow.planId))
+      .limit(1)
+
+    if (!plan) return null
+
+    return { assignment: assignmentRow, plan }
+  }
+
+  /**
+   * Cria uma nova atribuição de plano (inicial ou upgrade/downgrade).
+   * Se já existe atribuição vigente, encerra a anterior antes de criar nova.
+   */
+  const createAssignment = async (
+    tenantId: string,
+    planId: string,
+    options: {
+      readonly source?: 'admin' | 'onboarding' | 'upgrade' | 'downgrade' | 'webhook_sync' | 'migration'
+      readonly createdByAdminId?: string
+      readonly changeReason?: string
+      readonly agreedPriceMicros?: number
+      readonly currency?: string
+      readonly tx?: DbTx
+    } = {},
+  ): Promise<t.TenantPlanAssignment> => {
+    const {
+      source = 'admin',
+      createdByAdminId,
+      changeReason,
+      agreedPriceMicros,
+      currency = 'BRL',
+      tx,
+    } = options
+
+    const client = tx ?? db
+
+    // Busca plano
+    const [plan] = await client.select().from(t.billingPlan).where(eq(t.billingPlan.id, planId)).limit(1)
+    if (!plan) {
+      throw new Error(`Plan not found: ${planId}`)
     }
 
-    // Cria nova atribuição
-    const [assignment] = await tx
-      .insert(t.tenantPlanAssignment)
-      .values({
-        tenantId,
-        planId,
-        agreedPriceMicros: agreedPrice,
-        currency,
-        source,
-        createdByAdminId,
-        changeReason: changeReason ?? `Atribuição inicial (${source})`,
+    const agreedPrice = agreedPriceMicros ?? plan.monthlyPriceMicros
+
+    // Verifica se já existe atribuição vigente
+    const activeAssignment = await getActiveAssignmentForUpdate(tenantId, tx ?? db)
+
+    return client.transaction(async (tx) => {
+      if (activeAssignment) {
+        // Encerra atribuição anterior
+        const endReason =
+          source === 'upgrade' ? 'upgrade' : source === 'downgrade' ? 'downgrade' : 'admin_override'
+
+        await tx
+          .update(t.tenantPlanAssignment)
+          .set({
+            endedAt: sql`now()`,
+            endReason,
+            changeReason: changeReason ?? `Substituído por atribuição ${source}`,
+            updatedAt: sql`now()`,
+          })
+          .where(eq(t.tenantPlanAssignment.assignmentId, activeAssignment.assignment.assignmentId))
+      }
+
+      // Cria nova atribuição
+      const [assignment] = await tx
+        .insert(t.tenantPlanAssignment)
+        .values({
+          tenantId,
+          planId,
+          startedAt: sql`now()`,
+          agreedPriceMicros: agreedPrice,
+          currency,
+          source,
+          createdByAdminId,
+          changeReason: changeReason ?? `Atribuição inicial (${source})`,
+        })
+        .returning()
+
+      if (!assignment) {
+        throw new Error('Failed to create plan assignment')
+      }
+
+      return assignment
+    })
+  }
+
+  /**
+   * Encerra atribuição vigente (cancelamento, upgrade, downgrade).
+   */
+  const endAssignment = async (
+    tenantId: string,
+    endReason: 'cancellation' | 'upgrade' | 'downgrade' | 'admin_override',
+    tx?: DbTx,
+  ): Promise<t.TenantPlanAssignment | null> => {
+    const client = tx ?? db
+
+    const [updated] = await client
+      .update(t.tenantPlanAssignment)
+      .set({
+        endedAt: sql`now()`,
+        endReason,
+        updatedAt: sql`now()`,
       })
+      .where(and(eq(t.tenantPlanAssignment.tenantId, tenantId), isNull(t.tenantPlanAssignment.endedAt)))
       .returning()
 
-    if (!assignment) {
-      throw new Error('Failed to create plan assignment')
-    }
-
-    return assignment
-  })
-}
-
-/**
- * Encerra atribuição vigente (cancelamento, upgrade, downgrade).
- */
-const endAssignment = async (
-  tenantId: string,
-  endReason: 'cancellation' | 'upgrade' | 'downgrade' | 'admin_override',
-  tx?: DbTx
-): Promise<t.TenantPlanAssignment | null> => {
-  const client = tx ?? db
-
-  const [updated] = await client
-    .update(t.tenantPlanAssignment)
-    .set({
-      endedAt: new Date(),
-      endReason,
-      updatedAt: new Date(),
-    })
-    .where(and(eq(t.tenantPlanAssignment.tenantId, tenantId), isNull(t.tenantPlanAssignment.endedAt)))
-    .returning()
-
-  return updated ?? null
-}
+    return updated ?? null
+  }
 
   /**
    * Lista histórico de atribuições do tenant.
    */
-  const getAssignmentHistory = async (tenantId: string, tx?: Db | DbTx): Promise<readonly (t.TenantPlanAssignment & { plan: t.BillingPlan })[]> => {
+  const getAssignmentHistory = async (
+    tenantId: string,
+    tx?: Db | DbTx,
+  ): Promise<readonly (t.TenantPlanAssignment & { plan: t.BillingPlan })[]> => {
     const client = tx ?? db
 
     const assignments = await client
@@ -209,7 +221,10 @@ const endAssignment = async (
   /**
    * Busca atribuição vigente (pública, sem lock).
    */
-  const getActivePlanAssignment = async (tenantId: string, tx?: Db | DbTx): Promise<ActivePlanAssignment | null> => {
+  const getActivePlanAssignment = async (
+    tenantId: string,
+    tx?: Db | DbTx,
+  ): Promise<ActivePlanAssignment | null> => {
     return getActiveAssignment(tenantId, tx)
   }
 
@@ -219,7 +234,7 @@ const endAssignment = async (
   const updateProviderSyncStatus = async (
     assignmentId: string,
     status: 'synced' | 'divergent' | 'failed',
-    tx?: DbTx
+    tx?: DbTx,
   ): Promise<void> => {
     const client = tx ?? db
 
@@ -227,8 +242,8 @@ const endAssignment = async (
       .update(t.tenantPlanAssignment)
       .set({
         providerSyncStatus: status,
-        lastSyncedAt: new Date(),
-        updatedAt: new Date(),
+        lastSyncedAt: sql`now()`,
+        updatedAt: sql`now()`,
       })
       .where(eq(t.tenantPlanAssignment.assignmentId, assignmentId))
   }
