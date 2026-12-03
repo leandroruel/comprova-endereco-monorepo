@@ -73,6 +73,15 @@ await adminPool.db.execute(sql`
       '2026-11-01T00:00:00Z', '2026-11-01T00:00:00Z', '2026-12-01T00:00:00Z', '2026-11-01T00:00:00Z', '2026-11-01T00:00:00Z')
 `)
 await adminPool.db.execute(sql`
+  INSERT INTO tenant_plan_assignment (
+    tenant_id, plan_id, subscription_id, started_at, agreed_price_micros, currency,
+    commercial_snapshot, source, provider_sync_status
+  ) VALUES (
+    ${ORG_A}, ${PLAN_PRO}, ${SUB_ACTIVE}, '2026-11-01T00:00:00Z', 14990000, 'BRL',
+    '{"version":1,"planName":"Plano Pro"}', 'migration', 'synced'
+  )
+`)
+await adminPool.db.execute(sql`
   INSERT INTO usage_event (event_id, tenant_id, occurred_at, event_type, kind, units, billable, source, idempotency_key)
   VALUES
     (${randomUUID()}, ${ORG_A}, transaction_timestamp(), 'usage_event', 'validation', 3, true, 'validation', ${randomUUID()}),

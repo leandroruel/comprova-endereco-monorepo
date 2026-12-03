@@ -1,6 +1,8 @@
 import { and, eq, sql, SOFT_THRESHOLD_PERCENT } from '@comprova/db'
 import * as t from '@comprova/db'
 import type { Db } from '@comprova/db'
+import { makeAssignmentService } from '@comprova/billing-core'
+import { presentPlanAssignment } from './plan-assignment.presenter.js'
 import type {
   AdminFinance,
   AdminOrganizationDetailResponse,
@@ -29,6 +31,9 @@ interface ListRow extends Record<string, unknown> {
   readonly planId: string | null
   readonly planName: string | null
   readonly planSlug: string | null
+  readonly assignedPlanId: string | null
+  readonly assignedPlanName: string | null
+  readonly assignedPlanSlug: string | null
   readonly subscriptionStatus: AdminOrganizationListItem['subscriptionStatus']
   readonly currentPeriodEnd: Date | null
   readonly usageUnits: number
@@ -57,6 +62,12 @@ const selectedSubscription = (tenantId: string | ReturnType<typeof sql>) => sql`
     created_at DESC
 `
 
+const activeAssignment = (tenantId: string | ReturnType<typeof sql>) => sql`
+  SELECT tenant_id, assignment_id, plan_id
+  FROM tenant_plan_assignment
+  WHERE tenant_id = ${tenantId} AND ended_at IS NULL
+`
+
 const listOrganizations = async (
   db: Db,
   query: AdminOrganizationsQuery,
@@ -74,7 +85,7 @@ const listOrganizations = async (
   }
   if (query.status) conditions.push(sql`t.status = ${query.status}`)
   if (query.onboardingStatus) conditions.push(sql`t.onboarding_status = ${query.onboardingStatus}`)
-  if (query.planId) conditions.push(sql`selected.plan_id = ${query.planId}`)
+  if (query.planId) conditions.push(sql`assigned.plan_id = ${query.planId}`)
   if (query.subscriptionStatus === 'none') {
     conditions.push(sql`selected.tenant_id IS NULL`)
   } else if (query.subscriptionStatus) {
@@ -85,7 +96,9 @@ const listOrganizations = async (
     SELECT count(*)::int AS total
     FROM tenant t
     LEFT JOIN LATERAL (${selectedSubscription(sql.raw('t.tenant_id'))}) selected ON selected.tenant_id = t.tenant_id
+    LEFT JOIN LATERAL (${activeAssignment(sql.raw('t.tenant_id'))}) assigned ON assigned.tenant_id = t.tenant_id
     LEFT JOIN billing_plan bp ON bp.plan_id = selected.plan_id
+    LEFT JOIN billing_plan assigned_bp ON assigned_bp.plan_id = assigned.plan_id
     WHERE ${and(...conditions)}
   `)
 
@@ -102,13 +115,18 @@ const listOrganizations = async (
       selected.plan_id AS "planId",
       bp.name AS "planName",
       bp.slug AS "planSlug",
+      assigned.plan_id AS "assignedPlanId",
+      assigned_bp.name AS "assignedPlanName",
+      assigned_bp.slug AS "assignedPlanSlug",
       selected.status AS "subscriptionStatus",
       selected.current_period_end AS "currentPeriodEnd",
       COALESCE(usage.units, 0)::int AS "usageUnits",
       COALESCE(usage.event_count, 0)::int AS "usageEventCount"
     FROM tenant t
     LEFT JOIN LATERAL (${selectedSubscription(sql.raw('t.tenant_id'))}) selected ON selected.tenant_id = t.tenant_id
+    LEFT JOIN LATERAL (${activeAssignment(sql.raw('t.tenant_id'))}) assigned ON assigned.tenant_id = t.tenant_id
     LEFT JOIN billing_plan bp ON bp.plan_id = selected.plan_id
+    LEFT JOIN billing_plan assigned_bp ON assigned_bp.plan_id = assigned.plan_id
     LEFT JOIN LATERAL (
       SELECT
         SUM(units) FILTER (WHERE billable) AS units,
@@ -132,6 +150,10 @@ const listOrganizations = async (
     onboardingStatus: row.onboardingStatus,
     createdAt: iso(row.createdAt),
     plan: row.planId === null ? null : { id: row.planId, name: row.planName!, slug: row.planSlug! },
+    assignedPlan:
+      row.assignedPlanId === null
+        ? null
+        : { id: row.assignedPlanId, name: row.assignedPlanName!, slug: row.assignedPlanSlug! },
     subscriptionStatus: row.subscriptionStatus,
     currentPeriodEnd: optionalIso(row.currentPeriodEnd),
     usage: { units: Number(row.usageUnits), eventCount: Number(row.usageEventCount) },
@@ -504,7 +526,9 @@ export const makeAdminOrganizationsService = ({ adminDb }: AdminOrganizationsDep
       .limit(1)
     if (!organization) return null
 
-    const [subscription, members, usage, finance] = await Promise.all([
+    const assignmentService = makeAssignmentService({ db: adminDb })
+    const [assignment, subscription, members, usage, finance] = await Promise.all([
+      assignmentService.getActiveAssignment(tenantId),
       getSubscription(adminDb, tenantId),
       adminDb
         .select({
@@ -547,6 +571,7 @@ export const makeAdminOrganizationsService = ({ adminDb }: AdminOrganizationsDep
         role: member.role,
         joinedAt: iso(member.joinedAt),
       })),
+      assignment: assignment === null ? null : presentPlanAssignment(assignment),
       subscription,
       usage,
       finance,

@@ -72,6 +72,7 @@ import { registerDebugNf3eQrCodeRoute } from './modules/debug/nf3e-qrcode.js'
 import { registerMeRoute } from './modules/me/me.route.js'
 import { registerOrganizationsRoutes } from './modules/organizations/organizations.routes.js'
 import { registerAdminOrganizationsRoutes } from './modules/admin-organizations/admin-organizations.routes.js'
+import { registerPlanAssignmentRoutes } from './modules/admin-organizations/plan-assignment.routes.js'
 import { registerM2MRoutes } from './modules/m2m/m2m.routes.js'
 import { registerHolderRoutes } from './modules/holder/holder.routes.js'
 import { registerHolderInformationRequestRoutes } from './modules/holder/holder-information-request.routes.js'
@@ -470,6 +471,7 @@ export const buildApp = async (deps: AppDeps): Promise<FastifyInstance> => {
         termsDocumentHash,
       })
       registerAdminOrganizationsRoutes(v1, deps)
+      registerPlanAssignmentRoutes(v1, deps)
       registerM2MRoutes(v1, { db: deps.db, apiKeyPepper: deps.config.API_KEY_PEPPER })
       registerHolderRoutes(v1, { db: deps.db })
       registerHolderInformationRequestRoutes(v1, {

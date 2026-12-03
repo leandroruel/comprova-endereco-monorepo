@@ -44,7 +44,7 @@ export type AdminOrganizationsQuery = z.infer<typeof AdminOrganizationsQuery>
 export type AdminTenantParams = z.infer<typeof AdminTenantParams>
 export type AdminUsagePeriodQuery = z.infer<typeof AdminUsagePeriodQuery>
 
-const AdminPlan = z.object({ id: z.uuid(), name: z.string(), slug: z.string() })
+export const AdminPlan = z.object({ id: z.uuid(), name: z.string(), slug: z.string() })
 
 export const AdminOrganizationListItem = z.object({
   tenantId: z.uuid(),
@@ -55,7 +55,10 @@ export const AdminOrganizationListItem = z.object({
   status: z.string(),
   onboardingStatus: z.string(),
   createdAt: z.iso.datetime(),
+  /** Plano da subscription selecionada (compatibilidade; não é a atribuição). */
   plan: AdminPlan.nullable(),
+  /** Plano comercial vigente, mesmo quando ainda não existe contratação. */
+  assignedPlan: AdminPlan.nullable(),
   subscriptionStatus: z.enum(SUBSCRIPTION_STATUSES).nullable(),
   currentPeriodEnd: z.iso.datetime().nullable(),
   usage: z.object({ units: z.number(), eventCount: z.number() }),
@@ -130,6 +133,33 @@ export const AdminSubscription = z.object({
 
 export type AdminSubscription = z.infer<typeof AdminSubscription>
 
+export const AdminPlanAssignment = z.object({
+  assignmentId: z.uuid(),
+  status: z.enum(['active', 'superseded', 'canceled']),
+  startedAt: z.iso.datetime(),
+  endedAt: z.iso.datetime().nullable(),
+  endReason: z.string().nullable(),
+  agreedPriceMicros: z.number().int().nonnegative(),
+  currency: z.string(),
+  source: z.string(),
+  changeReason: z.string().nullable(),
+  providerSyncStatus: z.string(),
+  subscriptionId: z.uuid().nullable(),
+  commercialSnapshot: z.record(z.string(), z.unknown()),
+  plan: AdminPlan.extend({
+    currency: z.string(),
+    monthlyPriceMicros: z.number(),
+    interval: z.string(),
+    intervalCount: z.number(),
+    trialPeriodDays: z.number().nullable(),
+    status: z.string(),
+    isActive: z.boolean(),
+  }),
+  createdByAdmin: z.object({ id: z.string(), name: z.string(), email: z.string().email() }).nullable(),
+})
+
+export type AdminPlanAssignment = z.infer<typeof AdminPlanAssignment>
+
 export const AdminFinance = z.object({
   totals: z.array(
     z.object({
@@ -195,6 +225,7 @@ export const AdminOrganizationDetailResponse = z.object({
       joinedAt: z.iso.datetime(),
     }),
   ),
+  assignment: AdminPlanAssignment.nullable(),
   subscription: AdminSubscription.nullable(),
   usage: AdminUsage,
   finance: AdminFinance,
