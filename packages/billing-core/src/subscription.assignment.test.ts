@@ -130,6 +130,7 @@ class DeferredProvider {
   subscriptionFailure: Error | null = null
   customerFailure: Error | null = null
   paymentMethodFailure: Error | null = null
+  customerDelayMs = 0
   private deferNextCreate = false
   private markStarted: (() => void) | null = null
   private releaseCreate: (() => void) | null = null
@@ -144,11 +145,17 @@ class DeferredProvider {
   }
 
   async createCustomer() {
+    if (this.customerDelayMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, this.customerDelayMs))
+    }
     if (this.customerFailure) throw this.customerFailure
     return { id: 'cus_provider_test' }
   }
 
   async updateCustomer() {
+    if (this.customerDelayMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, this.customerDelayMs))
+    }
     this.updateCustomerCalls++
     if (this.customerFailure) throw this.customerFailure
     return { id: 'cus_provider_test' }
@@ -199,6 +206,7 @@ class DeferredProvider {
     this.subscriptionFailure = null
     this.customerFailure = null
     this.paymentMethodFailure = null
+    this.customerDelayMs = 0
   }
 }
 
@@ -588,6 +596,129 @@ describe('activateBilling + tenant_plan_assignment', () => {
       .update(t.tenantBillingOperation)
       .set({ createdAt: sql`now() - interval '25 hours'` })
       .where(eq(t.tenantBillingOperation.idempotencyKey, idempotencyKey))
+
+    await expect(
+      subscriptionService.activateBilling({
+        tenantId,
+        planId: PLAN_ID,
+        billingContact,
+        idempotencyKey,
+      }),
+    ).rejects.toMatchObject({ code: 'BILLING_RECONCILIATION_REQUIRED' })
+
+    expect(provider.createSubscriptionCalls).toBe(1)
+    expect(await operationOf(idempotencyKey)).toMatchObject({
+      status: 'failed',
+      failureClass: 'uncertain',
+    })
+    await expect(replacePlan(tenantId, assignment.assignment.assignmentId)).rejects.toMatchObject({
+      code: 'ASSIGNMENT_LOCKED',
+    })
+  })
+
+  it('retry de operação incerta não rebaixa a incerteza para pre_provider', async () => {
+    const tenantId = randomUUID()
+    await pool.db.insert(t.tenant).values({ tenantId, name: 'Tenant Incerteza no Retry' })
+    const assignment = await assign(tenantId)
+    const idempotencyKey = randomUUID()
+
+    provider.subscriptionFailure = new Error('timeout do provider')
+    await expect(
+      subscriptionService.activateBilling({
+        tenantId,
+        planId: PLAN_ID,
+        billingContact,
+        paymentMethodId: 'pm_test',
+        idempotencyKey,
+      }),
+    ).rejects.toThrow('timeout do provider')
+    expect(await operationOf(idempotencyKey)).toMatchObject({
+      status: 'failed',
+      failureClass: 'uncertain',
+    })
+
+    provider.resetFailures()
+    provider.paymentMethodFailure = new Error('falha ao anexar payment method')
+    await expect(
+      subscriptionService.activateBilling({
+        tenantId,
+        planId: PLAN_ID,
+        billingContact,
+        paymentMethodId: 'pm_test',
+        idempotencyKey,
+      }),
+    ).rejects.toThrow('falha ao anexar payment method')
+
+    expect(provider.createSubscriptionCalls).toBe(1)
+    expect(await operationOf(idempotencyKey)).toMatchObject({
+      status: 'failed',
+      failureClass: 'uncertain',
+      providerSubscriptionId: null,
+    })
+    await expect(replacePlan(tenantId, assignment.assignment.assignmentId)).rejects.toMatchObject({
+      code: 'ASSIGNMENT_LOCKED',
+    })
+  })
+
+  it('rejeita contratação quando o preço do catálogo diverge do preço atribuído', async () => {
+    const tenantId = randomUUID()
+    await pool.db.insert(t.tenant).values({ tenantId, name: 'Tenant Preço Divergente' })
+    await assign(tenantId)
+    const idempotencyKey = randomUUID()
+
+    await pool.db
+      .update(t.billingPlan)
+      .set({ monthlyPriceMicros: 150_000_000 })
+      .where(eq(t.billingPlan.id, PLAN_ID))
+    try {
+      await expect(
+        subscriptionService.activateBilling({
+          tenantId,
+          planId: PLAN_ID,
+          billingContact,
+          idempotencyKey,
+        }),
+      ).rejects.toMatchObject({ code: 'PLAN_PRICE_CHANGED' })
+    } finally {
+      await pool.db
+        .update(t.billingPlan)
+        .set({ monthlyPriceMicros: 100_000_000 })
+        .where(eq(t.billingPlan.id, PLAN_ID))
+    }
+
+    expect(provider.createSubscriptionCalls).toBe(0)
+    expect(await operationOf(idempotencyKey)).toBeUndefined()
+  })
+
+  it('recheca a janela de idempotência imediatamente antes de criar a assinatura', async () => {
+    const tenantId = randomUUID()
+    await pool.db.insert(t.tenant).values({
+      tenantId,
+      name: 'Tenant Janela Atrasada',
+      providerName: 'stripe',
+      stripeCustomerId: 'cus_boundary_test',
+    })
+    const assignment = await assign(tenantId)
+    const idempotencyKey = randomUUID()
+
+    provider.subscriptionFailure = new Error('timeout do provider')
+    await expect(
+      subscriptionService.activateBilling({
+        tenantId,
+        planId: PLAN_ID,
+        billingContact,
+        idempotencyKey,
+      }),
+    ).rejects.toThrow('timeout do provider')
+    provider.resetFailures()
+
+    // Dentro da janela na reserva, mas o Customer atrasa o retry até depois
+    // das 24h. A criação não pode ocorrer com chave possivelmente expirada.
+    await pool.db
+      .update(t.tenantBillingOperation)
+      .set({ createdAt: sql`now() - interval '24 hours' + interval '150 milliseconds'` })
+      .where(eq(t.tenantBillingOperation.idempotencyKey, idempotencyKey))
+    provider.customerDelayMs = 800
 
     await expect(
       subscriptionService.activateBilling({

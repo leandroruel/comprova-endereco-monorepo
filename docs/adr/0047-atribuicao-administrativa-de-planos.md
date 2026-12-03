@@ -58,7 +58,7 @@ Toda mutação da atribuição executa, nesta ordem:
 
 Cada tentativa lógica possui `idempotency_key` obrigatória, definida pelo consumidor e usada também no provider. A chave é validada (16–255 caracteres), persistida no ledger antes da chamada externa e obrigatoriamente reutilizada em retries; o serviço não gera UUID interno, pois isso tornaria a operação irrecuperável após timeout. Uma chave não pode ser reaproveitada para outro tenant/plano. O par `(expectedAssignmentId, banco transacional)` evita sobrescrita silenciosa. O índice único parcial e a constraint de exclusão são a garantia final mesmo diante de um consumidor que não respeite o protocolo de lock.
 
-Os termos enviados ao provider (`provider_price_id` e `provider_trial_days`) são congelados na reserva e reutilizados em retries, para que uma mudança de catálogo não faça a mesma chave enviar parâmetros diferentes. Se a operação já tem `provider_subscription_id`, o retry consulta a assinatura existente e não cria outra. Sem ID externo, retries são aceitos apenas dentro da janela de 24h em que o provider pode reter a chave; depois disso a operação exige reconciliação manual.
+Os termos enviados ao provider (`provider_price_id` e `provider_trial_days`) são congelados na reserva e reutilizados em retries, para que uma mudança de catálogo não faça a mesma chave enviar parâmetros diferentes. Se a operação já tem `provider_subscription_id`, o retry consulta a assinatura existente e não cria outra. Sem ID externo, retries são aceitos apenas dentro da janela de 24h em que o provider pode reter a chave — checada novamente imediatamente antes de `createSubscription`, pois Customer/Payment Method podem atrasar a tentativa; depois disso a operação exige reconciliação manual. Uma operação `uncertain` nunca é rebaixada para `pre_provider` por falha de Customer/Payment Method no retry: a incerteza só termina com sucesso ou reconciliação.
 
 ### 5. Backfill
 
@@ -75,6 +75,8 @@ O Verifier não recebe endpoint de alteração nem etapa de escolha de plano. Um
 ### 7. Preço da atribuição administrativa
 
 A atribuição administrativa usa o preço vigente de `billing_plan.monthly_price_micros`. Nem a API nem o painel aceitam preço individual: `agreed_price_micros` existe no domínio para importação/backfill e é preenchido com o preço do catálogo quando não informado. Não há regra comercial aprovada para preço negociado por organização; essa decisão permanece pendente e não deve ser simulada pela interface. O snapshot registra o preço efetivamente atribuído, de modo que uma mudança futura no catálogo não reescreva o histórico.
+
+Como o provider só conhece o Price do catálogo atual, `activateBilling` rejeita a contratação com `409 PLAN_PRICE_CHANGED` quando `billing_plan.monthly_price_micros` divergir de `agreed_price_micros`. A alternativa de cobrar um valor diferente do registrado na atribuição foi descartada. Preço negociado só poderá ser contratado quando existir uma decisão comercial e uma representação de Price correspondente no provider.
 
 ## Consequências
 

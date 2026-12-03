@@ -125,7 +125,11 @@ A `idempotency_key` é obrigatória, tem 16–255 caracteres e é definida pelo 
 
 Para `uncertain`/`persistence`, primeiro tentar o replay da mesma operação com a **mesma `idempotency_key`**; o provider também recebe essa chave e não deve criar outra subscription. Os termos enviados (`provider_price_id` e `provider_trial_days`) ficam congelados na reserva, então o retry não muda preço/trial mesmo que o catálogo seja editado.
 
-Em `persistence`, o `provider_subscription_id` já fica gravado no ledger: o retry consulta essa assinatura no provider e reaproveita o ID, sem criar outra. Em `uncertain` sem ID externo, o replay só é permitido dentro de 24h — janela em que o provider ainda pode reter a chave. Depois disso, a API retorna `BILLING_RECONCILIATION_REQUIRED` e a operação precisa ser reconciliada manualmente antes de qualquer novo retry.
+Em `persistence`, o `provider_subscription_id` já fica gravado no ledger: o retry consulta essa assinatura no provider e reaproveita o ID, sem criar outra. Em `uncertain` sem ID externo, o replay só é permitido dentro de 24h — janela em que o provider ainda pode reter a chave. Depois disso, a API retorna `BILLING_RECONCILIATION_REQUIRED` e a operação precisa ser reconciliada manualmente antes de qualquer novo retry. A janela é verificada de novo logo antes de criar a assinatura, já que Customer/Payment Method podem atrasar a tentativa.
+
+Um retry nunca transforma `uncertain` em `pre_provider`: se Customer ou Payment Method falhar durante um retry, a operação continua `failed/uncertain` e segue bloqueando a atribuição, porque a primeira tentativa pode ter criado a assinatura. Somente sucesso ou reconciliação manual encerra a incerteza.
+
+Se o preço do catálogo mudar depois da atribuição, a contratação é recusada com `409 PLAN_PRICE_CHANGED`. Nesse caso, revisar comercialmente a oferta e fazer uma nova atribuição antes de contratar; o sistema não cobra um valor diferente de `agreed_price_micros`.
 
 Somente após verificar provider e banco, uma reconciliação manual pode liberar a operação:
 

@@ -504,6 +504,17 @@ describe('Tenant plan assignment API e domínio', () => {
       commercialSnapshot: { version: 1 } as t.CommercialPlanSnapshot,
     })
     await insertSubscription(historical, 'active')
+    const historicalCanceled = await createTenant('Backfill histórico somente cancelado')
+    await adminPool.db.insert(t.tenantPlanAssignment).values({
+      tenantId: historicalCanceled,
+      planId: PLAN_PRO,
+      startedAt: new Date('2026-01-01T00:00:00Z'),
+      endedAt: new Date('2026-02-01T00:00:00Z'),
+      endReason: 'admin_override',
+      agreedPriceMicros: 123_000_000,
+      commercialSnapshot: { version: 1 } as t.CommercialPlanSnapshot,
+    })
+    await insertSubscription(historicalCanceled, 'canceled')
 
     await adminPool.db.execute(sql`SELECT backfill_tenant_plan_assignment_0099()`)
 
@@ -534,6 +545,7 @@ describe('Tenant plan assignment API e domínio', () => {
     expect(await reviewReason(canceled)).toBe('NO_EFFECTIVE_SUBSCRIPTION')
     expect(await reviewReason(expired)).toBe('NO_EFFECTIVE_SUBSCRIPTION')
     expect(await reviewReason(historical)).toBe('HISTORICAL_ASSIGNMENT_REQUIRES_REVIEW')
+    expect(await reviewReason(historicalCanceled)).toBe('NO_EFFECTIVE_SUBSCRIPTION')
   })
 
   it('exibe atribuição sem assinatura na listagem e no detalhe administrativo', async () => {

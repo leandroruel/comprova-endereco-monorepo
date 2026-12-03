@@ -92,6 +92,18 @@ export class BillingRetryWindowExpiredError extends BillingError {
   }
 }
 
+export class PlanPriceChangedError extends BillingError {
+  readonly code = 'PLAN_PRICE_CHANGED'
+
+  constructor() {
+    super(
+      'conflict',
+      'O preço do catálogo mudou desde a atribuição; revise a atribuição antes da contratação',
+    )
+    this.name = 'PlanPriceChangedError'
+  }
+}
+
 export class SubscriptionService {
   constructor(
     private readonly db: Db,
@@ -123,6 +135,7 @@ export class SubscriptionService {
         .from(t.tenantBillingOperation)
         .where(eq(t.tenantBillingOperation.idempotencyKey, idempotencyKey))
         .limit(1)
+      let previousFailureClass: t.BillingFailureClass | null = null
       if (existingOperation) {
         if (existingOperation.tenantId !== input.tenantId || existingOperation.planId !== input.planId) {
           throw new BillingError('validation', 'Idempotency key already belongs to another operation')
@@ -151,6 +164,9 @@ export class SubscriptionService {
         ) {
           throw new BillingRetryWindowExpiredError()
         }
+        // Carrega a classificação anterior: o reset para in_progress não pode
+        // apagar a incerteza de um resultado externo não confirmado.
+        previousFailureClass = existingOperation.failureClass ?? 'uncertain'
       }
 
       const activeAssignment = await assignments.getActiveAssignmentForUpdate(input.tenantId, tx)
@@ -176,6 +192,11 @@ export class SubscriptionService {
       if (!plan.isActive || plan.status !== 'active')
         throw new BillingError('validation', 'Plan is not active')
       if (!plan.providerPriceId) throw new BillingError('validation', 'Plan has no providerPriceId')
+      // O provider só conhece o Price do catálogo atual. Se o valor mudou desde
+      // a atribuição, criar a assinatura cobraria um preço diferente do acordado.
+      if (activeAssignment.assignment.agreedPriceMicros !== plan.monthlyPriceMicros) {
+        throw new PlanPriceChangedError()
+      }
 
       const operation = existingOperation
         ? (
@@ -209,20 +230,26 @@ export class SubscriptionService {
               .returning()
           )[0]
       if (!operation) throw new Error('Failed to reserve billing operation')
-      return { operation, plan }
+      return { operation, plan, isRetry: Boolean(existingOperation), previousFailureClass }
     })
 
     if ('existingSubscription' in prepared && prepared.existingSubscription) {
       return prepared.existingSubscription
     }
-    const { operation, plan } = prepared
+    const { operation, plan, isRetry, previousFailureClass } = prepared
     // Um ID já confirmado em tentativa anterior é reutilizado via lookup no
     // provider, sem criar uma segunda assinatura.
     let providerSubscriptionId: string | undefined = operation.providerSubscriptionId ?? undefined
-    // Sem ID externo, uma falha antes da criação é comprovadamente anterior ao
-    // provider. Com ID, qualquer falha restante é de persistência/reconciliação.
-    let failureClass: t.BillingFailureClass = providerSubscriptionId ? 'persistence' : 'pre_provider'
-    const retryWindowExpired = Date.now() - operation.createdAt.getTime() >= PROVIDER_IDEMPOTENCY_WINDOW_MS
+    // Sem ID externo, uma falha antes da criação só é comprovadamente anterior
+    // ao provider na primeira tentativa. Em retry, a incerteza anterior precisa
+    // sobreviver a falhas de Customer/Payment Method até sucesso ou reconciliação.
+    let failureClass: t.BillingFailureClass = providerSubscriptionId
+      ? 'persistence'
+      : isRetry && previousFailureClass !== 'pre_provider'
+        ? 'uncertain'
+        : 'pre_provider'
+    const isRetryWindowExpired = () =>
+      Date.now() - operation.createdAt.getTime() >= PROVIDER_IDEMPOTENCY_WINDOW_MS
 
     try {
       // A resolução do provider também precisa estar sob o tratamento de erro:
@@ -231,7 +258,7 @@ export class SubscriptionService {
       let subscription = providerSubscriptionId
         ? await provider.getSubscription(providerSubscriptionId)
         : null
-      if (!subscription && retryWindowExpired) throw new BillingRetryWindowExpiredError()
+      if (!subscription && isRetryWindowExpired()) throw new BillingRetryWindowExpiredError()
 
       let providerCustomerId: string
       if (subscription) {
@@ -246,6 +273,9 @@ export class SubscriptionService {
         if (input.paymentMethodId) {
           await provider.attachPaymentMethod(providerCustomerId, input.paymentMethodId)
         }
+        // Rechecado aqui porque Customer/Payment Method podem atrasar o retry
+        // até depois da janela em que o provider retém a idempotency key.
+        if (isRetryWindowExpired()) throw new BillingRetryWindowExpiredError()
         // A partir daqui a chamada pode ter sido processada mesmo em caso de
         // erro/timeout; o resultado é incerto até retry/reconciliação.
         failureClass = 'uncertain'

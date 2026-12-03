@@ -234,7 +234,10 @@ SELECT
       WHERE ts.status IN ('active', 'trialing', 'past_due', 'paused', 'unpaid')
     ) > 1 THEN 'MULTIPLE_EFFECTIVE_SUBSCRIPTIONS'
     WHEN bool_or(ts.status = 'incomplete') THEN 'CONTRACTING_INCOMPLETE'
-    WHEN EXISTS (
+    WHEN count(*) FILTER (
+      WHERE ts.status IN ('active', 'trialing', 'past_due', 'paused', 'unpaid')
+    ) = 1
+    AND EXISTS (
       SELECT 1
       FROM tenant_plan_assignment historical
       WHERE historical.tenant_id = ts.tenant_id
