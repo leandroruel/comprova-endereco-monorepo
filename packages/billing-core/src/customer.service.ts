@@ -148,11 +148,9 @@ export class CustomerService {
         throw new Error('Payment method belongs to another customer')
       }
 
-      // Um Payment Method já anexado ao mesmo Customer pode ser reutilizado sem
-      // repetir o attach, o que torna retries da contratação seguros.
-      if (paymentMethod?.customerId !== stripeCustomerId) {
-        await provider.attachPaymentMethod(stripeCustomerId, paymentMethodId)
-      }
+      // O attach é idempotente no provider e também garante o default do
+      // Customer. Mesmo já anexado, o default precisa ser confirmado em retries.
+      await provider.attachPaymentMethod(stripeCustomerId, paymentMethodId)
     }
 
     if (tx) {

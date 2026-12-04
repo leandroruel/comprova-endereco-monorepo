@@ -200,6 +200,8 @@ export const tenantBillingOperation = pgTable(
     /** Termos do provider congelados na reserva para retries idempotentes. */
     providerPriceId: text('provider_price_id'),
     providerTrialDays: integer('provider_trial_days'),
+    /** Payment Method congelado na reserva para retries idempotentes. */
+    providerPaymentMethodId: text('provider_payment_method_id'),
     lastError: text('last_error'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),

@@ -591,6 +591,26 @@ describe('efeitos de negócio por tipo de evento', () => {
   })
 })
 
+describe('privacidade do ledger de webhooks', () => {
+  it('não persiste client_secret do PaymentIntent', async () => {
+    await service.handleWebhookEvent({
+      type: 'payment_intent.requires_action',
+      providerName: 'stripe',
+      providerEventId: 'evt_client_secret',
+      payload: {
+        id: 'pi_secret',
+        client_secret: 'pi_secret_123',
+        nested: { client_secret: 'outro_segredo' },
+      },
+    })
+
+    const row = await getWebhookRow('evt_client_secret')
+    expect(row?.processedAt).not.toBeNull()
+    expect(JSON.stringify(row?.payload)).not.toContain('client_secret')
+    expect(JSON.stringify(row?.payload)).toContain('pi_secret')
+  })
+})
+
 describe('updateSubscription', () => {
   it('preserva atualizações comuns de cancelamento, trial e payment method', async () => {
     const trialEnd = new Date('2026-02-15T00:00:00Z')

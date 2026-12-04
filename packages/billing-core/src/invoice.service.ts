@@ -8,7 +8,7 @@
 import type { ProviderRegistry } from './provider-registry.js'
 import { withTenant, type Db, type DbTx } from '@comprova/db'
 import * as t from '@comprova/db'
-import { eq, and, desc } from '@comprova/db'
+import { eq, and, desc, isNull } from '@comprova/db'
 import { randomUUID } from 'node:crypto'
 import { CustomerService } from './customer.service.js'
 
@@ -98,6 +98,19 @@ export class InvoiceService {
           },
         })
         .returning()
+      // Se o PaymentIntent chegou antes da invoice, o payment pode ter sido
+      // gravado sem invoiceId. Vincula-o agora, sem depender de outro evento.
+      if (synced && providerInvoice.paymentIntentId) {
+        await scopedDb
+          .update(t.payment)
+          .set({ invoiceId: synced.id })
+          .where(
+            and(
+              eq(t.payment.providerPaymentId, providerInvoice.paymentIntentId),
+              isNull(t.payment.invoiceId),
+            ),
+          )
+      }
       return synced ?? null
     }
     return tx ? persist(tx) : withTenant(this.db, tenantId, persist)
@@ -162,6 +175,9 @@ export class InvoiceService {
         .onConflictDoUpdate({
           target: t.payment.providerPaymentId,
           set: {
+            // Preserva o vínculo existente quando a invoice ainda não foi
+            // sincronizada; quando disponível, preenche o ID resolvido.
+            invoiceId: localInvoiceId ?? t.payment.invoiceId,
             status: providerPayment.status,
             amountMicros: providerPayment.amountMicros,
             providerFeeMicros: providerPayment.providerFeeMicros,

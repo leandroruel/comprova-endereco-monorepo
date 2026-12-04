@@ -233,6 +233,7 @@ export interface ProviderInvoice {
   readonly id: string
   readonly subscriptionId?: string
   readonly customerId: string
+  readonly paymentIntentId?: string
   readonly status: InvoiceStatus
   readonly amountDueMicros: number
   readonly amountPaidMicros: number

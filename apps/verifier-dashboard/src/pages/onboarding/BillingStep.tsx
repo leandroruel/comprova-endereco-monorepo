@@ -37,7 +37,7 @@ export function BillingStep(props: {
   readonly onBack: () => void
   readonly onComplete: () => void
 }) {
-  const { tenantId, assignment, pending, onBack, onComplete } = props
+  const { tenantId, pending, onBack, onComplete } = props
   const stateQuery = useQuery({
     queryKey: ['billing', tenantId],
     queryFn: () => getBillingState(tenantId),
@@ -72,7 +72,7 @@ export function BillingStep(props: {
       <BillingForm
         tenantId={tenantId}
         organization={props.organization}
-        assignment={assignment}
+        assignment={stateQuery.data.assignment}
         initialState={stateQuery.data}
         pending={pending}
         onBack={onBack}
@@ -181,6 +181,20 @@ function BillingForm({
     onError: (mutationError: Error) => setError(mutationError.message),
   })
 
+  const confirmExistingPayment = async () => {
+    const clientSecret = state.paymentIntent?.clientSecret
+    if (!clientSecret || !stripe) return
+    setConfirming(true)
+    setError(null)
+    const result = await stripe.confirmCardPayment(clientSecret)
+    setConfirming(false)
+    if (result.error) {
+      setError(result.error.message ?? 'A autenticação do pagamento falhou')
+      return
+    }
+    onRefresh()
+  }
+
   const isSubmitting = pending || activate.isPending || confirming
   const paymentStatus = state.paymentIntent?.status
   const canSubmit = Boolean(assignment && stripe && elements && !isSubmitting)
@@ -228,14 +242,28 @@ function BillingForm({
           </p>
         ) : null}
         {state.operation?.status === 'in_progress' || paymentStatus === 'processing' ? (
-          <p className="text-sm text-amber-700" role="status">
-            Contratação em processamento. Atualize o estado para continuar com segurança.
-          </p>
+          <div className="flex items-center gap-3 text-sm text-amber-700" role="status">
+            <p>Contratação em processamento. Atualize o estado para continuar com segurança.</p>
+            <Button type="button" size="sm" variant="outline" onClick={onRefresh}>
+              Atualizar estado
+            </Button>
+          </div>
         ) : null}
         {paymentStatus === 'requires_action' ? (
-          <p className="text-sm text-amber-700" role="status">
-            A autenticação adicional do banco é necessária para confirmar o pagamento.
-          </p>
+          <div className="space-y-2 text-sm text-amber-700" role="status">
+            <p>A autenticação adicional do banco é necessária para confirmar o pagamento.</p>
+            {state.paymentIntent?.clientSecret ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                onClick={() => void confirmExistingPayment()}
+                disabled={confirming || !stripe}
+              >
+                {confirming ? 'Autenticando…' : 'Autenticar pagamento'}
+              </Button>
+            ) : null}
+          </div>
         ) : null}
         {state.blockedReason &&
         !['PLAN_ASSIGNMENT_REQUIRED', 'TERMS_ACCEPTANCE_REQUIRED'].includes(state.blockedReason) ? (

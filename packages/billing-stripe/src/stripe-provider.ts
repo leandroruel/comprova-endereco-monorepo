@@ -206,7 +206,12 @@ export class StripeProvider implements BillingProvider {
   }
 
   async attachPaymentMethod(customerId: string, paymentMethodId: string): Promise<void> {
-    await this.stripe.paymentMethods.attach(paymentMethodId, { customer: customerId })
+    const paymentMethod = await this.stripe.paymentMethods.retrieve(paymentMethodId)
+    if (paymentMethod.customer !== customerId) {
+      await this.stripe.paymentMethods.attach(paymentMethodId, { customer: customerId })
+    }
+    // Mesmo quando o cartão já estava anexado, o default do Customer precisa
+    // ser confirmado: a chamada anterior pode ter falhado depois do attach.
     await this.stripe.customers.update(customerId, {
       invoice_settings: { default_payment_method: paymentMethodId },
     })
@@ -700,6 +705,7 @@ export class StripeProvider implements BillingProvider {
       id: inv.id,
       subscriptionId: this.extractId(inv.subscription) ?? undefined,
       customerId: this.extractId(inv.customer) ?? '',
+      paymentIntentId: this.extractId(inv.payment_intent) ?? undefined,
       status: inv.status as ProviderInvoice['status'],
       amountDueMicros: this.centavosToMicros(inv.amount_due),
       amountPaidMicros: this.centavosToMicros(inv.amount_paid),
