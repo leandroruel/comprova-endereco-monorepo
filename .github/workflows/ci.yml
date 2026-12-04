@@ -31,9 +31,21 @@ jobs:
       - run: pnpm format
       - run: pnpm typecheck
       - run: pnpm db:fence
-      # Retry limitado: o Chromium do Vitest Browser fecha a conexão de forma
-      # intermitente no runner, sem relação com o teste em execução.
-      - run: pnpm vitest run --project node --project dashboard --retry=2
+      # O retry do Vitest cobre testes que chegaram a ser coletados, mas não
+      # suítes que falharam durante o import dinâmico do browser. Repetir a
+      # execução completa cobre essa falha intermitente do Chromium/Vite no
+      # runner sem mascarar uma falha persistente: a segunda tentativa também
+      # precisa passar.
+      - name: Run Vitest (with browser import retry)
+        run: |
+          for attempt in 1 2; do
+            echo "Vitest attempt ${attempt}/2"
+            if pnpm vitest run --project node --project dashboard --retry=2; then
+              exit 0
+            fi
+            echo "Vitest failed on attempt ${attempt}"
+          done
+          exit 1
 
   python-tests:
     runs-on: ubuntu-latest

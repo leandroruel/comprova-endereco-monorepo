@@ -15,8 +15,14 @@ import {
   InviteMemberBody,
   AcceptInvitationBody,
   TenantIdParams,
+  UpdateOrganizationBody,
+  UpdateWebsiteBody,
+  OnboardingStepBody,
+  OnboardingStateResponse,
+  OrganizationInvitationResponse,
+  VerifierPlanAssignment,
 } from './organizations.schema.js'
-import { requireOrganizationAccess, requireAdminOrOwner } from '../../plugins/organization.js'
+import { requireOrganizationAccess, requireAdminOrOwner, requireOwner } from '../../plugins/organization.js'
 
 const requireSessionUser = async (
   request: FastifyRequest,
@@ -123,6 +129,124 @@ export const registerOrganizationsRoutes = (
     async (request, reply) => {
       return controller.get({ tenantId: request.params.tenantId, userId: request.sessionUser!.id }, reply)
     },
+  )
+
+  app.get(
+    '/organizations/:tenantId/onboarding',
+    {
+      preHandler: requireOrganizationAccess(deps.db),
+      schema: {
+        params: TenantIdParams,
+        response: { 200: OnboardingStateResponse, 403: ProblemResponse, 404: ProblemResponse },
+      },
+    },
+    async (request, reply) =>
+      controller.onboardingState(
+        { tenantId: request.params.tenantId, userId: request.sessionUser!.id },
+        reply,
+      ),
+  )
+
+  app.patch(
+    '/organizations/:tenantId',
+    {
+      preHandler: [requireOrganizationAccess(deps.db), requireOwner],
+      schema: {
+        params: TenantIdParams,
+        body: UpdateOrganizationBody,
+        response: { 200: OrganizationResponse, 403: ProblemResponse, 404: ProblemResponse },
+      },
+    },
+    async (request, reply) =>
+      controller.updateOrganizationData(
+        { tenantId: request.params.tenantId, userId: request.sessionUser!.id, ...request.body },
+        reply,
+      ),
+  )
+
+  app.put(
+    '/organizations/:tenantId/website',
+    {
+      preHandler: [requireOrganizationAccess(deps.db), requireOwner],
+      schema: {
+        params: TenantIdParams,
+        body: UpdateWebsiteBody,
+        response: {
+          200: z.object({ websiteUrl: z.string().nullable() }),
+          400: ProblemResponse,
+          403: ProblemResponse,
+          404: ProblemResponse,
+        },
+      },
+    },
+    async (request, reply) =>
+      controller.updateWebsite(
+        {
+          tenantId: request.params.tenantId,
+          userId: request.sessionUser!.id,
+          websiteUrl: request.body.websiteUrl,
+        },
+        reply,
+      ),
+  )
+
+  app.get(
+    '/organizations/:tenantId/invitations',
+    {
+      preHandler: [requireOrganizationAccess(deps.db), requireAdminOrOwner],
+      schema: {
+        params: TenantIdParams,
+        response: {
+          200: z.array(OrganizationInvitationResponse),
+          403: ProblemResponse,
+          404: ProblemResponse,
+        },
+      },
+    },
+    async (request, reply) =>
+      controller.listInvitations(
+        { tenantId: request.params.tenantId, userId: request.sessionUser!.id },
+        reply,
+      ),
+  )
+
+  app.get(
+    '/organizations/:tenantId/plan-assignment',
+    {
+      preHandler: requireOrganizationAccess(deps.db),
+      schema: {
+        params: TenantIdParams,
+        response: {
+          200: z.object({ assignment: VerifierPlanAssignment.nullable() }),
+          403: ProblemResponse,
+          404: ProblemResponse,
+        },
+      },
+    },
+    async (request, reply) =>
+      controller.assignedPlan({ tenantId: request.params.tenantId, userId: request.sessionUser!.id }, reply),
+  )
+
+  app.post(
+    '/organizations/:tenantId/onboarding/step',
+    {
+      preHandler: [requireOrganizationAccess(deps.db), requireOwner],
+      schema: {
+        params: TenantIdParams,
+        body: OnboardingStepBody,
+        response: {
+          200: OrganizationResponse,
+          403: ProblemResponse,
+          404: ProblemResponse,
+          409: ProblemResponse,
+        },
+      },
+    },
+    async (request, reply) =>
+      controller.advanceOnboardingStep(
+        { tenantId: request.params.tenantId, userId: request.sessionUser!.id, step: request.body.step },
+        reply,
+      ),
   )
 
   app.post(

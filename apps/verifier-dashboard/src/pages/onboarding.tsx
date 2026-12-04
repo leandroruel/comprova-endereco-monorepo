@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { createOrganization, completeOnboarding, getTermsVersion } from '@/api/client'
+import { OnboardingWizard } from './onboarding/OnboardingWizard'
 import {
   Button,
   Card,
@@ -67,7 +68,7 @@ export function OnboardingPage({
   useEffect(() => {
     getTermsVersion()
       .then(({ version, approved, documentHash }) => {
-        setTermsVersion(version)
+        setTermsVersion(version ?? '')
         setTermsApproved(approved)
         setTermsDocumentHash(documentHash)
         setTermsVersionError(null)
@@ -245,7 +246,7 @@ export function OnboardingPage({
                   setTermsVersionError(null)
                   getTermsVersion()
                     .then(({ version }) => {
-                      setTermsVersion(version)
+                      setTermsVersion(version ?? '')
                       setTermsVersionError(null)
                     })
                     .catch((err) => {
@@ -391,8 +392,8 @@ export function OnboardingPage({
               <FileText className="h-5 w-5" /> Aceite dos termos
             </CardTitle>
             <CardDescription>
-              Antes de concluir o onboarding, leia e aceite os termos e políticas aplicáveis à sua
-              organização.
+              Leia e aceite os termos e políticas aplicáveis à sua organização. O aceite não conclui o
+              onboarding nem libera o dashboard operacional.
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
@@ -464,7 +465,7 @@ export function OnboardingPage({
                 className="w-auto"
               >
                 {loading ? <Spinner className="mr-2" /> : <CheckCircle2 className="mr-2 h-4 w-4" />}
-                Concluir onboarding
+                Registrar aceite e continuar
               </Button>
             </div>
           </CardContent>
@@ -527,8 +528,9 @@ export function OnboardingPage({
         </div>
       )
     }
-    setStep('terms')
-    return null
+    return (
+      <OnboardingWizard key={pendingOrg.tenantId} tenantId={pendingOrg.tenantId} onComplete={onComplete} />
+    )
   }
 
   return (

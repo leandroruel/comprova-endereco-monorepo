@@ -127,6 +127,25 @@ describe('autenticação Verifier Dashboard - organizações (serviço direto)',
       expect(orgs.some((o) => o.tenantId === tenantA && o.role === 'owner')).toBe(true)
     })
 
+    it('cenário 2a: listagem retorna o progresso persistido do onboarding', async () => {
+      await adminPool.db.execute(sql`
+        UPDATE tenant
+        SET website_url = 'https://persistida.test',
+            onboarding_step = 'presence',
+            onboarding_updated_at = '2026-02-03T04:05:06.000Z'
+        WHERE tenant_id = ${tenantA}
+      `)
+
+      const organization = (await orgService.listOrganizationsByUser(verifierId)).find(
+        (item) => item.tenantId === tenantA,
+      )
+      expect(organization).toMatchObject({
+        websiteUrl: 'https://persistida.test',
+        onboardingStep: 'presence',
+        onboardingUpdatedAt: '2026-02-03T04:05:06.000Z',
+      })
+    })
+
     it('cenário 3: Verifier consegue acessar sua própria organização', async () => {
       // Criar organização e verificar acesso direto
       const created = await orgService.createOrganization(

@@ -11,6 +11,10 @@ export const tenant = pgTable('tenant', {
   status: text('status').notNull().default('active'),
   type: text('type').notNull().default('technical'),
   onboardingStatus: text('onboarding_status').notNull().default('completed'),
+  /** Presença digital e progresso cadastral; não libera onboarding/billing. */
+  websiteUrl: text('website_url'),
+  onboardingStep: text('onboarding_step').notNull().default('company'),
+  onboardingUpdatedAt: timestamp('onboarding_updated_at', { withTimezone: true }).notNull().defaultNow(),
   termsAcceptedAt: timestamp('terms_accepted_at', { withTimezone: true }),
   termsAcceptedBy: text('terms_accepted_by'),
   termsVersion: text('terms_version'),

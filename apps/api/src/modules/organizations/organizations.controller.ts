@@ -20,6 +20,50 @@ const sendProblem = (
     .type(PROBLEM_CONTENT_TYPE)
     .send(problem(status, code, title, detail))
 
+const onboardingProblem = (error: unknown, reply: FastifyReply): FastifyReply => {
+  const message = error instanceof Error ? error.message : String(error)
+  if (message === 'organization not found') {
+    return sendProblem(reply, 404, 'ORGANIZATION_NOT_FOUND', 'Organização não encontrada')
+  }
+  if (message === 'only the organization owner can change onboarding') {
+    return sendProblem(reply, 403, 'FORBIDDEN', 'Apenas o owner pode alterar o onboarding')
+  }
+  if (message === 'only owners and admins can list invitations') {
+    return sendProblem(reply, 403, 'FORBIDDEN', 'Apenas owners e admins podem listar convites')
+  }
+  if (message === 'plan assignment required') {
+    return sendProblem(
+      reply,
+      409,
+      'PLAN_ASSIGNMENT_REQUIRED',
+      'A organização precisa de uma atribuição comercial vigente definida pelo administrador',
+    )
+  }
+  if (message === 'invalid onboarding step transition') {
+    return sendProblem(
+      reply,
+      409,
+      'INVALID_ONBOARDING_STEP',
+      'Etapa de onboarding inválida para o estado atual',
+    )
+  }
+  if (message === 'onboarding already completed') {
+    return sendProblem(reply, 409, 'ONBOARDING_COMPLETED', 'O onboarding já foi concluído')
+  }
+  if (message === 'website url is required') {
+    return sendProblem(reply, 409, 'WEBSITE_REQUIRED', 'Informe o site da organização antes de avançar')
+  }
+  if (message === 'organization name is required') {
+    return sendProblem(
+      reply,
+      409,
+      'ORGANIZATION_NAME_REQUIRED',
+      'Informe o nome da organização antes de avançar',
+    )
+  }
+  return sendProblem(reply, 500, 'INTERNAL_ERROR', 'Erro ao processar onboarding')
+}
+
 export const makeOrganizationsController = (deps: {
   readonly db: Db
   readonly termsVersion: string | null
@@ -242,6 +286,79 @@ export const makeOrganizationsController = (deps: {
           )
         }
         return sendProblem(reply, 500, 'INTERNAL_ERROR', 'Erro ao criar convite')
+      }
+    },
+
+    onboardingState: async (input: { tenantId: string; userId: string }, reply: FastifyReply) => {
+      try {
+        return reply.send(await service.getOnboardingState(input.tenantId, input.userId))
+      } catch (error) {
+        return onboardingProblem(error, reply)
+      }
+    },
+
+    updateOrganizationData: async (
+      input: {
+        tenantId: string
+        userId: string
+        name?: string
+        legalName?: string | null
+        document?: string | null
+      },
+      reply: FastifyReply,
+    ) => {
+      try {
+        return reply.send(
+          await service.updateOrganizationData(input.tenantId, input.userId, {
+            name: input.name,
+            legalName: input.legalName,
+            document: input.document,
+          }),
+        )
+      } catch (error) {
+        return onboardingProblem(error, reply)
+      }
+    },
+
+    updateWebsite: async (
+      input: { tenantId: string; userId: string; websiteUrl: string | null },
+      reply: FastifyReply,
+    ) => {
+      try {
+        return reply.send(await service.updateWebsite(input.tenantId, input.userId, input.websiteUrl))
+      } catch (error) {
+        return onboardingProblem(error, reply)
+      }
+    },
+
+    listInvitations: async (input: { tenantId: string; userId: string }, reply: FastifyReply) => {
+      try {
+        return reply.send(await service.listPendingInvitations(input.tenantId, input.userId))
+      } catch (error) {
+        return onboardingProblem(error, reply)
+      }
+    },
+
+    assignedPlan: async (input: { tenantId: string; userId: string }, reply: FastifyReply) => {
+      try {
+        return reply.send({ assignment: await service.getAssignedPlan(input.tenantId, input.userId) })
+      } catch (error) {
+        return onboardingProblem(error, reply)
+      }
+    },
+
+    advanceOnboardingStep: async (
+      input: {
+        tenantId: string
+        userId: string
+        step: 'company' | 'presence' | 'members' | 'review' | 'billing'
+      },
+      reply: FastifyReply,
+    ) => {
+      try {
+        return reply.send(await service.advanceOnboardingStep(input.tenantId, input.userId, input.step))
+      } catch (error) {
+        return onboardingProblem(error, reply)
       }
     },
 

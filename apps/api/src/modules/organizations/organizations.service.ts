@@ -1,12 +1,15 @@
-import { and, eq, isNull, sql, withTenant } from '@comprova/db'
+import { and, desc, eq, isNull, sql, withTenant } from '@comprova/db'
 import * as t from '@comprova/db'
+import { makeAssignmentService, type ActivePlanAssignment } from '@comprova/billing-core'
 import {
   type OrganizationDto,
   type OrganizationMemberDto,
   type OrganizationInvitationCreatedDto,
+  type OrganizationInvitationDto,
   type CreateOrganizationRequest,
   type CreateOrganizationMemberRequest,
 } from '@comprova/contracts'
+import type { OnboardingStateResponseType, VerifierPlanAssignmentType } from './organizations.schema.js'
 import { createHmac, randomUUID } from 'node:crypto'
 
 /**
@@ -61,6 +64,9 @@ export const hashInviteToken = (token: string): string => {
 const normalizeEmail = (email: string): string => {
   return email.trim().toLowerCase()
 }
+
+const onboardingStepOf = (value: string | undefined): OrganizationDto['onboardingStep'] =>
+  value === 'presence' || value === 'members' || value === 'review' || value === 'billing' ? value : 'company'
 
 export const makeOrganizationsService = (deps: OrganizationsServiceDeps) => {
   const { db } = deps
@@ -132,6 +138,9 @@ export const makeOrganizationsService = (deps: OrganizationsServiceDeps) => {
       type: newTenant.type,
       status: newTenant.status,
       onboardingStatus: newTenant.onboardingStatus,
+      websiteUrl: newTenant.websiteUrl,
+      onboardingStep: onboardingStepOf(newTenant.onboardingStep),
+      onboardingUpdatedAt: newTenant.onboardingUpdatedAt.toISOString(),
       termsAcceptedAt: null,
       termsAcceptedBy: null,
       termsVersion: newTenant.termsVersion,
@@ -146,8 +155,8 @@ export const makeOrganizationsService = (deps: OrganizationsServiceDeps) => {
   }
 
   /**
-   * Completa o onboarding: aceita termos e marca a organização como ativa.
-   * Somente o owner da organização pode completar.
+   * Registra o aceite dos termos pelo owner. O aceite NÃO conclui o onboarding:
+   * a liberação operacional depende dos requisitos comerciais da Etapa 5.
    */
   const completeOnboarding = async (
     tenantId: string,
@@ -195,7 +204,6 @@ export const makeOrganizationsService = (deps: OrganizationsServiceDeps) => {
       return tx
         .update(t.tenant)
         .set({
-          onboardingStatus: 'completed',
           termsAcceptedAt: new Date(),
           termsAcceptedBy: userId,
           termsVersion: deps.termsVersion,
@@ -233,6 +241,9 @@ export const makeOrganizationsService = (deps: OrganizationsServiceDeps) => {
           type: t.tenant.type,
           status: t.tenant.status,
           onboardingStatus: t.tenant.onboardingStatus,
+          websiteUrl: t.tenant.websiteUrl,
+          onboardingStep: t.tenant.onboardingStep,
+          onboardingUpdatedAt: t.tenant.onboardingUpdatedAt,
           termsAcceptedAt: t.tenant.termsAcceptedAt,
           termsAcceptedBy: t.tenant.termsAcceptedBy,
           termsVersion: t.tenant.termsVersion,
@@ -648,6 +659,233 @@ export const makeOrganizationsService = (deps: OrganizationsServiceDeps) => {
     }
   }
 
+  const membershipFor = async (
+    tx: t.DbTx,
+    tenantId: string,
+    userId: string,
+  ): Promise<t.OrganizationMember> => {
+    const [membership] = await tx
+      .select()
+      .from(t.organizationMember)
+      .where(and(eq(t.organizationMember.tenantId, tenantId), eq(t.organizationMember.userId, userId)))
+      .limit(1)
+    if (!membership) throw new Error('organization not found')
+    return membership
+  }
+
+  const requireOwner = async (
+    tx: t.DbTx,
+    tenantId: string,
+    userId: string,
+  ): Promise<t.OrganizationMember> => {
+    const membership = await membershipFor(tx, tenantId, userId)
+    if (membership.role !== 'owner') throw new Error('only the organization owner can change onboarding')
+    return membership
+  }
+
+  const updateOrganizationData = async (
+    tenantId: string,
+    userId: string,
+    input: { name?: string; legalName?: string | null; document?: string | null },
+  ): Promise<OrganizationDto> =>
+    withTenant(db, tenantId, async (tx) => {
+      await requireOwner(tx, tenantId, userId)
+      await tx
+        .update(t.tenant)
+        .set({
+          ...(input.name !== undefined ? { name: input.name } : {}),
+          ...(input.legalName !== undefined ? { legalName: input.legalName } : {}),
+          ...(input.document !== undefined ? { document: input.document } : {}),
+          onboardingUpdatedAt: sql`now()`,
+        })
+        .where(eq(t.tenant.tenantId, tenantId))
+      const [organization] = await tx.select().from(t.tenant).where(eq(t.tenant.tenantId, tenantId)).limit(1)
+      if (!organization) throw new Error('organization not found')
+      return mapTenantToDto({ ...organization, role: 'owner' })
+    })
+
+  const updateWebsite = async (tenantId: string, userId: string, websiteUrl: string | null) =>
+    withTenant(db, tenantId, async (tx) => {
+      await requireOwner(tx, tenantId, userId)
+      await tx
+        .update(t.tenant)
+        .set({ websiteUrl, onboardingUpdatedAt: sql`now()` })
+        .where(eq(t.tenant.tenantId, tenantId))
+      return { websiteUrl }
+    })
+
+  const listPendingInvitations = async (
+    tenantId: string,
+    userId: string,
+  ): Promise<readonly OrganizationInvitationDto[]> =>
+    withTenant(db, tenantId, async (tx) => {
+      const membership = await membershipFor(tx, tenantId, userId)
+      if (membership.role !== 'owner' && membership.role !== 'admin') {
+        throw new Error('only owners and admins can list invitations')
+      }
+      const invitations = await tx
+        .select()
+        .from(t.organizationInvitation)
+        .where(
+          and(eq(t.organizationInvitation.tenantId, tenantId), isNull(t.organizationInvitation.acceptedAt)),
+        )
+        .orderBy(desc(t.organizationInvitation.createdAt))
+      return invitations.map((invitation) => ({
+        organizationInvitationId: invitation.organizationInvitationId,
+        tenantId: invitation.tenantId,
+        email: invitation.email,
+        role: invitation.role,
+        expiresAt: invitation.expiresAt.toISOString(),
+        acceptedAt: null,
+        createdAt: invitation.createdAt.toISOString(),
+      }))
+    })
+
+  const presentVerifierAssignment = (
+    active: ActivePlanAssignment | null,
+  ): VerifierPlanAssignmentType | null => {
+    if (!active) return null
+    const snapshot = active.assignment.commercialSnapshot
+    return {
+      planId: active.plan.id,
+      name: snapshot.planName,
+      slug: snapshot.planSlug,
+      description: active.plan.description,
+      // Preço e condições vêm da atribuição/snapshot, não do catálogo atual.
+      agreedPriceMicros: active.assignment.agreedPriceMicros,
+      currency: active.assignment.currency,
+      interval: snapshot.interval,
+      intervalCount: snapshot.intervalCount,
+      trialPeriodDays: snapshot.trialPeriodDays,
+      includedValidations: snapshot.includedValidations,
+      includedCredentials: snapshot.includedCredentials,
+      features: snapshot.features,
+      services: snapshot.services.map((service) => ({ ...service })),
+      startedAt: active.assignment.startedAt.toISOString(),
+    }
+  }
+
+  const getAssignedPlan = async (
+    tenantId: string,
+    userId: string,
+  ): Promise<VerifierPlanAssignmentType | null> =>
+    withTenant(db, tenantId, async (tx) => {
+      await membershipFor(tx, tenantId, userId)
+      const active = await makeAssignmentService({ db }).getActiveAssignment(tenantId, tx)
+      return presentVerifierAssignment(active)
+    })
+
+  const getOnboardingState = async (tenantId: string, userId: string): Promise<OnboardingStateResponseType> =>
+    withTenant(db, tenantId, async (tx) => {
+      const membership = await membershipFor(tx, tenantId, userId)
+      const [organization] = await tx.select().from(t.tenant).where(eq(t.tenant.tenantId, tenantId)).limit(1)
+      if (!organization) throw new Error('organization not found')
+
+      const assignmentService = makeAssignmentService({ db })
+      const [active, members, subscriptions] = await Promise.all([
+        assignmentService.getActiveAssignment(tenantId, tx),
+        tx
+          .select({
+            member: t.organizationMember,
+            userEmail: t.verifierAuthUser.email,
+            userName: t.verifierAuthUser.name,
+          })
+          .from(t.organizationMember)
+          .innerJoin(t.verifierAuthUser, eq(t.organizationMember.userId, t.verifierAuthUser.id))
+          .where(eq(t.organizationMember.tenantId, tenantId))
+          .orderBy(t.organizationMember.joinedAt),
+        tx
+          .select({ status: t.tenantSubscription.status })
+          .from(t.tenantSubscription)
+          .where(eq(t.tenantSubscription.tenantId, tenantId))
+          .orderBy(desc(t.tenantSubscription.createdAt))
+          .limit(1),
+      ])
+      // Convites pendentes seguem a mesma restrição do endpoint dedicado:
+      // somente owner/admin visualiza e-mails e papéis dos convidados.
+      const invitations =
+        membership.role === 'owner' || membership.role === 'admin'
+          ? await tx
+              .select()
+              .from(t.organizationInvitation)
+              .where(
+                and(
+                  eq(t.organizationInvitation.tenantId, tenantId),
+                  isNull(t.organizationInvitation.acceptedAt),
+                ),
+              )
+              .orderBy(desc(t.organizationInvitation.createdAt))
+          : []
+
+      return {
+        organization: mapTenantToDto({ ...organization, role: membership.role }),
+        assignment: presentVerifierAssignment(active),
+        members: members.map(({ member, userEmail, userName }) => ({
+          organizationMemberId: member.organizationMemberId,
+          tenantId: member.tenantId,
+          userId: member.userId,
+          userEmail,
+          userName,
+          role: member.role,
+          joinedAt: member.joinedAt.toISOString(),
+          invitedBy: member.invitedBy,
+        })),
+        invitations: invitations.map((invitation) => ({
+          organizationInvitationId: invitation.organizationInvitationId,
+          tenantId: invitation.tenantId,
+          email: invitation.email,
+          role: invitation.role,
+          expiresAt: invitation.expiresAt.toISOString(),
+          acceptedAt: null,
+          createdAt: invitation.createdAt.toISOString(),
+        })),
+        subscription: subscriptions[0] ?? null,
+      }
+    })
+
+  const advanceOnboardingStep = async (
+    tenantId: string,
+    userId: string,
+    step: 'company' | 'presence' | 'members' | 'review' | 'billing',
+  ): Promise<OrganizationDto> =>
+    withTenant(db, tenantId, async (tx) => {
+      await requireOwner(tx, tenantId, userId)
+      const [organization] = await tx
+        .select()
+        .from(t.tenant)
+        .where(eq(t.tenant.tenantId, tenantId))
+        .for('update')
+        .limit(1)
+      if (!organization) throw new Error('organization not found')
+      // O progresso nunca conclui onboarding nem libera billing nesta etapa.
+      if (organization.onboardingStatus === 'completed') throw new Error('onboarding already completed')
+
+      const order = ['company', 'presence', 'members', 'review', 'billing'] as const
+      const currentIndex = order.indexOf(organization.onboardingStep as (typeof order)[number])
+      const targetIndex = order.indexOf(step)
+      if (currentIndex < 0 || targetIndex < 0 || targetIndex > currentIndex + 1) {
+        throw new Error('invalid onboarding step transition')
+      }
+      if (targetIndex > currentIndex) {
+        if (!organization.name.trim()) throw new Error('organization name is required')
+        if (targetIndex > order.indexOf('presence') && !organization.websiteUrl) {
+          throw new Error('website url is required')
+        }
+        if (step === 'billing') {
+          const active = await makeAssignmentService({ db }).getActiveAssignment(tenantId, tx)
+          if (!active) throw new Error('plan assignment required')
+        }
+      }
+
+      const [updated] = await tx
+        .update(t.tenant)
+        .set({ onboardingStep: step, onboardingUpdatedAt: sql`now()` })
+        .where(eq(t.tenant.tenantId, tenantId))
+        .returning()
+      if (!updated) throw new Error('organization not found')
+      return mapTenantToDto({ ...updated, role: 'owner' })
+    })
+
   return {
     createOrganization,
     completeOnboarding,
@@ -657,6 +895,12 @@ export const makeOrganizationsService = (deps: OrganizationsServiceDeps) => {
     listMembers,
     createInvitation,
     acceptInvitation,
+    updateOrganizationData,
+    updateWebsite,
+    listPendingInvitations,
+    getAssignedPlan,
+    getOnboardingState,
+    advanceOnboardingStep,
   }
 }
 
@@ -666,6 +910,9 @@ function mapTenantToDto(tenant: {
   type: string
   status: string
   onboardingStatus: string
+  websiteUrl?: string | null
+  onboardingStep?: string
+  onboardingUpdatedAt?: Date | null
   termsAcceptedAt: Date | null
   termsAcceptedBy: string | null
   termsVersion: string | null
@@ -687,6 +934,9 @@ function mapTenantToDto(tenant: {
     type: tenant.type,
     status: tenant.status,
     onboardingStatus: tenant.onboardingStatus,
+    websiteUrl: tenant.websiteUrl ?? null,
+    onboardingStep: onboardingStepOf(tenant.onboardingStep),
+    onboardingUpdatedAt: tenant.onboardingUpdatedAt?.toISOString() ?? null,
     termsAcceptedAt:
       tenant.termsAcceptedAt !== null && tenant.termsAcceptedAt !== undefined
         ? tenant.termsAcceptedAt.toISOString()
@@ -711,6 +961,9 @@ function mapTenantRowToDto(row: {
   type: string
   status: string
   onboardingStatus: string
+  websiteUrl?: string | null
+  onboardingStep?: string
+  onboardingUpdatedAt?: Date | null
   termsAcceptedAt: Date | null
   termsAcceptedBy: string | null
   termsVersion: string | null

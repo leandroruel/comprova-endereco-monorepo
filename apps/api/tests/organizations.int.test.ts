@@ -229,7 +229,7 @@ describe('Verifier Onboarding', () => {
     expect(res.statusCode).toBe(403)
   })
 
-  it('deve completar o onboarding aceitando termos', async () => {
+  it('deve registrar o aceite sem completar o onboarding', async () => {
     const res = await injectWithSession(
       'POST',
       `/v1/organizations/${orgTenantId}/onboarding/complete`,
@@ -238,8 +238,17 @@ describe('Verifier Onboarding', () => {
     )
     expect(res.statusCode).toBe(200)
     const org = res.json()
-    expect(org.onboardingStatus).toBe('completed')
+    expect(org.onboardingStatus).toBe('pending')
     expect(org.termsAcceptedAt).not.toBeNull()
+
+    const operational = await injectWithSession(
+      'GET',
+      `/v1/validations?tenantId=${orgTenantId}`,
+      undefined,
+      ownerSessionCookie,
+    )
+    expect(operational.statusCode).toBe(403)
+    expect(operational.json().code).toBe('ONBOARDING_INCOMPLETE')
   })
 
   it('não deve permitir que não-owner complete o onboarding', async () => {

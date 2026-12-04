@@ -1212,7 +1212,15 @@ describe('usage metering — autenticação por sessão e M2M', () => {
       body: JSON.stringify({ name, email, termsVersion: '1.0.0' }),
     })
     expect(created.statusCode).toBe(201)
-    return (created.json() as { tenantId: string }).tenantId
+    const tenantId = (created.json() as { tenantId: string }).tenantId
+    // Estas rotas são operacionais e este helper testa apenas autenticação.
+    // Simula uma organização cuja conclusão comercial já ocorreu; o endpoint
+    // legado de aceite de termos não deve ser usado para criar esse estado.
+    await adminPool.db
+      .update(t.tenant)
+      .set({ onboardingStatus: 'completed' })
+      .where(eq(t.tenant.tenantId, tenantId))
+    return tenantId
   }
 
   let userACookie = ''

@@ -1,6 +1,7 @@
 import type { ZodTypeProvider } from '@fastify/type-provider-zod'
 import type { FastifyInstance } from 'fastify'
 import { requireReadScope, requireSessionOrM2MVerify, requireTenantMatch } from '../../plugins/scope.js'
+import { requireCompletedOnboarding } from '../../plugins/organization.js'
 import type { Db } from '@comprova/db'
 import { makeUsageController, type UsageControllerDeps } from './usage.controller.js'
 import {
@@ -23,7 +24,12 @@ export const registerUsageRoutes = (instance: FastifyInstance, deps: UsageRoutes
   app.get(
     '/usage/consumption',
     {
-      preHandler: [authSessionOrM2M, requireReadScope, requireTenantMatch],
+      preHandler: [
+        authSessionOrM2M,
+        requireReadScope,
+        requireTenantMatch,
+        requireCompletedOnboarding(deps.db),
+      ],
       schema: {
         querystring: UsageConsumptionQuerySchema,
         response: { 200: UsageConsumptionResponseSchema },
@@ -38,7 +44,12 @@ export const registerUsageRoutes = (instance: FastifyInstance, deps: UsageRoutes
   app.get(
     '/usage/quota',
     {
-      preHandler: [authSessionOrM2M, requireReadScope, requireTenantMatch],
+      preHandler: [
+        authSessionOrM2M,
+        requireReadScope,
+        requireTenantMatch,
+        requireCompletedOnboarding(deps.db),
+      ],
       schema: {
         // `tenantId` no querystring é exigido pelo fluxo de SESSÃO (o tenant
         // é validado contra a associação do usuário); para M2M o tenant vem
@@ -57,7 +68,12 @@ export const registerUsageRoutes = (instance: FastifyInstance, deps: UsageRoutes
   app.get(
     '/usage/events',
     {
-      preHandler: [authSessionOrM2M, requireReadScope, requireTenantMatch],
+      preHandler: [
+        authSessionOrM2M,
+        requireReadScope,
+        requireTenantMatch,
+        requireCompletedOnboarding(deps.db),
+      ],
       schema: {
         querystring: UsageEventsQuerySchema,
         response: { 200: UsageEventsResponseSchema },
@@ -72,7 +88,12 @@ export const registerUsageRoutes = (instance: FastifyInstance, deps: UsageRoutes
   app.get(
     '/usage/reconcile',
     {
-      preHandler: [authSessionOrM2M, requireReadScope, requireTenantMatch],
+      preHandler: [
+        authSessionOrM2M,
+        requireReadScope,
+        requireTenantMatch,
+        requireCompletedOnboarding(deps.db),
+      ],
       schema: {
         querystring: UsageConsumptionQuerySchema,
         response: { 200: UsageReconciliationResponseSchema },
