@@ -188,7 +188,12 @@ function BillingForm({
         onRefresh()
       }
     },
-    onError: (mutationError: Error) => setError(mutationError.message),
+    onError: async (mutationError: Error) => {
+      setError(mutationError.message)
+      // Recarrega a operação antes de um novo retry: o PM congelado e a classe
+      // de falha precisam refletir a tentativa que acabou de falhar.
+      await queryClient.invalidateQueries({ queryKey: ['billing', tenantId] })
+    },
   })
 
   const confirmExistingPayment = async () => {
