@@ -56,6 +56,9 @@ export type WebhookEventType =
   | 'invoice.upcoming'
   | 'payment_intent.succeeded'
   | 'payment_intent.payment_failed'
+  | 'payment_intent.processing'
+  | 'payment_intent.requires_action'
+  | 'payment_intent.requires_confirmation'
   | 'payment_method.attached'
   | 'payment_method.detached'
   | 'customer.updated'
@@ -125,6 +128,8 @@ export interface ProviderCustomer {
 export interface ProviderPaymentMethod {
   readonly id: string
   readonly type: string
+  /** Customer ao qual o método já está anexado; nulo para método novo. */
+  readonly customerId?: string | null
   readonly card?: {
     readonly brand: string
     readonly last4: string
@@ -136,6 +141,23 @@ export interface ProviderPaymentMethod {
     readonly email?: string
     readonly address?: Address
   }
+}
+
+export type ProviderPaymentIntentStatus =
+  | 'requires_payment_method'
+  | 'requires_confirmation'
+  | 'requires_action'
+  | 'processing'
+  | 'succeeded'
+  | 'requires_capture'
+  | 'canceled'
+  | 'unknown'
+
+export interface ProviderPaymentIntent {
+  readonly id: string
+  readonly status: ProviderPaymentIntentStatus
+  /** Client secret é transitório e nunca deve ser persistido no banco. */
+  readonly clientSecret: string | null
 }
 
 export interface ProviderSubscriptionItem {
@@ -192,6 +214,8 @@ export interface ProviderSubscription {
   readonly pauseCollection: ProviderSubscriptionPause | null
   readonly metadata: Readonly<Record<string, string>>
   readonly items: ReadonlyArray<ProviderSubscriptionItem>
+  readonly latestInvoiceId?: string | null
+  readonly paymentIntent?: ProviderPaymentIntent | null
 }
 
 export interface ProviderInvoiceLine {
@@ -401,6 +425,7 @@ export interface BillingProvider {
   updateCustomer(id: string, input: UpdateCustomerInput): Promise<void>
   attachPaymentMethod(customerId: string, paymentMethodId: string): Promise<void>
   detachPaymentMethod(customerId: string, paymentMethodId: string): Promise<void>
+  getPaymentMethod?(paymentMethodId: string): Promise<ProviderPaymentMethod | null>
   listPaymentMethods(customerId: string): Promise<ReadonlyArray<ProviderPaymentMethod>>
 
   // ---------------------------------------------------------------------------

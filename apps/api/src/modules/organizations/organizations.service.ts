@@ -747,6 +747,7 @@ export const makeOrganizationsService = (deps: OrganizationsServiceDeps) => {
     if (!active) return null
     const snapshot = active.assignment.commercialSnapshot
     return {
+      assignmentId: active.assignment.assignmentId,
       planId: active.plan.id,
       name: snapshot.planName,
       slug: snapshot.planSlug,
@@ -870,10 +871,6 @@ export const makeOrganizationsService = (deps: OrganizationsServiceDeps) => {
         if (!organization.name.trim()) throw new Error('organization name is required')
         if (targetIndex > order.indexOf('presence') && !organization.websiteUrl) {
           throw new Error('website url is required')
-        }
-        if (step === 'billing') {
-          const active = await makeAssignmentService({ db }).getActiveAssignment(tenantId, tx)
-          if (!active) throw new Error('plan assignment required')
         }
       }
 

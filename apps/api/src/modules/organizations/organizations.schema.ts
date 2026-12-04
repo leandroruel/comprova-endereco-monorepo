@@ -138,6 +138,7 @@ export const OrganizationInvitationResponse = z.object({
 })
 
 export const VerifierPlanAssignment = z.object({
+  assignmentId: z.uuid(),
   planId: z.uuid(),
   name: z.string(),
   slug: z.string(),

@@ -20,6 +20,7 @@ let deferStepAdvance = false
 let releaseStepAdvance: (() => void) | null = null
 
 const assignment = {
+  assignmentId: 'assignment-1',
   planId: 'plan-1',
   name: 'Plano Pro',
   slug: 'plano-pro',
@@ -65,6 +66,16 @@ const state = (): OnboardingState => ({
   subscription: null,
 })
 
+const billingState = () => ({
+  assignment: hasAssignment ? assignment : null,
+  operation: null,
+  subscription: null,
+  paymentIntent: null,
+  onboardingStatus: 'pending',
+  accessAuthorized: false,
+  blockedReason: hasAssignment ? null : 'PLAN_ASSIGNMENT_REQUIRED',
+})
+
 const mockWizardFetch = () =>
   vi.stubGlobal(
     'fetch',
@@ -74,6 +85,7 @@ const mockWizardFetch = () =>
       const body = init?.body ? JSON.parse(String(init.body)) : undefined
       requests.push({ method, path: url, body })
       if (method === 'GET' && url.endsWith('/onboarding')) return json(state())
+      if (method === 'GET' && url.endsWith('/billing')) return json(billingState())
       if (method === 'GET' && url.endsWith('/terms-version')) {
         return json({ version: configuredTermsVersion, approved: true, documentHash: 'hash' })
       }
@@ -150,10 +162,10 @@ describe('OnboardingWizard', () => {
     await page.getByLabelText('Li e concordo com os termos e políticas aplicáveis.').click()
     await page.getByRole('button', { name: 'Registrar aceite dos termos' }).click()
     await expect.element(page.getByText('Termos da versão 1.0.0 já aceitos.')).toBeVisible()
-    await page.getByRole('button', { name: 'Preparar para contratação' }).click()
+    await page.getByRole('button', { name: 'Continuar para contratação' }).click()
 
-    await expect.element(page.getByText('Configuração cadastral concluída')).toBeVisible()
-    expect(onComplete).toHaveBeenCalled()
+    await expect.element(page.getByText('Contratação e ativação')).toBeVisible()
+    expect(onComplete).not.toHaveBeenCalled()
     expect(step).toBe('billing')
     expect(
       requests.some((request) => request.path.includes('subscription') || request.path.includes('stripe')),
@@ -284,8 +296,11 @@ describe('OnboardingWizard', () => {
     await page.getByLabelText('Li e concordo com os termos e políticas aplicáveis.').click()
     await page.getByRole('button', { name: 'Registrar aceite dos termos' }).click()
     await expect.element(page.getByText('Termos da versão 1.0.0 já aceitos.')).toBeVisible()
-    await expect.element(page.getByRole('button', { name: 'Preparar para contratação' })).toBeDisabled()
+    await page.getByRole('button', { name: 'Continuar para contratação' }).click()
+    await expect.element(page.getByText('Contratação e ativação')).toBeVisible()
+    await expect.element(page.getByText(/O administrador ainda não atribuiu um plano vigente/)).toBeVisible()
+    await expect.element(page.getByRole('button', { name: 'Confirmar contratação' })).toBeDisabled()
     expect(requests.some((request) => request.path.includes('/onboarding/complete'))).toBe(true)
-    expect(requests.some((request) => request.path.includes('/onboarding/step'))).toBe(false)
+    expect(requests.some((request) => request.path.includes('/onboarding/step'))).toBe(true)
   })
 })

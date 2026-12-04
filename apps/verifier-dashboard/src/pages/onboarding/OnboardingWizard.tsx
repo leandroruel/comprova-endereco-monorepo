@@ -1,6 +1,5 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { CheckCircle2 } from 'lucide-react'
 import {
   advanceOnboardingStep,
   getOnboardingState,
@@ -8,20 +7,13 @@ import {
   updateWebsite,
   type OnboardingStep,
 } from '../../api/client'
-import {
-  Button,
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-  Spinner,
-} from '../../components/ui'
+import { Button, Card, CardContent, Spinner } from '../../components/ui'
 import { CompanyStep } from './CompanyStep'
 import { PresenceStep } from './PresenceStep'
 import { MembersStep } from './MembersStep'
 import { ReviewStep } from './ReviewStep'
 import { WizardSteps } from './WizardSteps'
+import { BillingStep } from './BillingStep'
 
 export function OnboardingWizard({
   tenantId,
@@ -42,8 +34,6 @@ export function OnboardingWizard({
     onSuccess: (_organization, step) => {
       setActionError(null)
       void invalidate()
-      // billing é apenas encaminhamento para a Etapa 5: não conclui onboarding.
-      if (step === 'billing') onComplete()
     },
     onError: (error: Error) => setActionError(error.message),
   })
@@ -101,7 +91,7 @@ export function OnboardingWizard({
       <div>
         <h1 className="text-2xl font-semibold">Onboarding da organização</h1>
         <p className="text-sm text-muted-foreground">
-          Complete os dados cadastrais. A contratação financeira será realizada na próxima etapa.
+          Complete os dados cadastrais e, ao final, acompanhe a contratação segura da organização.
         </p>
       </div>
       <WizardSteps current={step} />
@@ -149,26 +139,14 @@ export function OnboardingWizard({
         />
       ) : null}
       {step === 'billing' ? (
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <CheckCircle2 className="size-5 text-emerald-600" /> Configuração cadastral concluída
-            </CardTitle>
-            <CardDescription>
-              Dados, presença digital, membros e revisão foram salvos. A contratação será realizada na próxima
-              etapa.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-3">
-            <p className="text-sm text-muted-foreground">
-              A organização permanece com onboarding pendente de conclusão comercial. O dashboard operacional
-              será liberado somente após a contratação.
-            </p>
-            <Button variant="outline" onClick={back} disabled={pending}>
-              Revisar informações
-            </Button>
-          </CardContent>
-        </Card>
+        <BillingStep
+          tenantId={tenantId}
+          organization={organization}
+          assignment={state.assignment}
+          pending={pending}
+          onBack={back}
+          onComplete={onComplete}
+        />
       ) : null}
     </div>
   )

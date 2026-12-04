@@ -202,8 +202,8 @@ export function ReviewStep({
             <Button type="button" variant="outline" onClick={onBack} disabled={pending}>
               Voltar
             </Button>
-            <Button type="button" onClick={onPrepare} disabled={pending || !assignment || !termsAccepted}>
-              {pending ? 'Salvando…' : 'Preparar para contratação'}
+            <Button type="button" onClick={onPrepare} disabled={pending || !termsAccepted}>
+              {pending ? 'Salvando…' : 'Continuar para contratação'}
             </Button>
           </div>
         </CardContent>

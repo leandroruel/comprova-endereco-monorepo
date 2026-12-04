@@ -6,7 +6,7 @@
  */
 
 import type { ProviderRegistry } from './provider-registry.js'
-import type { Db, DbTx } from '@comprova/db'
+import { withTenant, type Db, type DbTx } from '@comprova/db'
 import * as t from '@comprova/db'
 import { eq, and, desc } from '@comprova/db'
 import { randomUUID } from 'node:crypto'
@@ -54,52 +54,53 @@ export class InvoiceService {
       return null
     }
 
-    const localSubscriptionId = providerInvoice.subscriptionId
-      ? await this.findSubscriptionIdByProviderId(providerInvoice.subscriptionId, db)
-      : null
     const tenantId = await this.requireTenantId(providerInvoice.customerId, db)
-    // Linhas do provider persistidas em `items` (JSONB) para relatórios.
-    const lines = providerInvoice.lines
-
-    const [synced] = await db
-      .insert(t.invoice)
-      .values({
-        id: randomUUID(),
-        subscriptionId: localSubscriptionId,
-        providerName,
-        providerInvoiceId: providerInvoice.id,
-        status: providerInvoice.status,
-        amountDueMicros: providerInvoice.amountDueMicros,
-        amountPaidMicros: providerInvoice.amountPaidMicros,
-        currency: providerInvoice.currency,
-        hostedInvoiceUrl: providerInvoice.hostedInvoiceUrl,
-        invoicePdfUrl: providerInvoice.invoicePdfUrl,
-        periodStart: providerInvoice.periodStart,
-        periodEnd: providerInvoice.periodEnd,
-        dueDate: providerInvoice.dueDate,
-        paidAt: providerInvoice.paidAt,
-        metadata: providerInvoice.metadata,
-        tenantId,
-        number: providerInvoice.id, // Use provider invoice ID as number
-        items: lines,
-      })
-      .onConflictDoUpdate({
-        target: t.invoice.providerInvoiceId,
-        set: {
+    const persist = async (scopedDb: Db | DbTx): Promise<t.Invoice | null> => {
+      const localSubscriptionId = providerInvoice.subscriptionId
+        ? await this.findSubscriptionIdByProviderId(providerInvoice.subscriptionId, scopedDb)
+        : null
+      // Linhas do provider persistidas em `items` (JSONB) para relatórios.
+      const lines = providerInvoice.lines
+      const [synced] = await scopedDb
+        .insert(t.invoice)
+        .values({
+          id: randomUUID(),
+          subscriptionId: localSubscriptionId,
+          providerName,
+          providerInvoiceId: providerInvoice.id,
           status: providerInvoice.status,
           amountDueMicros: providerInvoice.amountDueMicros,
           amountPaidMicros: providerInvoice.amountPaidMicros,
+          currency: providerInvoice.currency,
           hostedInvoiceUrl: providerInvoice.hostedInvoiceUrl,
           invoicePdfUrl: providerInvoice.invoicePdfUrl,
+          periodStart: providerInvoice.periodStart,
+          periodEnd: providerInvoice.periodEnd,
           dueDate: providerInvoice.dueDate,
           paidAt: providerInvoice.paidAt,
           metadata: providerInvoice.metadata,
+          tenantId,
+          number: providerInvoice.id,
           items: lines,
-        },
-      })
-      .returning()
-
-    return synced ?? null
+        })
+        .onConflictDoUpdate({
+          target: t.invoice.providerInvoiceId,
+          set: {
+            status: providerInvoice.status,
+            amountDueMicros: providerInvoice.amountDueMicros,
+            amountPaidMicros: providerInvoice.amountPaidMicros,
+            hostedInvoiceUrl: providerInvoice.hostedInvoiceUrl,
+            invoicePdfUrl: providerInvoice.invoicePdfUrl,
+            dueDate: providerInvoice.dueDate,
+            paidAt: providerInvoice.paidAt,
+            metadata: providerInvoice.metadata,
+            items: lines,
+          },
+        })
+        .returning()
+      return synced ?? null
+    }
+    return tx ? persist(tx) : withTenant(this.db, tenantId, persist)
   }
 
   /**
@@ -134,45 +135,46 @@ export class InvoiceService {
       return null
     }
 
-    const localInvoiceId = providerPayment.invoiceId
-      ? await this.findInvoiceIdByProviderId(providerPayment.invoiceId, db)
-      : null
     const tenantId = await this.requireTenantId(providerPayment.customerId, db)
-
-    const [synced] = await db
-      .insert(t.payment)
-      .values({
-        id: randomUUID(),
-        invoiceId: localInvoiceId,
-        providerName,
-        providerPaymentId: providerPayment.id,
-        status: providerPayment.status,
-        amountMicros: providerPayment.amountMicros,
-        currency: providerPayment.currency,
-        paymentMethodType: providerPayment.paymentMethodType,
-        providerFeeMicros: providerPayment.providerFeeMicros,
-        receiptUrl: providerPayment.receiptUrl,
-        paidAt: providerPayment.paidAt,
-        refundedAt: providerPayment.refundedAt,
-        metadata: providerPayment.metadata,
-        tenantId,
-        provider: providerName,
-      })
-      .onConflictDoUpdate({
-        target: t.payment.providerPaymentId,
-        set: {
+    const persist = async (scopedDb: Db | DbTx): Promise<t.Payment | null> => {
+      const localInvoiceId = providerPayment.invoiceId
+        ? await this.findInvoiceIdByProviderId(providerPayment.invoiceId, scopedDb)
+        : null
+      const [synced] = await scopedDb
+        .insert(t.payment)
+        .values({
+          id: randomUUID(),
+          invoiceId: localInvoiceId,
+          providerName,
+          providerPaymentId: providerPayment.id,
           status: providerPayment.status,
           amountMicros: providerPayment.amountMicros,
+          currency: providerPayment.currency,
+          paymentMethodType: providerPayment.paymentMethodType,
           providerFeeMicros: providerPayment.providerFeeMicros,
           receiptUrl: providerPayment.receiptUrl,
           paidAt: providerPayment.paidAt,
           refundedAt: providerPayment.refundedAt,
           metadata: providerPayment.metadata,
-        },
-      })
-      .returning()
-
-    return synced ?? null
+          tenantId,
+          provider: providerName,
+        })
+        .onConflictDoUpdate({
+          target: t.payment.providerPaymentId,
+          set: {
+            status: providerPayment.status,
+            amountMicros: providerPayment.amountMicros,
+            providerFeeMicros: providerPayment.providerFeeMicros,
+            receiptUrl: providerPayment.receiptUrl,
+            paidAt: providerPayment.paidAt,
+            refundedAt: providerPayment.refundedAt,
+            metadata: providerPayment.metadata,
+          },
+        })
+        .returning()
+      return synced ?? null
+    }
+    return tx ? persist(tx) : withTenant(this.db, tenantId, persist)
   }
 
   /**
