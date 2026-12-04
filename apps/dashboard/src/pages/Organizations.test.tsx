@@ -198,10 +198,28 @@ describe('OrganizationsPage', () => {
     expect(onNavigate).toHaveBeenCalledWith('organization-detail', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa')
   })
 
-  it('mantém a criação de organizações funcionando', async () => {
-    const requests = mockFetch(({ method, path, body }) => {
-      if (method === 'POST' && path === '/v1/organizations') {
-        return jsonResponse({ tenantId: 'new-org', name: (body as { name: string }).name }, 201)
+  it('cadastra organização com responsável e plano após revisão', async () => {
+    const requests = mockFetch(({ method, path }) => {
+      if (method === 'POST' && path === '/v1/admin/organizations') {
+        return jsonResponse(
+          {
+            organization: {
+              tenantId: 'new-org',
+              name: 'Nova Empresa',
+              legalName: null,
+              document: null,
+              type: 'organization',
+              status: 'active',
+              onboardingStatus: 'pending',
+              dataRegion: 'sa-east-1',
+              termsVersion: '1.0.0',
+            },
+            owner: { name: 'Maria Silva', email: 'maria@empresa.com', state: 'invited', userId: null },
+            assignment: { plan: { name: 'Plano Pro' } },
+            invitation: { token: 'invite-token-123', expiresAt: NOW },
+          },
+          201,
+        )
       }
       return commonRoutes(listResponse([]))({ method, path })
     })
@@ -210,11 +228,104 @@ describe('OrganizationsPage', () => {
     await expect.element(page.getByText('Nenhuma organização encontrada')).toBeVisible()
     await page.getByRole('button', { name: 'Nova organização' }).click()
     await page.getByRole('textbox', { name: 'Nome da organização' }).fill('Nova Empresa')
-    await page.getByRole('button', { name: 'Criar organização', exact: true }).click()
+    await page.getByRole('textbox', { name: 'Nome do responsável' }).fill('Maria Silva')
+    await page.getByRole('textbox', { name: 'E-mail do responsável' }).fill('maria@empresa.com')
+    await page.getByRole('button', { name: /Plano comercial|Selecione um plano ativo/ }).click()
+    await page.getByRole('option', { name: 'Plano Pro' }).click()
+    await page.getByRole('button', { name: 'Revisar cadastro' }).click()
 
-    await expect.element(page.getByText('Organização criada')).toBeVisible()
+    await expect.element(page.getByText('Onboarding pendente · sem assinatura')).toBeVisible()
+    await page.getByRole('button', { name: 'Confirmar cadastro' }).click()
+
+    await expect.element(page.getByText('Organização cadastrada')).toBeVisible()
+    await expect.element(page.getByText('Convite pendente', { exact: true })).toBeVisible()
+    await expect
+      .element(page.getByRole('textbox', { name: 'Token do convite (exibido uma única vez)' }))
+      .toHaveValue('invite-token-123')
+    const creation = requests().find(
+      (request) => request.method === 'POST' && request.path === '/v1/admin/organizations',
+    )
+    expect(creation?.body).toMatchObject({
+      name: 'Nova Empresa',
+      owner: { name: 'Maria Silva', email: 'maria@empresa.com' },
+      planId: PLAN_ID,
+    })
     expect(
-      requests().some((request) => request.method === 'POST' && request.path === '/v1/organizations'),
-    ).toBe(true)
+      requests().some((request) => request.path === '/v1/organizations' && request.method === 'POST'),
+    ).toBe(false)
+  })
+
+  it('valida responsável e plano antes de revisar o cadastro', async () => {
+    const requests = mockFetch(commonRoutes(listResponse([])))
+
+    await renderPage()
+    await expect.element(page.getByText('Nenhuma organização encontrada')).toBeVisible()
+    await page.getByRole('button', { name: 'Nova organização' }).click()
+    await page.getByRole('button', { name: 'Revisar cadastro' }).click()
+    await expect.element(page.getByRole('alert')).toHaveTextContent('Informe o nome da organização.')
+
+    await page.getByRole('textbox', { name: 'Nome da organização' }).fill('Nova Empresa')
+    await page.getByRole('button', { name: 'Revisar cadastro' }).click()
+    await expect.element(page.getByRole('alert')).toHaveTextContent('Informe o nome do responsável.')
+
+    await page.getByRole('textbox', { name: 'Nome do responsável' }).fill('Maria Silva')
+    await page.getByRole('textbox', { name: 'E-mail do responsável' }).fill('email-invalido')
+    await page.getByRole('button', { name: 'Revisar cadastro' }).click()
+    await expect
+      .element(page.getByRole('alert'))
+      .toHaveTextContent('Informe um e-mail válido do responsável.')
+
+    await page.getByRole('textbox', { name: 'E-mail do responsável' }).fill('maria@empresa.com')
+    await page.getByRole('button', { name: 'Revisar cadastro' }).click()
+    await expect.element(page.getByRole('alert')).toHaveTextContent('Selecione um plano comercial ativo.')
+    expect(requests().some((request) => request.method === 'POST')).toBe(false)
+  })
+
+  it('exibe erro do catálogo de planos com retry próprio', async () => {
+    let planCalls = 0
+    mockFetch(({ method, path }) => {
+      if (method === 'GET' && path === '/v1/plans') {
+        planCalls += 1
+        return planCalls === 1
+          ? jsonResponse({ code: 'CATALOG_ERROR', title: 'Catálogo indisponível' }, 500)
+          : jsonResponse({ plans: [makePlan()] })
+      }
+      return commonRoutes(listResponse([]))({ method, path })
+    })
+
+    await renderPage()
+    await expect.element(page.getByText('Nenhuma organização encontrada')).toBeVisible()
+    await page.getByRole('button', { name: 'Nova organização' }).click()
+    await expect
+      .element(page.getByRole('alert'))
+      .toHaveTextContent('Não foi possível carregar os planos: Catálogo indisponível')
+
+    await page.getByRole('button', { name: 'Tentar novamente' }).click()
+    await expect
+      .element(page.getByRole('button', { name: /Plano comercial|Selecione um plano ativo/ }))
+      .toBeVisible()
+  })
+
+  it('mantém a revisão aberta e exibe erro do backend', async () => {
+    mockFetch(({ method, path }) => {
+      if (method === 'POST' && path === '/v1/admin/organizations') {
+        return jsonResponse({ code: 'PLAN_UNAVAILABLE', title: 'Plano indisponível' }, 409)
+      }
+      return commonRoutes(listResponse([]))({ method, path })
+    })
+
+    await renderPage()
+    await expect.element(page.getByText('Nenhuma organização encontrada')).toBeVisible()
+    await page.getByRole('button', { name: 'Nova organização' }).click()
+    await page.getByRole('textbox', { name: 'Nome da organização' }).fill('Nova Empresa')
+    await page.getByRole('textbox', { name: 'Nome do responsável' }).fill('Maria Silva')
+    await page.getByRole('textbox', { name: 'E-mail do responsável' }).fill('maria@empresa.com')
+    await page.getByRole('button', { name: /Plano comercial|Selecione um plano ativo/ }).click()
+    await page.getByRole('option', { name: 'Plano Pro' }).click()
+    await page.getByRole('button', { name: 'Revisar cadastro' }).click()
+    await page.getByRole('button', { name: 'Confirmar cadastro' }).click()
+
+    await expect.element(page.getByRole('alert')).toHaveTextContent('Plano indisponível')
+    await expect.element(page.getByRole('button', { name: 'Confirmar cadastro' })).toBeVisible()
   })
 })

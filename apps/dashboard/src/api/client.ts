@@ -734,6 +734,51 @@ export async function getAdminOrganizations(
   return catalogRequest<AdminOrganizationsResponse>(adminOrganizationsPath(query))
 }
 
+export interface CreateAdminOrganizationInput {
+  readonly name: string
+  readonly legalName?: string | null
+  readonly document?: string | null
+  readonly dataRegion?: string
+  readonly owner: {
+    readonly name: string
+    readonly email: string
+  }
+  readonly planId: string
+  readonly reason?: string
+}
+
+export interface CreateAdminOrganizationResponse {
+  readonly organization: {
+    readonly tenantId: string
+    readonly name: string
+    readonly legalName: string | null
+    readonly document: string | null
+    readonly type: string
+    readonly status: string
+    readonly onboardingStatus: string
+    readonly dataRegion: string
+    readonly termsVersion: string | null
+  }
+  readonly owner: {
+    readonly name: string
+    readonly email: string
+    readonly state: 'member' | 'invited'
+    readonly userId: string | null
+  }
+  readonly assignment: AdminPlanAssignmentDto
+  readonly invitation: { readonly token: string; readonly expiresAt: string } | null
+}
+
+/** POST /v1/admin/organizations — cadastro administrativo com owner e plano. */
+export async function createAdminOrganization(
+  input: CreateAdminOrganizationInput,
+): Promise<CreateAdminOrganizationResponse> {
+  return catalogRequest<CreateAdminOrganizationResponse>('/admin/organizations', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  })
+}
+
 export interface AdminOrganizationMemberDto {
   readonly userId: string
   readonly name: string

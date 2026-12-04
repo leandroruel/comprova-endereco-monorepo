@@ -1,7 +1,9 @@
-import { and, eq, sql, SOFT_THRESHOLD_PERCENT } from '@comprova/db'
+import { randomUUID } from 'node:crypto'
+import { and, eq, isNull, sql, SOFT_THRESHOLD_PERCENT } from '@comprova/db'
 import * as t from '@comprova/db'
 import type { Db } from '@comprova/db'
 import { makeAssignmentService } from '@comprova/billing-core'
+import { hashInviteToken } from '../organizations/organizations.service.js'
 import { presentPlanAssignment } from './plan-assignment.presenter.js'
 import type {
   AdminFinance,
@@ -12,11 +14,29 @@ import type {
   AdminUsage,
   AdminUsagePeriodQuery,
   AdminSubscription,
+  CreateAdminOrganizationBody,
+  CreateAdminOrganizationResponse,
+  ReissueOwnerInvitationResponse,
 } from './admin-organizations.schema.js'
 
 export interface AdminOrganizationsDeps {
   readonly adminDb: Db
+  readonly termsVersion: string | null
+  readonly termsDocumentHash: string | null
 }
+
+export class AdminOrganizationRegistrationError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+  ) {
+    super(message)
+    this.name = 'AdminOrganizationRegistrationError'
+  }
+}
+
+const OWNER_INVITATION_DAYS = 7
 
 interface ListRow extends Record<string, unknown> {
   readonly total: number
@@ -515,7 +535,170 @@ const getSubscription = async (db: Db, tenantId: string): Promise<AdminSubscript
   }
 }
 
-export const makeAdminOrganizationsService = ({ adminDb }: AdminOrganizationsDeps) => ({
+export const makeAdminOrganizationsService = ({
+  adminDb,
+  termsVersion,
+  termsDocumentHash,
+}: AdminOrganizationsDeps) => ({
+  create: async (
+    input: CreateAdminOrganizationBody,
+    adminUserId: string,
+  ): Promise<CreateAdminOrganizationResponse> => {
+    const email = input.owner.email.trim().toLowerCase()
+    // O owner é sempre uma identidade do Verifier, nunca um admin_user.
+    const ownerUsers = await adminDb
+      .select({ id: t.verifierAuthUser.id })
+      .from(t.verifierAuthUser)
+      .where(sql`lower(${t.verifierAuthUser.email}) = ${email}`)
+      .limit(2)
+    if (ownerUsers.length > 1) {
+      throw new AdminOrganizationRegistrationError(
+        409,
+        'OWNER_AMBIGUOUS',
+        'Mais de uma conta Verifier usa este e-mail; regularize as contas antes de vincular',
+      )
+    }
+    const ownerUser = ownerUsers[0]
+    const token = randomUUID()
+    const expiresAt = new Date(Date.now() + OWNER_INVITATION_DAYS * 24 * 60 * 60 * 1000)
+    const tenantId = randomUUID()
+    const assignmentService = makeAssignmentService({ db: adminDb })
+
+    const assignment = await adminDb.transaction(async (tx) => {
+      await tx.insert(t.tenant).values({
+        tenantId,
+        name: input.name,
+        legalName: input.legalName ?? null,
+        document: input.document ?? null,
+        type: 'organization',
+        // Cadastro administrativo não conclui onboarding nem aceite de termos.
+        onboardingStatus: 'pending',
+        dataRegion: input.dataRegion,
+        termsVersion,
+        termsDocumentHash,
+      })
+
+      if (ownerUser) {
+        await tx.insert(t.organizationMember).values({
+          organizationMemberId: randomUUID(),
+          tenantId,
+          userId: ownerUser.id,
+          role: 'owner',
+        })
+      } else {
+        // Sem conta Verifier: somente convite owner, com hash do token. O
+        // responsável escolhe sua senha no signup e aceita o convite depois.
+        await tx.insert(t.organizationInvitation).values({
+          organizationInvitationId: randomUUID(),
+          tenantId,
+          email,
+          tokenHash: hashInviteToken(token),
+          role: 'owner',
+          expiresAt,
+        })
+      }
+
+      // Falha de plano/validação aborta a transação inteira: não fica tenant,
+      // membership ou convite parcialmente cadastrado.
+      return assignmentService.assignPlan(
+        { tenantId, planId: input.planId, adminUserId, reason: input.reason },
+        tx,
+      )
+    })
+
+    return {
+      organization: {
+        tenantId,
+        name: input.name,
+        legalName: input.legalName ?? null,
+        document: input.document ?? null,
+        type: 'organization',
+        status: 'active',
+        onboardingStatus: 'pending',
+        dataRegion: input.dataRegion,
+        termsVersion,
+      },
+      owner: {
+        name: input.owner.name,
+        email,
+        state: ownerUser ? 'member' : 'invited',
+        userId: ownerUser?.id ?? null,
+      },
+      assignment: presentPlanAssignment(assignment),
+      invitation: ownerUser ? null : { token, expiresAt: expiresAt.toISOString() },
+    }
+  },
+
+  reissueOwnerInvitation: async (
+    tenantId: string,
+    emailInput: string,
+    adminUserId: string,
+  ): Promise<ReissueOwnerInvitationResponse> => {
+    const email = emailInput.trim().toLowerCase()
+    const token = randomUUID()
+    const expiresAt = new Date(Date.now() + OWNER_INVITATION_DAYS * 24 * 60 * 60 * 1000)
+
+    return adminDb.transaction(async (tx) => {
+      // Serializa reemissões do mesmo tenant: duas requisições concorrentes
+      // não podem deixar dois tokens owner válidos.
+      const organization = await tx.execute(
+        sql`SELECT tenant_id FROM tenant WHERE tenant_id = ${tenantId} FOR UPDATE`,
+      )
+      if (organization.length === 0) {
+        throw new AdminOrganizationRegistrationError(
+          404,
+          'ORGANIZATION_NOT_FOUND',
+          'Organização não encontrada',
+        )
+      }
+      const owners = await tx
+        .select({ userId: t.organizationMember.userId })
+        .from(t.organizationMember)
+        .where(and(eq(t.organizationMember.tenantId, tenantId), eq(t.organizationMember.role, 'owner')))
+        .limit(1)
+      if (owners.length > 0) {
+        throw new AdminOrganizationRegistrationError(
+          409,
+          'OWNER_ALREADY_ASSIGNED',
+          'A organização já possui um owner vinculado',
+        )
+      }
+
+      // Substitui convites owner pendentes: o token anterior deixa de ser
+      // aceito, evitando múltiplos tokens válidos para o mesmo papel.
+      await tx
+        .delete(t.organizationInvitation)
+        .where(
+          and(
+            eq(t.organizationInvitation.tenantId, tenantId),
+            eq(t.organizationInvitation.role, 'owner'),
+            isNull(t.organizationInvitation.acceptedAt),
+          ),
+        )
+      await tx.insert(t.organizationInvitation).values({
+        organizationInvitationId: randomUUID(),
+        tenantId,
+        email,
+        tokenHash: hashInviteToken(token),
+        role: 'owner',
+        expiresAt,
+      })
+      await tx.insert(t.auditLog).values({
+        tenantId,
+        actor: adminUserId,
+        action: 'organization_invitation.reissued',
+        targetType: 'organization',
+        targetId: tenantId,
+        details: { email },
+      })
+
+      return {
+        owner: { email, state: 'invited' as const },
+        invitation: { token, expiresAt: expiresAt.toISOString() },
+      }
+    })
+  },
+
   list: (query: AdminOrganizationsQuery) => listOrganizations(adminDb, query),
 
   detail: async (tenantId: string): Promise<AdminOrganizationDetailResponse | null> => {

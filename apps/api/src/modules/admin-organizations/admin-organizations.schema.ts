@@ -235,3 +235,55 @@ export type AdminOrganizationDetailResponse = z.infer<typeof AdminOrganizationDe
 
 export const AdminUsageResponse = z.object({ usage: AdminUsage })
 export type AdminUsageResponse = z.infer<typeof AdminUsageResponse>
+
+export const CreateAdminOrganizationBody = z.object({
+  name: z.string().trim().min(1).max(200),
+  legalName: z.string().trim().min(1).max(200).nullish(),
+  document: z.string().trim().min(1).max(20).nullish(),
+  dataRegion: z.string().trim().min(1).max(10).default('sa-east-1'),
+  owner: z.object({
+    name: z.string().trim().min(1).max(200),
+    email: z.string().trim().email().max(320),
+  }),
+  planId: z.uuid(),
+  reason: z.string().trim().max(1000).optional(),
+})
+
+export const CreateAdminOrganizationResponse = z.object({
+  organization: z.object({
+    tenantId: z.uuid(),
+    name: z.string(),
+    legalName: z.string().nullable(),
+    document: z.string().nullable(),
+    type: z.string(),
+    status: z.string(),
+    onboardingStatus: z.string(),
+    dataRegion: z.string(),
+    termsVersion: z.string().nullable(),
+  }),
+  owner: z.object({
+    name: z.string(),
+    email: z.string().email(),
+    /** member = conta Verifier existente vinculada; invited = convite pendente. */
+    state: z.enum(['member', 'invited']),
+    userId: z.string().nullable(),
+  }),
+  assignment: AdminPlanAssignment,
+  /** Token exibido uma única vez para entrega externa; nunca é persistido em claro. */
+  invitation: z.object({ token: z.string(), expiresAt: z.iso.datetime() }).nullable(),
+})
+
+export type CreateAdminOrganizationBody = z.infer<typeof CreateAdminOrganizationBody>
+export type CreateAdminOrganizationResponse = z.infer<typeof CreateAdminOrganizationResponse>
+
+export const ReissueOwnerInvitationBody = z.object({
+  email: z.string().trim().email().max(320),
+})
+
+export const ReissueOwnerInvitationResponse = z.object({
+  owner: z.object({ email: z.string().email(), state: z.literal('invited') }),
+  invitation: z.object({ token: z.string(), expiresAt: z.iso.datetime() }),
+})
+
+export type ReissueOwnerInvitationBody = z.infer<typeof ReissueOwnerInvitationBody>
+export type ReissueOwnerInvitationResponse = z.infer<typeof ReissueOwnerInvitationResponse>

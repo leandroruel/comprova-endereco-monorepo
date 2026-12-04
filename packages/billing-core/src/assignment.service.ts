@@ -364,21 +364,25 @@ export const makeAssignmentService = (deps: AssignmentServiceDeps) => {
     })
   }
 
-  const assignPlan = async (input: AssignPlanInput): Promise<ActivePlanAssignment> =>
-    db.transaction(async (tx) => {
-      await lockTenant(tx, input.tenantId)
-      await assertCanModify(input.tenantId, tx)
-      const current = await getActiveAssignmentForUpdate(input.tenantId, tx)
+  const assignPlan = async (input: AssignPlanInput, tx?: DbTx): Promise<ActivePlanAssignment> => {
+    const run = async (client: DbTx): Promise<ActivePlanAssignment> => {
+      await lockTenant(client, input.tenantId)
+      await assertCanModify(input.tenantId, client)
+      const current = await getActiveAssignmentForUpdate(input.tenantId, client)
       if (current) {
         throw new PlanAssignmentError(
           'ASSIGNMENT_ALREADY_EXISTS',
           'Já existe uma atribuição vigente; use a operação de substituição',
         )
       }
-      const result = await insertAssignment(tx, input, 'admin')
-      await insertAudit(tx, 'tenant_plan_assignment.created', result, input.adminUserId, input.reason)
+      const result = await insertAssignment(client, input, 'admin')
+      await insertAudit(client, 'tenant_plan_assignment.created', result, input.adminUserId, input.reason)
       return result
-    })
+    }
+    // Permite que cadastros maiores (ex.: organização + owner) compartilhem a
+    // mesma transação; sem tx explícita, preserva o comportamento original.
+    return tx ? run(tx) : db.transaction(run)
+  }
 
   const replaceAssignment = async (input: ReplaceAssignmentInput): Promise<ActivePlanAssignment> =>
     db.transaction(async (tx) => {

@@ -47,7 +47,11 @@ const INVITE_TOKEN_PEPPER: string =
       })()
     : 'invite-token-pepper')
 
-const hashInviteToken = (token: string): string => {
+/**
+ * Também usada pelo cadastro administrativo de organizações para emitir o
+ * convite inicial do owner sem duplicar o mecanismo de hash.
+ */
+export const hashInviteToken = (token: string): string => {
   return createHmac('sha256', INVITE_TOKEN_PEPPER).update(token).digest('hex')
 }
 
