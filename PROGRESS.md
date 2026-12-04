@@ -4,6 +4,15 @@ Estado: **F3.3 (medição de uso, idempotência, cotas e reconciliação) entreg
 
 ## Últimas entregas integradas
 
+## Cadastro administrativo de organizações — etapa 3 (2026-12-04)
+
+- Novo `POST /v1/admin/organizations` cadastra empresa, responsável e plano em uma única transação. `assignPlan` aceita transação externa, preservando histórico, snapshot, locks e auditoria do PR #99; falha de plano/validação reverte tudo.
+- Owner existente é localizado por e-mail normalizado em `verifier_user` e vinculado como `owner`. Owner inexistente recebe `organization_invitation(role = 'owner')` com token HMAC e validade de 7 dias, exibido uma única vez ao admin; o responsável escolhe sua senha no signup e aceita o convite. Não há senha temporária nem envio de e-mail.
+- Organização nasce `type = 'organization'`, `status = 'active'`, `onboarding_status = 'pending'`; nenhuma assinatura ou Customer é criado. Versão/hash dos termos vêm do servidor.
+- Modal administrativo em três etapas (dados → revisão → resultado), com seleção de plano ativo, erros Problem+JSON, estado do acesso e exibição única do token. O painel não chama mais o endpoint self-service do Verifier.
+- Documentação: ADR-0048 e `docs/runbooks/organization-registration.md`.
+- Verificação: 22 testes de integração em `admin-organizations.int.test.ts` (cadastro, owner existente/inexistente, validações, rollback, autorização e ausência de assinatura) e 10 testes de dashboard em `Organizations.test.tsx`.
+
 ## Gestão administrativa de organizações — etapas 2.1 e 2.2 (2026-12-01)
 
 ### Listagem administrativa global

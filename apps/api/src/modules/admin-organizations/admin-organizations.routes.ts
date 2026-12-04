@@ -11,6 +11,8 @@ import {
   AdminTenantParams,
   AdminUsagePeriodQuery,
   AdminUsageResponse,
+  CreateAdminOrganizationBody,
+  CreateAdminOrganizationResponse,
 } from './admin-organizations.schema.js'
 
 export const registerAdminOrganizationsRoutes = (
@@ -30,6 +32,25 @@ export const registerAdminOrganizationsRoutes = (
       },
     },
     async (request, reply) => controller.list(request.query, reply),
+  )
+
+  app.post(
+    '/admin/organizations',
+    {
+      preHandler: requireAdmin,
+      schema: {
+        body: CreateAdminOrganizationBody,
+        response: {
+          201: CreateAdminOrganizationResponse,
+          400: ProblemSchema,
+          404: ProblemSchema,
+          409: ProblemSchema,
+          500: ProblemSchema,
+          503: ProblemSchema,
+        },
+      },
+    },
+    async (request, reply) => controller.create(request.body, request.sessionUser!.id, reply),
   )
 
   app.get(

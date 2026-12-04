@@ -5,12 +5,13 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { RiAddLine, RiBuildingLine, RiExternalLinkLine, RiRefreshLine, RiSearchLine } from '@remixicon/react'
 import type { SessionUser } from '@/api/auth'
 import {
-  createOrganization,
+  createAdminOrganization,
   getAdminOrganizations,
   getPlans,
   getTermsVersion,
   type AdminOrganizationListItemDto,
   type AdminSubscriptionStatus,
+  type CreateAdminOrganizationResponse,
 } from '@/api/client'
 import { DataGrid, type DataGridColumn } from '@/components/application/data-grid/data-grid'
 import { Badge } from '@/components/base/badges/badge'
@@ -47,6 +48,9 @@ const SUBSCRIPTION_LABELS: Record<AdminSubscriptionStatus, string> = {
 
 const formatDate = (value: string): string =>
   new Date(value).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric' })
+
+const formatMoney = (micros: number, currency: string): string =>
+  new Intl.NumberFormat('pt-BR', { style: 'currency', currency }).format(micros / 1_000_000)
 
 function StatusBadge({ status }: { readonly status: string }) {
   return (
@@ -97,11 +101,16 @@ export default function OrganizationsPage({
   const debouncedSearch = useDebouncedValue(search)
 
   const [createOpen, setCreateOpen] = useState(false)
+  const [createStep, setCreateStep] = useState<'form' | 'review' | 'success'>('form')
   const [createError, setCreateError] = useState<string | null>(null)
+  const [created, setCreated] = useState<CreateAdminOrganizationResponse | null>(null)
   const [name, setName] = useState('')
   const [legalName, setLegalName] = useState('')
   const [document, setDocument] = useState('')
   const [dataRegion, setDataRegion] = useState('sa-east-1')
+  const [ownerName, setOwnerName] = useState('')
+  const [ownerEmail, setOwnerEmail] = useState('')
+  const [createPlanId, setCreatePlanId] = useState('')
 
   const query = useQuery({
     queryKey: [
@@ -141,26 +150,50 @@ export default function OrganizationsPage({
   const total = query.data?.total ?? 0
   const totalPages = Math.max(1, Math.ceil(total / pageSize))
 
+  const availablePlans = (plansQuery.data?.plans ?? []).filter(
+    (plan) => plan.isActive && plan.status === 'active',
+  )
+  const selectedPlan = availablePlans.find((plan) => plan.id === createPlanId)
+
+  const resetCreate = () => {
+    setCreateStep('form')
+    setCreateError(null)
+    setCreated(null)
+    setName('')
+    setLegalName('')
+    setDocument('')
+    setDataRegion('sa-east-1')
+    setOwnerName('')
+    setOwnerEmail('')
+    setCreatePlanId('')
+  }
+  const openCreate = () => {
+    resetCreate()
+    setCreateOpen(true)
+  }
+
   const createMutation = useMutation({
     mutationFn: () =>
-      createOrganization({
+      createAdminOrganization({
         name: name.trim(),
         legalName: legalName.trim() || null,
         document: document.trim() || null,
-        termsVersion: termsQuery.data?.version ?? '',
         dataRegion: dataRegion.trim() || 'sa-east-1',
+        owner: { name: ownerName.trim(), email: ownerEmail.trim() },
+        planId: createPlanId,
       }),
-    onSuccess: () => {
-      setCreateOpen(false)
-      setName('')
-      setLegalName('')
-      setDocument('')
-      setDataRegion('sa-east-1')
+    onSuccess: (result) => {
+      setCreated(result)
+      setCreateStep('success')
+      setCreateError(null)
       void queryClient.invalidateQueries({ queryKey: ['admin-organizations'] })
       add({
         variant: 'info',
         title: 'Organização criada',
-        message: 'A organização foi cadastrada com sucesso.',
+        message:
+          result.owner.state === 'member'
+            ? 'Organização, responsável e plano comercial cadastrados.'
+            : 'Organização e plano cadastrados. Entregue o convite ao responsável.',
       })
     },
     onError: (error: Error) => setCreateError(error.message),
@@ -238,7 +271,7 @@ export default function OrganizationsPage({
             Gestão administrativa global de tenants, dados comerciais, assinaturas e consumo.
           </p>
         </div>
-        <Button variant="primary" leadingIcon={RiAddLine} onClick={() => setCreateOpen(true)}>
+        <Button variant="primary" leadingIcon={RiAddLine} onClick={openCreate}>
           Nova organização
         </Button>
       </div>
@@ -349,12 +382,7 @@ export default function OrganizationsPage({
             <p className="text-caption-1-semibold text-text-tertiary">
               Ajuste a busca e os filtros ou cadastre uma nova organização.
             </p>
-            <Button
-              variant="secondary"
-              size="small"
-              leadingIcon={RiAddLine}
-              onClick={() => setCreateOpen(true)}
-            >
+            <Button variant="secondary" size="small" leadingIcon={RiAddLine} onClick={openCreate}>
               Cadastrar organização
             </Button>
             {total > 0 && page > 1 && (
@@ -382,71 +410,249 @@ export default function OrganizationsPage({
         )}
       </div>
 
-      <Modal isOpen={createOpen} onOpenChange={setCreateOpen} size="md">
+      <Modal
+        isOpen={createOpen}
+        onOpenChange={(open) => {
+          setCreateOpen(open)
+          if (!open) resetCreate()
+        }}
+        size="md"
+      >
         {({ close }) => (
           <>
             <ModalHeader
-              title="Nova organização"
-              description="Cadastre os dados básicos da empresa. O onboarding completo será finalizado pela própria empresa pelo dashboard do verifier."
+              title={createStep === 'success' ? 'Organização cadastrada' : 'Nova organização'}
+              description="Cadastre a empresa, o responsável e o plano comercial. O onboarding será concluído pela empresa no Verifier; nenhuma assinatura é criada."
               icon={RiBuildingLine}
               showCloseButton
             />
             <ModalBody>
-              <form
-                onSubmit={(event) => {
-                  event.preventDefault()
-                  setCreateError(null)
-                  if (!termsQuery.data?.version) {
-                    setCreateError('Versão dos termos não disponível. Tente novamente mais tarde.')
-                    return
-                  }
-                  if (name.trim() === '') {
-                    setCreateError('Informe o nome da organização.')
-                    return
-                  }
-                  createMutation.mutate()
-                }}
-                className="flex flex-col gap-4"
-              >
-                <Input
-                  label="Nome da organização"
-                  placeholder="Ex: Comprova Endereço"
-                  value={name}
-                  isRequired
-                  onChange={setName}
-                />
-                <Input
-                  label="Nome legal (opcional)"
-                  placeholder="Ex: Comprova Endereço Ltda."
-                  value={legalName}
-                  onChange={setLegalName}
-                />
-                <Input
-                  label="Documento CNPJ (opcional)"
-                  placeholder="Ex: 12.345.678/0001-90"
-                  value={document}
-                  onChange={setDocument}
-                />
-                <Input label="Região de dados" value={dataRegion} onChange={setDataRegion} />
-                <Input label="Versão dos termos" value={termsQuery.data?.version ?? '—'} isDisabled />
-                {createError !== null && (
-                  <p className="text-caption-1-semibold text-text-error-primary" role="alert">
-                    {createError}
-                  </p>
-                )}
-                <ModalFooter>
-                  <Button type="button" variant="secondary" onClick={() => close()}>
-                    Cancelar
-                  </Button>
-                  <Button
-                    type="submit"
-                    variant="primary"
-                    disabled={createMutation.isPending || !termsQuery.data?.version}
+              {createStep === 'form' ? (
+                <form
+                  noValidate
+                  onSubmit={(event) => {
+                    event.preventDefault()
+                    setCreateError(null)
+                    if (name.trim() === '') {
+                      setCreateError('Informe o nome da organização.')
+                      return
+                    }
+                    if (ownerName.trim() === '') {
+                      setCreateError('Informe o nome do responsável.')
+                      return
+                    }
+                    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(ownerEmail.trim())) {
+                      setCreateError('Informe um e-mail válido do responsável.')
+                      return
+                    }
+                    if (!selectedPlan) {
+                      setCreateError('Selecione um plano comercial ativo.')
+                      return
+                    }
+                    if (!termsQuery.data?.version) {
+                      setCreateError('Versão dos termos não disponível. Tente novamente mais tarde.')
+                      return
+                    }
+                    setCreateStep('review')
+                  }}
+                  className="flex flex-col gap-4"
+                >
+                  <Input
+                    label="Nome da organização"
+                    placeholder="Ex: Comprova Endereço"
+                    value={name}
+                    isRequired
+                    onChange={setName}
+                  />
+                  <Input
+                    label="Nome legal (opcional)"
+                    placeholder="Ex: Comprova Endereço Ltda."
+                    value={legalName}
+                    onChange={setLegalName}
+                  />
+                  <Input
+                    label="Documento CNPJ (opcional)"
+                    placeholder="Ex: 12.345.678/0001-90"
+                    value={document}
+                    onChange={setDocument}
+                  />
+                  <Input label="Região de dados" value={dataRegion} onChange={setDataRegion} />
+                  <Input label="Versão dos termos" value={termsQuery.data?.version ?? '—'} isDisabled />
+                  <Input
+                    label="Nome do responsável"
+                    placeholder="Ex: Maria Silva"
+                    value={ownerName}
+                    isRequired
+                    onChange={setOwnerName}
+                  />
+                  <Input
+                    label="E-mail do responsável"
+                    placeholder="maria@empresa.com.br"
+                    value={ownerEmail}
+                    isRequired
+                    onChange={setOwnerEmail}
+                  />
+                  <Select
+                    label="Plano comercial"
+                    placeholder="Selecione um plano ativo"
+                    selectedKey={createPlanId}
+                    onSelectionChange={(key) => setCreatePlanId(String(key ?? ''))}
                   >
-                    {createMutation.isPending ? 'Criando…' : 'Criar organização'}
-                  </Button>
-                </ModalFooter>
-              </form>
+                    {availablePlans.map((plan) => (
+                      <SelectItem key={plan.id} id={plan.id} textValue={plan.name}>
+                        {plan.name}
+                      </SelectItem>
+                    ))}
+                  </Select>
+                  {selectedPlan ? (
+                    <p className="rounded-xl bg-background-secondary-default p-3 text-body-regular text-text-secondary">
+                      {formatMoney(selectedPlan.monthlyPriceMicros, selectedPlan.currency)} /{' '}
+                      {selectedPlan.intervalCount === 1
+                        ? selectedPlan.interval
+                        : `${selectedPlan.intervalCount} ${selectedPlan.interval}`}{' '}
+                      · {selectedPlan.includedValidations.toLocaleString('pt-BR')} validações incluídas.
+                    </p>
+                  ) : null}
+                  {createError !== null && (
+                    <p className="text-caption-1-semibold text-text-error-primary" role="alert">
+                      {createError}
+                    </p>
+                  )}
+                  <ModalFooter>
+                    <Button type="button" variant="secondary" onClick={() => close()}>
+                      Cancelar
+                    </Button>
+                    <Button type="submit" variant="primary">
+                      Revisar cadastro
+                    </Button>
+                  </ModalFooter>
+                </form>
+              ) : createStep === 'review' && selectedPlan ? (
+                <div className="flex flex-col gap-4">
+                  <dl className="grid grid-cols-1 gap-3 rounded-xl bg-background-secondary-default p-4 sm:grid-cols-2">
+                    <div>
+                      <dt className="text-caption-1-semibold text-text-tertiary">Organização</dt>
+                      <dd className="text-body-regular text-text-primary">{name.trim()}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-caption-1-semibold text-text-tertiary">Documento</dt>
+                      <dd className="text-body-regular text-text-primary">{document.trim() || '—'}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-caption-1-semibold text-text-tertiary">Responsável</dt>
+                      <dd className="text-body-regular text-text-primary">{ownerName.trim()}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-caption-1-semibold text-text-tertiary">E-mail</dt>
+                      <dd className="text-body-regular text-text-primary">{ownerEmail.trim()}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-caption-1-semibold text-text-tertiary">Plano atribuído</dt>
+                      <dd className="text-body-regular text-text-primary">{selectedPlan.name}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-caption-1-semibold text-text-tertiary">Estado inicial</dt>
+                      <dd className="text-body-regular text-text-primary">
+                        Onboarding pendente · sem assinatura
+                      </dd>
+                    </div>
+                  </dl>
+                  <p className="text-body-regular text-text-secondary">
+                    Se o responsável ainda não tiver conta no Verifier, o cadastro gerará um convite de owner
+                    para ativação por canal externo.
+                  </p>
+                  {createError !== null && (
+                    <p className="text-caption-1-semibold text-text-error-primary" role="alert">
+                      {createError}
+                    </p>
+                  )}
+                  <ModalFooter>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      onClick={() => {
+                        setCreateStep('form')
+                        setCreateError(null)
+                      }}
+                      disabled={createMutation.isPending}
+                    >
+                      Voltar
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="primary"
+                      onClick={() => {
+                        setCreateError(null)
+                        createMutation.mutate()
+                      }}
+                      disabled={createMutation.isPending}
+                    >
+                      {createMutation.isPending ? 'Cadastrando…' : 'Confirmar cadastro'}
+                    </Button>
+                  </ModalFooter>
+                </div>
+              ) : created ? (
+                <div className="flex flex-col gap-4">
+                  <dl className="grid grid-cols-1 gap-3 rounded-xl bg-background-secondary-default p-4 sm:grid-cols-2">
+                    <div>
+                      <dt className="text-caption-1-semibold text-text-tertiary">Organização</dt>
+                      <dd className="text-body-regular text-text-primary">{created.organization.name}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-caption-1-semibold text-text-tertiary">Identificador</dt>
+                      <dd className="text-body-regular text-text-primary">{created.organization.tenantId}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-caption-1-semibold text-text-tertiary">Responsável</dt>
+                      <dd className="text-body-regular text-text-primary">
+                        {created.owner.name} · {created.owner.email}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-caption-1-semibold text-text-tertiary">Acesso</dt>
+                      <dd className="text-body-regular text-text-primary">
+                        {created.owner.state === 'member' ? 'Owner vinculado' : 'Convite pendente'}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-caption-1-semibold text-text-tertiary">Plano atribuído</dt>
+                      <dd className="text-body-regular text-text-primary">{created.assignment.plan.name}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-caption-1-semibold text-text-tertiary">Estado cadastral</dt>
+                      <dd className="text-body-regular text-text-primary">
+                        Onboarding pendente · sem assinatura
+                      </dd>
+                    </div>
+                  </dl>
+                  {created.invitation ? (
+                    <div className="flex flex-col gap-2 rounded-xl border border-border-button-default p-3">
+                      <p className="text-body-regular text-text-secondary">
+                        Entregue este token ao responsável por um canal seguro. Ele não será exibido
+                        novamente; a conta e a senha serão criadas pelo próprio responsável no Verifier.
+                      </p>
+                      <Input
+                        label="Token do convite (exibido uma única vez)"
+                        value={created.invitation.token}
+                        isDisabled
+                      />
+                    </div>
+                  ) : null}
+                  <ModalFooter>
+                    <Button
+                      type="button"
+                      variant="primary"
+                      onClick={() => {
+                        onNavigate?.('organization-detail', created.organization.tenantId)
+                        close()
+                        resetCreate()
+                      }}
+                    >
+                      Ver organização
+                    </Button>
+                  </ModalFooter>
+                </div>
+              ) : null}
             </ModalBody>
           </>
         )}

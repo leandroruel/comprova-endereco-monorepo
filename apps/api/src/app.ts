@@ -470,7 +470,7 @@ export const buildApp = async (deps: AppDeps): Promise<FastifyInstance> => {
         termsApproved,
         termsDocumentHash,
       })
-      registerAdminOrganizationsRoutes(v1, deps)
+      registerAdminOrganizationsRoutes(v1, { ...deps, termsVersion, termsDocumentHash })
       registerPlanAssignmentRoutes(v1, deps)
       registerM2MRoutes(v1, { db: deps.db, apiKeyPepper: deps.config.API_KEY_PEPPER })
       registerHolderRoutes(v1, { db: deps.db })

@@ -188,15 +188,17 @@ expect(verifierSignUp.statusCode).toBe(200)
 const verifierCookie = cookieOf(verifierSignUp.headers['set-cookie'])
 
 type Route = {
-  readonly method: 'GET'
+  readonly method: 'GET' | 'POST'
   readonly url: string
   readonly session: 'admin' | 'verifier' | 'none'
+  readonly body?: unknown
 }
 
-const inject = ({ method, url, session }: Route) =>
+const inject = ({ method, url, session, body }: Route) =>
   app.inject({
     method,
     url,
+    body: body as Record<string, unknown> | undefined,
     headers:
       session === 'admin'
         ? { cookie: adminCookie, origin: 'http://admin.localhost:5173' }
@@ -206,6 +208,7 @@ const inject = ({ method, url, session }: Route) =>
   })
 
 const adminGet = (url: string) => inject({ method: 'GET', url, session: 'admin' })
+const adminPost = (url: string, body: unknown) => inject({ method: 'POST', url, session: 'admin', body })
 
 describe('Admin organizations API', () => {
   it('exige sessão e role administrativa', async () => {
@@ -432,6 +435,19 @@ describe('Admin organizations API', () => {
       expect(res.statusCode).toBe(503)
       expect(res.json()).toMatchObject({ code: 'ADMIN_DATABASE_UNAVAILABLE', status: 503 })
 
+      const create = await appWithoutAdminDb.inject({
+        method: 'POST',
+        url: '/v1/admin/organizations',
+        headers: { cookie: adminCookie, origin: 'http://admin.localhost:5173' },
+        body: {
+          name: 'Sem banco administrativo',
+          owner: { name: 'Owner', email: 'owner@exemplo.com' },
+          planId: PLAN_PRO,
+        },
+      })
+      expect(create.statusCode).toBe(503)
+      expect(create.json()).toMatchObject({ code: 'ADMIN_DATABASE_UNAVAILABLE' })
+
       const unauthenticated = await appWithoutAdminDb.inject({
         method: 'GET',
         url: '/v1/admin/organizations',
@@ -455,5 +471,165 @@ describe('Admin organizations API', () => {
       (await adminGet(`/v1/admin/organizations/${ORG_A}/usage?periodEnd=2026-01-01T00:00:00.000Z`))
         .statusCode,
     ).toBe(400)
+  })
+})
+
+describe('Admin organization registration', () => {
+  const registrationBody = (name: string, email: string, planId = PLAN_PRO) => ({
+    name,
+    legalName: `${name} Ltda`,
+    document: '12345678000199',
+    dataRegion: 'sa-east-1',
+    owner: { name: 'Responsável Teste', email },
+    planId,
+    reason: 'Cadastro administrativo',
+  })
+
+  const tenantByName = async (name: string) => {
+    const rows = await adminPool.db.execute<{ tenant_id: string }>(sql`
+      SELECT tenant_id FROM tenant WHERE name = ${name}
+    `)
+    return rows[0]?.tenant_id
+  }
+
+  it('exige sessão administrativa também para cadastro', async () => {
+    const body = registrationBody('Sem permissão', 'owner@exemplo.com')
+    expect(
+      (await inject({ method: 'POST', url: '/v1/admin/organizations', session: 'none', body })).statusCode,
+    ).toBe(401)
+    expect(
+      (await inject({ method: 'POST', url: '/v1/admin/organizations', session: 'verifier', body }))
+        .statusCode,
+    ).toBe(403)
+  })
+
+  it('cadastra organização, convite owner e plano atomicamente, sem assinatura', async () => {
+    const email = `novo-owner-${Date.now()}@exemplo.com`
+    const res = await adminPost('/v1/admin/organizations', registrationBody('Empresa Convidada', email))
+    expect(res.statusCode).toBe(201)
+    const body = res.json() as {
+      organization: { tenantId: string; onboardingStatus: string; type: string; status: string }
+      owner: { state: string; email: string; userId: string | null }
+      assignment: { planId?: string; assignmentId: string; createdByAdmin: { id: string } | null }
+      invitation: { token: string; expiresAt: string } | null
+    }
+    expect(body.organization).toMatchObject({
+      type: 'organization',
+      status: 'active',
+      onboardingStatus: 'pending',
+    })
+    expect(body.owner).toMatchObject({ state: 'invited', email, userId: null })
+    expect(body.invitation?.token).toMatch(/[0-9a-f-]{36}/)
+    expect(body.assignment.createdByAdmin?.id).toBe(adminUserId)
+
+    const tenantId = body.organization.tenantId
+    const members = await adminPool.db.execute(
+      sql`SELECT user_id FROM organization_member WHERE tenant_id = ${tenantId}`,
+    )
+    expect(members).toHaveLength(0)
+    const invitations = await adminPool.db.execute<{ role: string; email: string; token_hash: string }>(sql`
+      SELECT role, email, token_hash FROM organization_invitation WHERE tenant_id = ${tenantId}
+    `)
+    expect(invitations).toHaveLength(1)
+    expect(invitations[0]).toMatchObject({ role: 'owner', email })
+    expect(invitations[0]!.token_hash).not.toBe(body.invitation!.token)
+    const subscriptions = await adminPool.db.execute(
+      sql`SELECT subscription_id FROM tenant_subscription WHERE tenant_id = ${tenantId}`,
+    )
+    expect(subscriptions).toHaveLength(0)
+    const audits = await adminPool.db.execute(sql`
+      SELECT action FROM audit_log WHERE target_id = ${body.assignment.assignmentId}
+    `)
+    expect(audits).toHaveLength(1)
+
+    const detail = await adminGet(`/v1/admin/organizations/${tenantId}`)
+    expect(detail.statusCode).toBe(200)
+    const detailBody = detail.json() as { assignment: { plan: { id: string } } | null }
+    expect(detailBody.assignment?.plan.id).toBe(PLAN_PRO)
+  })
+
+  it('vincula owner Verifier existente sem criar membership duplicada', async () => {
+    const res = await adminPost(
+      '/v1/admin/organizations',
+      registrationBody('Empresa Owner Existente', 'MEMBRO@ALPHA.TEST'),
+    )
+    expect(res.statusCode).toBe(201)
+    const body = res.json() as {
+      organization: { tenantId: string }
+      owner: { state: string; userId: string | null }
+      invitation: unknown
+    }
+    expect(body.owner).toMatchObject({ state: 'member', userId: verifierId })
+    expect(body.invitation).toBeNull()
+
+    const tenantId = body.organization.tenantId
+    const members = await adminPool.db.execute<{ user_id: string; role: string }>(sql`
+      SELECT user_id, role FROM organization_member WHERE tenant_id = ${tenantId}
+    `)
+    expect(members).toHaveLength(1)
+    expect(members[0]).toMatchObject({ user_id: verifierId, role: 'owner' })
+    const invitations = await adminPool.db.execute(sql`
+      SELECT organization_invitation_id FROM organization_invitation WHERE tenant_id = ${tenantId}
+    `)
+    expect(invitations).toHaveLength(0)
+    const subscriptions = await adminPool.db.execute(sql`
+      SELECT subscription_id FROM tenant_subscription WHERE tenant_id = ${tenantId}
+    `)
+    expect(subscriptions).toHaveLength(0)
+  })
+
+  it('rejeita payload inválido e ausência de plano', async () => {
+    expect(
+      (await adminPost('/v1/admin/organizations', { name: 'Sem owner', planId: PLAN_PRO })).statusCode,
+    ).toBe(400)
+    expect(
+      (
+        await adminPost('/v1/admin/organizations', {
+          name: 'Sem plano',
+          owner: { name: 'Owner', email: 'owner@exemplo.com' },
+        })
+      ).statusCode,
+    ).toBe(400)
+    expect(
+      (
+        await adminPost('/v1/admin/organizations', {
+          name: 'Email inválido',
+          owner: { name: 'Owner', email: 'invalido' },
+          planId: PLAN_PRO,
+        })
+      ).statusCode,
+    ).toBe(400)
+  })
+
+  it('falha com plano inexistente ou inativo sem deixar organização parcial', async () => {
+    const missing = await adminPost(
+      '/v1/admin/organizations',
+      registrationBody('Plano Inexistente', 'owner@exemplo.com', randomUUID()),
+    )
+    expect(missing.statusCode).toBe(404)
+    expect(missing.json()).toMatchObject({ code: 'PLAN_NOT_FOUND' })
+    expect(await tenantByName('Plano Inexistente')).toBeUndefined()
+
+    const inactivePlanId = randomUUID()
+    await adminPool.db.execute(sql`
+      INSERT INTO billing_plan (
+        plan_id, name, slug, billing_model, provider_name, provider_product_id, provider_price_id,
+        monthly_price_micros, currency, features, status, is_active
+      ) VALUES (
+        ${inactivePlanId}, 'Plano Inativo', ${`inativo-${inactivePlanId}`}, 'postpaid', 'stripe', 'prod_inativo',
+        'price_inativo', 1000, 'BRL', '{}', 'archived', false
+      )
+    `)
+    const inactive = await adminPost(
+      '/v1/admin/organizations',
+      registrationBody('Plano Inativo', 'owner@exemplo.com', inactivePlanId),
+    )
+    expect(inactive.statusCode).toBe(409)
+    expect(inactive.json()).toMatchObject({ code: 'PLAN_UNAVAILABLE' })
+    expect(await tenantByName('Plano Inativo')).toBeUndefined()
+    const invitations = await adminPool.db.execute(sql`
+      SELECT organization_invitation_id FROM organization_invitation WHERE email = 'owner@exemplo.com'
+    `)
+    expect(invitations).toHaveLength(0)
   })
 })
