@@ -66,6 +66,7 @@ import { registerValidationRoutes } from './modules/validations/validations.rout
 import { registerDocumentRoutes } from './modules/documents/documents.routes.js'
 import { registerWebhookRoutes } from './modules/webhooks/webhooks.routes.js'
 import { registerBillingRoutes } from './modules/billing/billing.routes.js'
+import { registerVerifierBillingRoutes } from './modules/billing/verifier-billing.routes.js'
 import { registerBillingPlanRoutes } from './modules/billing/billing-plan.routes.js'
 import { registerCatalogRoutes } from './modules/billing/catalog.routes.js'
 import { registerDebugNf3eQrCodeRoute } from './modules/debug/nf3e-qrcode.js'
@@ -512,8 +513,21 @@ export const buildApp = async (deps: AppDeps): Promise<FastifyInstance> => {
       registerSigningKeyRoutes(v1, { db: deps.db })
       registerWebhookRoutes(v1, { db: deps.db, pepper: deps.config.API_KEY_PEPPER })
       if (deps.providerRegistry) {
-        registerBillingRoutes(v1, { db: deps.db, providerRegistry: deps.providerRegistry })
-        registerBillingPlanRoutes(v1, { db: deps.db, providerRegistry: deps.providerRegistry })
+        registerBillingRoutes(v1, {
+          db: deps.db,
+          providerRegistry: deps.providerRegistry,
+          termsVersion,
+        })
+        registerVerifierBillingRoutes(v1, {
+          db: deps.db,
+          providerRegistry: deps.providerRegistry,
+          termsVersion,
+        })
+        registerBillingPlanRoutes(v1, {
+          db: deps.db,
+          providerRegistry: deps.providerRegistry,
+          termsVersion,
+        })
       }
       // Catálogo comercial: rotas administrativas (sessão admin obrigatória).
       registerCatalogRoutes(v1, { db: deps.db })

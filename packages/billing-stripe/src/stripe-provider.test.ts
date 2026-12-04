@@ -4,6 +4,7 @@ const stripeMock = vi.hoisted(() => ({
   retrieveSubscription: vi.fn(),
   retrieveInvoice: vi.fn(),
   retrievePaymentIntent: vi.fn(),
+  retrievePaymentMethod: vi.fn(),
   createPrice: vi.fn(),
   updatePrice: vi.fn(),
   createCreditNote: vi.fn(),
@@ -21,6 +22,7 @@ vi.mock('stripe', () => {
     subscriptions = { retrieve: stripeMock.retrieveSubscription }
     invoices = { retrieve: stripeMock.retrieveInvoice }
     paymentIntents = { retrieve: stripeMock.retrievePaymentIntent }
+    paymentMethods = { retrieve: stripeMock.retrievePaymentMethod }
     prices = { create: stripeMock.createPrice, update: stripeMock.updatePrice }
     creditNotes = { create: stripeMock.createCreditNote }
     webhooks = { constructEvent: stripeMock.constructEvent }
@@ -112,6 +114,7 @@ beforeEach(() => {
   stripeMock.retrieveSubscription.mockReset()
   stripeMock.retrieveInvoice.mockReset()
   stripeMock.retrievePaymentIntent.mockReset()
+  stripeMock.retrievePaymentMethod.mockReset()
   stripeMock.createPrice.mockReset()
   stripeMock.createCreditNote.mockReset()
   stripeMock.constructEvent.mockReset()
@@ -170,6 +173,27 @@ describe('StripeProvider.mapSubscription', () => {
 
     expect(subscription?.canceledAt).toEqual(new Date(1_700_500_000 * 1000))
     expect(subscription?.defaultPaymentMethodId).toBe('pm_expanded')
+  })
+
+  it('expõe o PaymentIntent expandido para o fluxo de 3DS', async () => {
+    stripeMock.retrieveSubscription.mockResolvedValue(
+      makeSubscription({
+        status: 'incomplete',
+        latest_invoice: {
+          id: 'in_123',
+          payment_intent: { id: 'pi_123', status: 'requires_action', client_secret: 'pi_secret' },
+        },
+      }),
+    )
+
+    const subscription = await makeProvider().getSubscription('sub_123')
+
+    expect(subscription?.paymentIntent).toEqual({
+      id: 'pi_123',
+      status: 'requires_action',
+      clientSecret: 'pi_secret',
+    })
+    expect(subscription?.latestInvoiceId).toBe('in_123')
   })
 
   it('mapeia incomplete_expired para canceled', async () => {
@@ -634,6 +658,21 @@ describe('StripeProvider.parseWebhookEvent', () => {
 
     expect(normalized).toMatchObject({
       type: 'payment_intent.succeeded',
+      providerPaymentId: 'pi_123',
+      providerCustomerId: 'cus_123',
+    })
+  })
+
+  it('preserva estados intermediários do PaymentIntent para reconciliação', () => {
+    const normalized = provider.parseWebhookEvent(
+      makeWebhookEvent('payment_intent.requires_action', {
+        id: 'pi_123',
+        customer: 'cus_123',
+      }),
+    )
+
+    expect(normalized).toMatchObject({
+      type: 'payment_intent.requires_action',
       providerPaymentId: 'pi_123',
       providerCustomerId: 'cus_123',
     })

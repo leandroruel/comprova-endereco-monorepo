@@ -195,8 +195,23 @@ export class StripeProvider implements BillingProvider {
     )
   }
 
+  async getPaymentMethod(paymentMethodId: string): Promise<ProviderPaymentMethod | null> {
+    return this.retrieveOrNull(async () => {
+      const paymentMethod = await this.stripe.paymentMethods.retrieve(paymentMethodId)
+      if (paymentMethod.type === 'card' || paymentMethod.card) {
+        return this.mapPaymentMethod(paymentMethod)
+      }
+      return this.mapPaymentMethod(paymentMethod)
+    })
+  }
+
   async attachPaymentMethod(customerId: string, paymentMethodId: string): Promise<void> {
-    await this.stripe.paymentMethods.attach(paymentMethodId, { customer: customerId })
+    const paymentMethod = await this.stripe.paymentMethods.retrieve(paymentMethodId)
+    if (paymentMethod.customer !== customerId) {
+      await this.stripe.paymentMethods.attach(paymentMethodId, { customer: customerId })
+    }
+    // Mesmo quando o cartão já estava anexado, o default do Customer precisa
+    // ser confirmado: a chamada anterior pode ter falhado depois do attach.
     await this.stripe.customers.update(customerId, {
       invoice_settings: { default_payment_method: paymentMethodId },
     })
@@ -287,7 +302,7 @@ export class StripeProvider implements BillingProvider {
   async getSubscription(id: string): Promise<ProviderSubscription | null> {
     return this.retrieveOrNull(async () => {
       const subscription = await this.stripe.subscriptions.retrieve(id, {
-        expand: ['default_payment_method', 'items.data.price.product'],
+        expand: ['default_payment_method', 'items.data.price.product', 'latest_invoice.payment_intent'],
       })
       return this.mapSubscription(subscription)
     })
@@ -463,6 +478,9 @@ export class StripeProvider implements BillingProvider {
       'invoice.upcoming': 'invoice.upcoming',
       'payment_intent.succeeded': 'payment_intent.succeeded',
       'payment_intent.payment_failed': 'payment_intent.payment_failed',
+      'payment_intent.processing': 'payment_intent.processing',
+      'payment_intent.requires_action': 'payment_intent.requires_action',
+      'payment_intent.requires_confirmation': 'payment_intent.requires_confirmation',
       'payment_method.attached': 'payment_method.attached',
       'payment_method.detached': 'payment_method.detached',
       'customer.updated': 'customer.updated',
@@ -515,7 +533,13 @@ export class StripeProvider implements BillingProvider {
   }
 
   private extractPaymentId(data: Record<string, unknown>, type: string): string | undefined {
-    if (type === 'payment_intent.succeeded' || type === 'payment_intent.payment_failed') {
+    if (
+      type === 'payment_intent.succeeded' ||
+      type === 'payment_intent.payment_failed' ||
+      type === 'payment_intent.processing' ||
+      type === 'payment_intent.requires_action' ||
+      type === 'payment_intent.requires_confirmation'
+    ) {
       return this.extractId(data.id) ?? undefined
     }
     return this.extractId(data.payment_intent) ?? this.extractId(data.charge) ?? undefined
@@ -583,6 +607,7 @@ export class StripeProvider implements BillingProvider {
     return {
       id: pm.id,
       type: pm.type,
+      customerId: this.extractId(pm.customer),
       card: pm.card
         ? {
             brand: pm.card.brand,
@@ -605,6 +630,14 @@ export class StripeProvider implements BillingProvider {
 
   private mapSubscription(sub: Stripe.Subscription): ProviderSubscription {
     const price = sub.items.data[0]?.price
+    const latestInvoice =
+      typeof sub.latest_invoice === 'object' && sub.latest_invoice !== null ? sub.latest_invoice : null
+    const paymentIntent =
+      latestInvoice &&
+      typeof latestInvoice.payment_intent === 'object' &&
+      latestInvoice.payment_intent !== null
+        ? latestInvoice.payment_intent
+        : null
     // Map Stripe's incomplete_expired to canceled locally
     const status =
       sub.status === 'incomplete_expired' ? 'canceled' : (sub.status as ProviderSubscription['status'])
@@ -647,6 +680,23 @@ export class StripeProvider implements BillingProvider {
         quantity: item.quantity ?? 1,
         usageType: (item.price.recurring?.usage_type as 'metered' | 'licensed') ?? 'licensed',
       })),
+      latestInvoiceId: this.extractId(sub.latest_invoice),
+      paymentIntent: paymentIntent
+        ? {
+            id: paymentIntent.id,
+            status:
+              paymentIntent.status === 'requires_payment_method' ||
+              paymentIntent.status === 'requires_confirmation' ||
+              paymentIntent.status === 'requires_action' ||
+              paymentIntent.status === 'processing' ||
+              paymentIntent.status === 'succeeded' ||
+              paymentIntent.status === 'requires_capture' ||
+              paymentIntent.status === 'canceled'
+                ? paymentIntent.status
+                : 'unknown',
+            clientSecret: paymentIntent.client_secret ?? null,
+          }
+        : null,
     }
   }
 
@@ -655,6 +705,7 @@ export class StripeProvider implements BillingProvider {
       id: inv.id,
       subscriptionId: this.extractId(inv.subscription) ?? undefined,
       customerId: this.extractId(inv.customer) ?? '',
+      paymentIntentId: this.extractId(inv.payment_intent) ?? undefined,
       status: inv.status as ProviderInvoice['status'],
       amountDueMicros: this.centavosToMicros(inv.amount_due),
       amountPaidMicros: this.centavosToMicros(inv.amount_paid),

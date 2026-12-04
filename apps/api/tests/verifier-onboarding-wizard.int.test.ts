@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { createDbPool, runMigrations, sql } from '@comprova/db'
 import { createLogger, createMetrics } from '@comprova/observability'
+import { ProviderRegistry, type BillingProvider, type ProviderSubscription } from '@comprova/billing-core'
 import { startTestDb, startTestRedis, TEST_APP_DB_PASSWORD } from '@comprova/testing'
 import Redis from 'ioredis'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -12,6 +13,41 @@ const adminPool = createDbPool(db.adminUrl)
 const testRedis = await startTestRedis()
 const redis = new Redis(testRedis.url)
 const appPool = createDbPool(db.appUrl)
+const fakeSubscriptions = new Map<string, ProviderSubscription>()
+const fakeProvider = {
+  name: 'stripe',
+  supportedCurrencies: ['BRL', 'USD', 'EUR'],
+  supportedIntervals: ['month', 'year'],
+  supportedPaymentMethods: ['card'],
+  createCustomer: async () => ({ id: 'cus_wizard_billing' }),
+  updateCustomer: async () => undefined,
+  getPaymentMethod: async (id: string) => ({ id, type: 'card', customerId: null }),
+  attachPaymentMethod: async () => undefined,
+  createSubscription: async (input: { idempotencyKey?: string; customerId: string; priceId: string }) => {
+    const subscription: ProviderSubscription = {
+      id: `sub_${input.idempotencyKey}`,
+      customerId: input.customerId,
+      priceId: input.priceId,
+      status: 'active',
+      currentPeriodStart: new Date('2026-01-01T00:00:00Z'),
+      currentPeriodEnd: new Date('2026-02-01T00:00:00Z'),
+      cancelAtPeriodEnd: false,
+      trialStart: null,
+      trialEnd: null,
+      canceledAt: null,
+      pausedAt: null,
+      defaultPaymentMethodId: null,
+      pauseCollection: null,
+      metadata: {},
+      items: [],
+    }
+    fakeSubscriptions.set(subscription.id, subscription)
+    return subscription
+  },
+  getSubscription: async (id: string) => fakeSubscriptions.get(id) ?? null,
+} as unknown as BillingProvider
+const providerRegistry = new ProviderRegistry()
+providerRegistry.register(fakeProvider)
 const app = await buildApp({
   config: {
     DATABASE_URL: db.appUrl,
@@ -33,6 +69,7 @@ const app = await buildApp({
   redis,
   logger: createLogger({ level: 'silent' }),
   metrics: createMetrics(),
+  providerRegistry,
 })
 
 const PLAN_ID = randomUUID()
@@ -344,7 +381,7 @@ describe('Verifier onboarding wizard', () => {
     expect(res.json()).toMatchObject({ code: 'WEBSITE_REQUIRED' })
   })
 
-  it('exige atribuição vigente antes de preparar a contratação', async () => {
+  it('permite chegar à contratação sem plano, mas mantém a contratação bloqueada', async () => {
     const tenantId = await makeOrganization({ name: 'Empresa Sem Plano', withAssignment: false })
     await request('PUT', `/v1/organizations/${tenantId}/website`, 'owner', {
       websiteUrl: 'https://semplano.test',
@@ -361,8 +398,12 @@ describe('Verifier onboarding wizard', () => {
     const res = await request('POST', `/v1/organizations/${tenantId}/onboarding/step`, 'owner', {
       step: 'billing',
     })
-    expect(res.statusCode).toBe(409)
-    expect(res.json()).toMatchObject({ code: 'PLAN_ASSIGNMENT_REQUIRED' })
+    expect(res.statusCode).toBe(200)
+    expect(res.json()).toMatchObject({ onboardingStep: 'billing', onboardingStatus: 'pending' })
+
+    const state = await request('GET', `/v1/organizations/${tenantId}/onboarding`)
+    expect(state.statusCode).toBe(200)
+    expect((state.json() as { assignment: unknown }).assignment).toBeNull()
   })
 
   it('permite ao owner aceitar termos sem plano e mantém o onboarding pendente', async () => {
@@ -397,6 +438,79 @@ describe('Verifier onboarding wizard', () => {
     `)
     const allowed = await request('GET', `/v1/validations?tenantId=${tenantId}`)
     expect(allowed.statusCode).toBe(200)
+  })
+
+  it('owner contrata com a atribuição vigente, conclui o onboarding e não duplica no replay', async () => {
+    const tenantId = await makeOrganization({ name: 'Empresa Billing', step: 'billing' })
+    await adminPool.db.execute(sql`
+      UPDATE tenant
+      SET website_url = 'https://billing.test',
+          terms_accepted_at = now(),
+          terms_accepted_by = ${ownerId},
+          terms_version = '1.0.0',
+          terms_document_hash = 'sha256:abc123def456'
+      WHERE tenant_id = ${tenantId}
+    `)
+
+    const onboarding = await request('GET', `/v1/organizations/${tenantId}/onboarding`)
+    const assignmentId = (onboarding.json() as { assignment: { assignmentId: string } }).assignment
+      .assignmentId
+    const body = {
+      expectedAssignmentId: assignmentId,
+      paymentMethodId: 'pm_wizard_test',
+      idempotencyKey: 'billing-wizard-replay-001',
+      billingContact: {
+        email: 'billing@empresa.test',
+        companyName: 'Empresa Wizard Ltda',
+        taxId: '12345678000199',
+        address: { street: 'Rua Teste, 1', city: 'São Paulo', state: 'SP', zip: '01000000' },
+      },
+    }
+
+    const activated = await request('POST', `/v1/organizations/${tenantId}/billing/activate`, 'owner', body)
+    expect(activated.statusCode).toBe(200)
+    expect(activated.json()).toMatchObject({
+      accessAuthorized: true,
+      onboardingStatus: 'completed',
+      subscription: { status: 'active' },
+    })
+
+    const replay = await request('POST', `/v1/organizations/${tenantId}/billing/activate`, 'owner', body)
+    expect(replay.statusCode).toBe(200)
+    expect(fakeSubscriptions.size).toBe(1)
+
+    const operational = await adminPool.db.execute<{ onboarding_status: string }>(sql`
+      SELECT onboarding_status FROM tenant WHERE tenant_id = ${tenantId}
+    `)
+    expect(operational[0]!.onboarding_status).toBe('completed')
+  })
+
+  it('membro pode consultar a contratação, mas não pode iniciá-la', async () => {
+    const tenantId = await makeOrganization({ name: 'Empresa Billing Membro', step: 'billing' })
+    await adminPool.db.execute(sql`
+      UPDATE tenant
+      SET terms_accepted_at = now(), terms_accepted_by = ${ownerId}, terms_version = '1.0.0'
+      WHERE tenant_id = ${tenantId}
+    `)
+    await adminPool.db.execute(sql`
+      INSERT INTO organization_member (organization_member_id, tenant_id, user_id, role)
+      VALUES (${randomUUID()}, ${tenantId}, ${memberId}, 'member')
+    `)
+    const onboarding = await request('GET', `/v1/organizations/${tenantId}/onboarding`, 'member')
+    const assignmentId = (onboarding.json() as { assignment: { assignmentId: string } }).assignment
+      .assignmentId
+    const response = await request('POST', `/v1/organizations/${tenantId}/billing/activate`, 'member', {
+      expectedAssignmentId: assignmentId,
+      paymentMethodId: 'pm_wizard_member',
+      idempotencyKey: 'billing-wizard-member-001',
+      billingContact: {
+        email: 'billing@empresa.test',
+        companyName: 'Empresa',
+        taxId: '12345678000199',
+        address: { street: 'Rua Teste, 1', city: 'São Paulo', state: 'SP', zip: '01000000' },
+      },
+    })
+    expect(response.statusCode).toBe(403)
   })
 
   it('não permite avançar progresso quando o onboarding já está concluído', async () => {

@@ -455,6 +455,7 @@ export interface VerifierPlanService {
 }
 
 export interface VerifierPlanAssignment {
+  assignmentId: string
   planId: string
   name: string
   slug: string
@@ -490,6 +491,31 @@ export interface OnboardingState {
   subscription: { status: string } | null
 }
 
+export type BillingPaymentIntentStatus =
+  | 'requires_payment_method'
+  | 'requires_confirmation'
+  | 'requires_action'
+  | 'processing'
+  | 'succeeded'
+  | 'requires_capture'
+  | 'canceled'
+  | 'unknown'
+
+export interface VerifierBillingState {
+  assignment: VerifierPlanAssignment | null
+  operation: {
+    status: 'in_progress' | 'succeeded' | 'failed'
+    failureClass: 'pre_provider' | 'uncertain' | 'persistence' | null
+    providerPaymentMethodId: string | null
+    retryable: boolean
+  } | null
+  subscription: { status: string } | null
+  paymentIntent: { status: BillingPaymentIntentStatus; clientSecret: string | null } | null
+  onboardingStatus: string
+  accessAuthorized: boolean
+  blockedReason: string | null
+}
+
 export interface OrganizationInvitation {
   organizationInvitationId: string
   tenantId: string
@@ -502,6 +528,31 @@ export interface OrganizationInvitation {
 
 export async function getOnboardingState(tenantId: string): Promise<OnboardingState> {
   return apiRequest<OnboardingState>(`/organizations/${tenantId}/onboarding`)
+}
+
+export async function getBillingState(tenantId: string): Promise<VerifierBillingState> {
+  return apiRequest<VerifierBillingState>(`/organizations/${tenantId}/billing`, { method: 'GET' })
+}
+
+export async function activateBilling(
+  tenantId: string,
+  body: {
+    expectedAssignmentId: string
+    paymentMethodId: string
+    idempotencyKey: string
+    billingContact: {
+      email: string
+      companyName: string
+      taxId: string
+      address: { street: string; city: string; state: string; zip: string; country?: string }
+      contactEmail?: string
+    }
+  },
+): Promise<VerifierBillingState> {
+  return apiRequest<VerifierBillingState>(`/organizations/${tenantId}/billing/activate`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
 }
 
 export async function updateOrganizationData(

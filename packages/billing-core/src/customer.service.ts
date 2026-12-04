@@ -7,7 +7,7 @@
 
 import type { ProviderRegistry } from './provider-registry.js'
 import type { ProviderPaymentMethod, BillingContact } from './provider.js'
-import type { Db, DbTx } from '@comprova/db'
+import { withTenant, type Db, type DbTx } from '@comprova/db'
 import * as t from '@comprova/db'
 import { eq, and } from '@comprova/db'
 import { sql } from 'drizzle-orm'
@@ -67,9 +67,9 @@ export class CustomerService {
     billingData: BillingContact,
     tx?: Db | DbTx,
   ): Promise<{ providerCustomerId: string; providerName: string }> {
-    const db = tx ?? this.db
-
-    const tenantRecord = await this.findTenantBilling(tenantId, db)
+    const tenantRecord = tx
+      ? await this.findTenantBilling(tenantId, tx)
+      : await withTenant(this.db, tenantId, (scopedTx) => this.findTenantBilling(tenantId, scopedTx))
 
     if (!tenantRecord) {
       throw new Error(`Tenant not found: ${tenantId}`)
@@ -105,13 +105,25 @@ export class CustomerService {
     })
 
     // Salva provider_customer_id no tenant
-    await db
-      .update(t.tenant)
-      .set({
-        stripeCustomerId: customer.id,
-        providerName: tenantRecord.providerName,
+    if (tx) {
+      await tx
+        .update(t.tenant)
+        .set({
+          stripeCustomerId: customer.id,
+          providerName: tenantRecord.providerName,
+        })
+        .where(eq(t.tenant.tenantId, tenantId))
+    } else {
+      await withTenant(this.db, tenantId, async (scopedTx) => {
+        await scopedTx
+          .update(t.tenant)
+          .set({
+            stripeCustomerId: customer.id,
+            providerName: tenantRecord.providerName,
+          })
+          .where(eq(t.tenant.tenantId, tenantId))
       })
-      .where(eq(t.tenant.tenantId, tenantId))
+    }
 
     return { providerCustomerId: customer.id, providerName: tenantRecord.providerName }
   }
@@ -120,17 +132,49 @@ export class CustomerService {
    * Anexa um payment method ao customer e define como default.
    */
   async attachPaymentMethod(tenantId: string, paymentMethodId: string, tx?: Db | DbTx): Promise<void> {
-    const db = tx ?? this.db
+    const attach = async (stripeCustomerId: string, providerName: string): Promise<void> => {
+      const provider = this.providerRegistry.get(providerName)
+      const paymentMethod = provider.getPaymentMethod
+        ? await provider.getPaymentMethod(paymentMethodId)
+        : null
 
-    const { stripeCustomerId, providerName } = await this.requireTenantBilling(tenantId, db)
+      if (provider.getPaymentMethod && paymentMethod === null) {
+        throw new Error('Payment method not found')
+      }
+      if (paymentMethod?.type !== undefined && paymentMethod.type !== 'card') {
+        throw new Error('Only card payment methods are supported for Verifier billing')
+      }
+      if (paymentMethod?.customerId && paymentMethod.customerId !== stripeCustomerId) {
+        throw new Error('Payment method belongs to another customer')
+      }
 
-    await this.providerRegistry.get(providerName).attachPaymentMethod(stripeCustomerId, paymentMethodId)
+      // O attach é idempotente no provider e também garante o default do
+      // Customer. Mesmo já anexado, o default precisa ser confirmado em retries.
+      await provider.attachPaymentMethod(stripeCustomerId, paymentMethodId)
+    }
 
-    // Atualiza payment_method_id no tenant
-    await db
-      .update(t.tenant)
-      .set({ stripePaymentMethodId: paymentMethodId })
-      .where(eq(t.tenant.tenantId, tenantId))
+    if (tx) {
+      const { stripeCustomerId, providerName } = await this.requireTenantBilling(tenantId, tx)
+      await attach(stripeCustomerId, providerName)
+      await tx
+        .update(t.tenant)
+        .set({ stripePaymentMethodId: paymentMethodId })
+        .where(eq(t.tenant.tenantId, tenantId))
+      return
+    }
+
+    // A consulta e a persistência usam transações curtas; a chamada ao
+    // provider fica entre elas, sem manter uma transação PostgreSQL aberta.
+    const { stripeCustomerId, providerName } = await withTenant(this.db, tenantId, (scopedTx) =>
+      this.requireTenantBilling(tenantId, scopedTx),
+    )
+    await attach(stripeCustomerId, providerName)
+    await withTenant(this.db, tenantId, async (scopedTx) => {
+      await scopedTx
+        .update(t.tenant)
+        .set({ stripePaymentMethodId: paymentMethodId })
+        .where(eq(t.tenant.tenantId, tenantId))
+    })
   }
 
   /**

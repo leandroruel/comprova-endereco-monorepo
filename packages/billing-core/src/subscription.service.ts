@@ -7,7 +7,7 @@
 
 import type { ProviderRegistry } from './provider-registry.js'
 import type { NormalizedWebhookEvent, BillingContact, BillingProvider } from './provider.js'
-import type { Db, DbTx } from '@comprova/db'
+import { withTenant, type Db, type DbTx } from '@comprova/db'
 import * as t from '@comprova/db'
 import { eq, and, desc, isNull, isNotNull, lt, or, sql } from '@comprova/db'
 import { BillingPlanService } from './plan.service.js'
@@ -29,11 +29,26 @@ import { randomUUID } from 'node:crypto'
  */
 const WEBHOOK_CLAIM_STALE_MS = 5 * 60 * 1000
 
+/** Payload de diagnóstico permitido no ledger; nunca inclui client secrets. */
+const diagnosticPayload = (payload: unknown): unknown => {
+  if (Array.isArray(payload)) return payload.map(diagnosticPayload)
+  if (payload !== null && typeof payload === 'object') {
+    return Object.fromEntries(
+      Object.entries(payload as Record<string, unknown>)
+        .filter(([key]) => key.toLowerCase() !== 'client_secret')
+        .map(([key, value]) => [key, diagnosticPayload(value)]),
+    )
+  }
+  return payload
+}
+
 export interface ActivateBillingInput {
   readonly tenantId: string
-  readonly planId: string
+  /** Identificador legado; o plano real sempre vem da atribuição vigente. */
+  readonly planId?: string
+  /** Snapshot da atribuição que o usuário conferiu no wizard. */
+  readonly expectedAssignmentId?: string
   readonly paymentMethodId?: string
-  readonly trialDays?: number
   readonly billingContact: BillingContact
   /**
    * Identidade estável da tentativa lógica. Obrigatória: o consumidor precisa
@@ -124,6 +139,7 @@ export class SubscriptionService {
     assertIdempotencyKey(input.idempotencyKey)
     const assignments = makeAssignmentService({ db: this.db })
     const prepared = await this.db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT set_config('app.tenant_id', ${input.tenantId}, true)`)
       const tenant = await tx.execute(
         sql`SELECT tenant_id FROM tenant WHERE tenant_id = ${input.tenantId} FOR UPDATE`,
       )
@@ -137,24 +153,14 @@ export class SubscriptionService {
         .limit(1)
       let previousFailureClass: t.BillingFailureClass | null = null
       if (existingOperation) {
-        if (existingOperation.tenantId !== input.tenantId || existingOperation.planId !== input.planId) {
+        if (
+          existingOperation.tenantId !== input.tenantId ||
+          (input.planId !== undefined && existingOperation.planId !== input.planId)
+        ) {
           throw new BillingError('validation', 'Idempotency key already belongs to another operation')
         }
         if (existingOperation.status === 'in_progress') {
           throw new BillingError('conflict', 'Billing activation is already in progress')
-        }
-        if (existingOperation.status === 'succeeded') {
-          const [existingSubscription] = await tx
-            .select()
-            .from(t.tenantSubscription)
-            .where(
-              eq(t.tenantSubscription.providerSubscriptionId, existingOperation.providerSubscriptionId ?? ''),
-            )
-            .limit(1)
-          if (!existingSubscription) {
-            throw new BillingError('provider', 'Completed billing operation requires reconciliation')
-          }
-          return { existingSubscription }
         }
         // Sem ID externo conhecido, a chave só protege enquanto o provider
         // ainda pode retê-la. Depois da janela, repetir a criação é inseguro.
@@ -167,6 +173,21 @@ export class SubscriptionService {
         // Carrega a classificação anterior: o reset para in_progress não pode
         // apagar a incerteza de um resultado externo não confirmado.
         previousFailureClass = existingOperation.failureClass ?? 'uncertain'
+        // Sob a mesma chave, o provider precisa receber os mesmos parâmetros.
+        // Trocar o cartão só é seguro quando a falha é comprovadamente anterior
+        // ao provider; nesse caso a operação pode ser reservada novamente.
+        if (
+          existingOperation.status === 'failed' &&
+          previousFailureClass !== 'pre_provider' &&
+          existingOperation.providerPaymentMethodId &&
+          input.paymentMethodId &&
+          existingOperation.providerPaymentMethodId !== input.paymentMethodId
+        ) {
+          throw new BillingError(
+            'validation',
+            'O meio de pagamento mudou; use uma nova idempotency key ou reconcilie a operação',
+          )
+        }
       }
 
       const activeAssignment = await assignments.getActiveAssignmentForUpdate(input.tenantId, tx)
@@ -176,13 +197,32 @@ export class SubscriptionService {
           'A organização precisa de uma atribuição vigente antes da contratação',
         )
       }
-      if (activeAssignment.assignment.planId !== input.planId) {
+      if (
+        input.expectedAssignmentId !== undefined &&
+        activeAssignment.assignment.assignmentId !== input.expectedAssignmentId
+      ) {
+        throw new BillingError('conflict', 'A atribuição comercial mudou; atualize a tela antes de contratar')
+      }
+      if (input.planId !== undefined && activeAssignment.assignment.planId !== input.planId) {
         throw new PlanMismatchError(activeAssignment.assignment.planId, input.planId)
       }
       // Uma atribuição substituída é outra decisão comercial. Reutilizar a
       // chave congelaria preço/trial e o vínculo da operação anterior.
       if (existingOperation && existingOperation.assignmentId !== activeAssignment.assignment.assignmentId) {
         throw new BillingError('validation', 'A atribuição foi substituída; use uma nova idempotency key')
+      }
+      if (existingOperation?.status === 'succeeded') {
+        const [existingSubscription] = await tx
+          .select()
+          .from(t.tenantSubscription)
+          .where(
+            eq(t.tenantSubscription.providerSubscriptionId, existingOperation.providerSubscriptionId ?? ''),
+          )
+          .limit(1)
+        if (!existingSubscription) {
+          throw new BillingError('provider', 'Completed billing operation requires reconciliation')
+        }
+        return { existingSubscription }
       }
       const block = await assignments.getAssignmentBlock(input.tenantId, tx)
       const isRetryOfSameFailedOperation =
@@ -193,7 +233,7 @@ export class SubscriptionService {
         throw new AssignmentLockedError(input.tenantId, 'Já existe contratação efetiva ou em andamento')
       }
 
-      const plan = await this.planService.getPlan(input.planId, tx)
+      const plan = await this.planService.getPlan(activeAssignment.assignment.planId, tx)
       if (!plan.isActive || plan.status !== 'active')
         throw new BillingError('validation', 'Plan is not active')
       if (!plan.providerPriceId) throw new BillingError('validation', 'Plan has no providerPriceId')
@@ -215,6 +255,9 @@ export class SubscriptionService {
                 completedAt: null,
                 reconciledAt: null,
                 updatedAt: sql`now()`,
+                ...(previousFailureClass === 'pre_provider' && input.paymentMethodId !== undefined
+                  ? { providerPaymentMethodId: input.paymentMethodId }
+                  : {}),
               })
               .where(eq(t.tenantBillingOperation.operationId, existingOperation.operationId))
               .returning()
@@ -224,13 +267,14 @@ export class SubscriptionService {
               .insert(t.tenantBillingOperation)
               .values({
                 tenantId: input.tenantId,
-                planId: input.planId,
+                planId: activeAssignment.assignment.planId,
                 assignmentId: activeAssignment.assignment.assignmentId,
                 idempotencyKey,
                 // Congela os termos enviados ao provider. Retries reutilizam
                 // estes valores mesmo se o catálogo mudar.
                 providerPriceId: plan.providerPriceId,
-                providerTrialDays: input.trialDays ?? plan.trialPeriodDays ?? null,
+                providerTrialDays: activeAssignment.assignment.commercialSnapshot.trialPeriodDays ?? null,
+                providerPaymentMethodId: input.paymentMethodId ?? null,
               })
               .returning()
           )[0]
@@ -239,7 +283,14 @@ export class SubscriptionService {
     })
 
     if ('existingSubscription' in prepared && prepared.existingSubscription) {
-      return prepared.existingSubscription
+      const existing = prepared.existingSubscription
+      if (existing.status === 'active' || existing.status === 'trialing' || !input.paymentMethodId) {
+        return existing
+      }
+      // Assinatura criada, mas pagamento recusado/incompleto: a nova tentativa
+      // aplica o novo Payment Method à assinatura existente e tenta cobrar de
+      // novo, sem criar outra subscription.
+      return this.retrySubscriptionPayment(existing, input.paymentMethodId)
     }
     const { operation, plan, isRetry, previousFailureClass } = prepared
     // Um ID já confirmado em tentativa anterior é reutilizado via lookup no
@@ -269,14 +320,11 @@ export class SubscriptionService {
       if (subscription) {
         providerCustomerId = subscription.customerId
       } else {
-        const customer = await this.customerService.ensureCustomer(
-          input.tenantId,
-          input.billingContact,
-          this.db,
-        )
+        const customer = await this.customerService.ensureCustomer(input.tenantId, input.billingContact)
         providerCustomerId = customer.providerCustomerId
-        if (input.paymentMethodId) {
-          await provider.attachPaymentMethod(providerCustomerId, input.paymentMethodId)
+        const paymentMethodId = operation.providerPaymentMethodId ?? input.paymentMethodId
+        if (paymentMethodId) {
+          await this.customerService.attachPaymentMethod(input.tenantId, paymentMethodId)
         }
         // Rechecado aqui porque Customer/Payment Method podem atrasar o retry
         // até depois da janela em que o provider retém a idempotency key.
@@ -290,11 +338,11 @@ export class SubscriptionService {
           // diferentes sob a mesma chave se o catálogo mudar.
           priceId: operation.providerPriceId ?? plan.providerPriceId!,
           trialDays: operation.providerTrialDays ?? undefined,
-          defaultPaymentMethodId: input.paymentMethodId,
+          defaultPaymentMethodId: operation.providerPaymentMethodId ?? input.paymentMethodId,
           paymentBehavior: 'allow_incomplete',
           metadata: {
             comprova_tenant_id: input.tenantId,
-            comprova_plan_id: plan.id,
+            comprova_plan_id: operation.planId,
             comprova_operation_id: operation.operationId,
           },
           idempotencyKey: operation.idempotencyKey,
@@ -306,6 +354,7 @@ export class SubscriptionService {
       failureClass = 'persistence'
 
       return await this.db.transaction(async (tx) => {
+        await tx.execute(sql`SELECT set_config('app.tenant_id', ${input.tenantId}, true)`)
         await tx.execute(sql`SELECT tenant_id FROM tenant WHERE tenant_id = ${input.tenantId} FOR UPDATE`)
         const [existing] = await tx
           .select()
@@ -332,7 +381,7 @@ export class SubscriptionService {
           .values({
             id: randomUUID(),
             tenantId: input.tenantId,
-            planId: input.planId,
+            planId: operation.planId,
             providerName: plan.providerName,
             providerCustomerId,
             providerSubscriptionId: subscription.id,
@@ -354,7 +403,7 @@ export class SubscriptionService {
             periodEnd,
             metadata: {
               comprova_tenant_id: input.tenantId,
-              comprova_plan_id: plan.id,
+              comprova_plan_id: operation.planId,
               comprova_operation_id: operation.operationId,
             },
           })
@@ -390,20 +439,51 @@ export class SubscriptionService {
         return created
       })
     } catch (error) {
-      await this.db
-        .update(t.tenantBillingOperation)
-        .set({
-          status: 'failed',
-          failureClass,
-          providerSubscriptionId,
-          lastError: (error instanceof Error ? error.message : String(error)).slice(0, 2000),
-          completedAt: sql`now()`,
-          updatedAt: sql`now()`,
-        })
-        .where(eq(t.tenantBillingOperation.operationId, operation.operationId))
-        .catch(() => undefined)
+      await withTenant(this.db, input.tenantId, async (tx) => {
+        await tx
+          .update(t.tenantBillingOperation)
+          .set({
+            status: 'failed',
+            failureClass,
+            providerSubscriptionId,
+            lastError: (error instanceof Error ? error.message : String(error)).slice(0, 2000),
+            completedAt: sql`now()`,
+            updatedAt: sql`now()`,
+          })
+          .where(eq(t.tenantBillingOperation.operationId, operation.operationId))
+      }).catch(() => undefined)
       throw error
     }
+  }
+
+  private async retrySubscriptionPayment(
+    existing: t.TenantSubscription,
+    paymentMethodId: string,
+  ): Promise<t.TenantSubscription> {
+    if (!existing.providerSubscriptionId) {
+      throw new BillingError('provider', 'Completed billing operation requires reconciliation')
+    }
+    const provider = this.providerRegistry.get(existing.providerName)
+    await this.customerService.attachPaymentMethod(existing.tenantId, paymentMethodId)
+    await provider.updateSubscription(existing.providerSubscriptionId, {
+      defaultPaymentMethodId: paymentMethodId,
+    })
+
+    const providerSubscription = await provider.getSubscription(existing.providerSubscriptionId)
+    let invoiceId = providerSubscription?.latestInvoiceId ?? null
+    if (!invoiceId) {
+      const [openInvoice] = await this.invoiceService.listInvoicesByTenant(existing.tenantId, {
+        status: 'open',
+        limit: 1,
+      })
+      invoiceId = openInvoice?.providerInvoiceId ?? null
+    }
+    if (invoiceId) {
+      await provider.payInvoice(invoiceId, paymentMethodId)
+    }
+
+    const refreshed = await this.refreshSubscription(existing.tenantId)
+    return refreshed ?? existing
   }
 
   /**
@@ -594,7 +674,12 @@ export class SubscriptionService {
       })
       .from(t.tenantSubscription)
       .innerJoin(t.billingPlan, eq(t.tenantSubscription.planId, t.billingPlan.id))
-      .where(and(eq(t.tenantSubscription.tenantId, tenantId), eq(t.tenantSubscription.status, 'active')))
+      .where(
+        and(
+          eq(t.tenantSubscription.tenantId, tenantId),
+          or(eq(t.tenantSubscription.status, 'active'), eq(t.tenantSubscription.status, 'trialing')),
+        ),
+      )
       .orderBy(desc(t.tenantSubscription.createdAt))
       .limit(1)
 
@@ -670,6 +755,110 @@ export class SubscriptionService {
   }
 
   /**
+   * Reconsulta o provider fora de uma transação e persiste o snapshot local.
+   * É usado pelo wizard para recuperar uma contratação após timeout/reload.
+   */
+  async refreshSubscription(tenantId: string): Promise<t.TenantSubscription | null> {
+    const current = await withTenant(this.db, tenantId, async (tx) => {
+      const [subscription] = await tx
+        .select()
+        .from(t.tenantSubscription)
+        .where(eq(t.tenantSubscription.tenantId, tenantId))
+        .orderBy(desc(t.tenantSubscription.createdAt))
+        .limit(1)
+      return subscription ?? null
+    })
+    if (!current?.providerSubscriptionId) return current
+
+    const providerSubscription = await this.providerRegistry
+      .get(current.providerName)
+      .getSubscription(current.providerSubscriptionId)
+
+    await withTenant(this.db, tenantId, async (tx) => {
+      // Se outro writer (ex.: cancelamento) alterou a linha durante a chamada
+      // ao provider, o snapshot antigo é descartado em vez de revertê-la.
+      await this.persistProviderSubscription(
+        current.providerSubscriptionId!,
+        providerSubscription,
+        tx,
+        current.updatedAt,
+      )
+    })
+
+    return withTenant(this.db, tenantId, async (tx) => {
+      const [subscription] = await tx
+        .select()
+        .from(t.tenantSubscription)
+        .where(eq(t.tenantSubscription.tenantId, tenantId))
+        .orderBy(desc(t.tenantSubscription.createdAt))
+        .limit(1)
+      return subscription ?? null
+    })
+  }
+
+  /**
+   * Conclui o onboarding somente quando termos, atribuição, operação e
+   * assinatura local já confirmam uma contratação operacionalmente válida.
+   */
+  async completeOnboardingIfEligible(tenantId: string, termsVersion: string): Promise<boolean> {
+    return withTenant(this.db, tenantId, (tx) =>
+      this.completeOnboardingIfEligibleInTx(tenantId, termsVersion, tx),
+    )
+  }
+
+  private async completeOnboardingIfEligibleInTx(
+    tenantId: string,
+    termsVersion: string,
+    db: Db | DbTx,
+  ): Promise<boolean> {
+    const [tenant] = await db.select().from(t.tenant).where(eq(t.tenant.tenantId, tenantId)).limit(1)
+    if (!tenant) return false
+    if (tenant.onboardingStatus === 'completed') return true
+    if (tenant.onboardingStep !== 'billing') return false
+    if (!tenant.termsAcceptedAt || tenant.termsVersion !== termsVersion) return false
+
+    const assignments = makeAssignmentService({ db: this.db })
+    const activeAssignment = await assignments.getActiveAssignment(tenantId, db)
+    if (!activeAssignment) return false
+
+    const [subscription] = await db
+      .select()
+      .from(t.tenantSubscription)
+      .where(
+        and(
+          eq(t.tenantSubscription.tenantId, tenantId),
+          eq(t.tenantSubscription.planId, activeAssignment.assignment.planId),
+          or(eq(t.tenantSubscription.status, 'active'), eq(t.tenantSubscription.status, 'trialing')),
+          isNotNull(t.tenantSubscription.providerSubscriptionId),
+        ),
+      )
+      .orderBy(desc(t.tenantSubscription.createdAt))
+      .limit(1)
+      .for('share')
+    if (!subscription?.providerSubscriptionId) return false
+
+    const [operation] = await db
+      .select({ operationId: t.tenantBillingOperation.operationId })
+      .from(t.tenantBillingOperation)
+      .where(
+        and(
+          eq(t.tenantBillingOperation.tenantId, tenantId),
+          eq(t.tenantBillingOperation.assignmentId, activeAssignment.assignment.assignmentId),
+          eq(t.tenantBillingOperation.providerSubscriptionId, subscription.providerSubscriptionId),
+          eq(t.tenantBillingOperation.status, 'succeeded'),
+        ),
+      )
+      .limit(1)
+    if (!operation) return false
+
+    await db
+      .update(t.tenant)
+      .set({ onboardingStatus: 'completed', onboardingUpdatedAt: sql`now()` })
+      .where(and(eq(t.tenant.tenantId, tenantId), eq(t.tenant.onboardingStatus, 'pending')))
+    return true
+  }
+
+  /**
    * Processa evento de webhook normalizado de forma persistente e idempotente.
    *
    * O evento é identificado por (provider, providerEventId). A reserva (claim)
@@ -682,27 +871,36 @@ export class SubscriptionService {
    * base, fora da transação revertida) para diagnóstico; a entrega seguinte
    * encontra `processing_error` e retoma o processamento com retry_count+1.
    *
-   * A transação é sempre aberta aqui (não aceita `tx` de fora): se o caller
-   * passasse a própria transação, o registro de falha na conexão base
-   * esperaria o lock da row mantido por essa transação — deadlock.
+   * O claim e a confirmação do ledger usam transações curtas. Chamadas ao
+   * provider acontecem entre essas transações para evitar manter locks durante
+   * a rede; falhas são registradas pela conexão base para permitir retry.
    */
-  async handleWebhookEvent(event: NormalizedWebhookEvent): Promise<void> {
-    const process = async (db: Db | DbTx): Promise<void> => {
-      // Claim inside the transaction to ensure atomicity with processing
-      const claimed = await this.claimWebhookEvent(db, event)
-      if (!claimed) return
-
-      await this.applyTenantContext(event, db)
-      await this.dispatchWebhookEvent(event, db)
-      await this.markWebhookProcessed(db, event)
-    }
-
+  async handleWebhookEvent(
+    event: NormalizedWebhookEvent,
+    options?: { readonly onboardingTermsVersion?: string | null },
+  ): Promise<void> {
+    let claimToken: Date | null = null
     try {
-      await this.db.transaction(process)
+      claimToken = await this.db.transaction((db) => this.claimWebhookEvent(db, event))
+      if (!claimToken) return
+
+      // Provider calls happen outside database transactions. Only the claim
+      // and the final local persistence use short transactions.
+      const tenantId = await this.resolveTenantContext(event, this.db)
+      await this.dispatchWebhookEvent(event, tenantId)
+      await this.db.transaction(async (db) => {
+        if (tenantId) {
+          await db.execute(sql`SELECT set_config('app.tenant_id', ${tenantId}, true)`)
+          if (options?.onboardingTermsVersion) {
+            await this.completeOnboardingIfEligibleInTx(tenantId, options.onboardingTermsVersion, db)
+          }
+        }
+        await this.markWebhookProcessed(db, event, claimToken)
+      })
     } catch (error) {
       // Persist the failure on the base connection: the transaction rollback
       // removed the claim, so the upsert re-creates the diagnostic record.
-      await this.markWebhookFailed(this.db, event, error)
+      await this.markWebhookFailed(this.db, event, error, claimToken)
       throw error
     }
   }
@@ -714,7 +912,7 @@ export class SubscriptionService {
    * processando agora. Eventos que falharam (ou cuja reserva ficou órfã por
    * muito tempo) podem ser reivindicados novamente.
    */
-  private async claimWebhookEvent(db: Db | DbTx, event: NormalizedWebhookEvent): Promise<boolean> {
+  private async claimWebhookEvent(db: Db | DbTx, event: NormalizedWebhookEvent): Promise<Date | null> {
     const now = new Date()
 
     const [inserted] = await db
@@ -723,14 +921,14 @@ export class SubscriptionService {
         providerName: event.providerName,
         providerEventId: event.providerEventId,
         eventType: event.type,
-        payload: event.payload ?? {},
+        payload: diagnosticPayload(event.payload ?? {}),
         claimedAt: now,
       })
       .onConflictDoNothing()
       .returning({ id: t.providerWebhookEvent.id })
 
     if (inserted) {
-      return true
+      return now
     }
 
     const [existing] = await db
@@ -740,7 +938,7 @@ export class SubscriptionService {
       .limit(1)
 
     if (!existing || existing.processedAt) {
-      return false
+      return null
     }
 
     // A previous delivery failed: atomically clear the error and claim it.
@@ -761,7 +959,7 @@ export class SubscriptionService {
         )
         .returning({ id: t.providerWebhookEvent.id })
 
-      return retried !== undefined
+      return retried ? now : null
     }
 
     // No error and not completed: assume another delivery is processing it.
@@ -783,7 +981,7 @@ export class SubscriptionService {
       )
       .returning({ id: t.providerWebhookEvent.id })
 
-    return reclaimed !== undefined
+    return reclaimed ? now : null
   }
 
   private webhookEventWhere(event: NormalizedWebhookEvent) {
@@ -793,29 +991,41 @@ export class SubscriptionService {
     )
   }
 
-  private async markWebhookProcessed(db: Db | DbTx, event: NormalizedWebhookEvent): Promise<void> {
+  private async markWebhookProcessed(
+    db: Db | DbTx,
+    event: NormalizedWebhookEvent,
+    claimToken: Date | null,
+  ): Promise<void> {
     await db
       .update(t.providerWebhookEvent)
       .set({ processedAt: new Date(), processingError: null, claimedAt: null })
-      .where(and(this.webhookEventWhere(event), isNull(t.providerWebhookEvent.processedAt)))
+      .where(
+        and(
+          this.webhookEventWhere(event),
+          isNull(t.providerWebhookEvent.processedAt),
+          claimToken
+            ? eq(t.providerWebhookEvent.claimedAt, claimToken)
+            : isNull(t.providerWebhookEvent.claimedAt),
+        ),
+      )
   }
 
   private async markWebhookFailed(
     db: Db | DbTx,
     event: NormalizedWebhookEvent,
     error: unknown,
+    claimToken: Date | null,
   ): Promise<void> {
     const message = error instanceof Error ? error.message : String(error)
-    // Upsert: o rollback da transação de negócio pode ter removido o claim,
-    // então recriamos o registro de diagnóstico. Nunca sobrescreve um evento
-    // já concluído.
+    // Upsert de diagnóstico: o processo pode cair depois do claim e antes da
+    // persistência final. Nunca sobrescreve um evento já concluído.
     await db
       .insert(t.providerWebhookEvent)
       .values({
         providerName: event.providerName,
         providerEventId: event.providerEventId,
         eventType: event.type,
-        payload: event.payload ?? {},
+        payload: diagnosticPayload(event.payload ?? {}),
         processingError: message.slice(0, 4_000),
         claimedAt: null,
       })
@@ -824,11 +1034,13 @@ export class SubscriptionService {
         set: {
           processingError: message.slice(0, 4_000),
           claimedAt: null,
-          // O incremento feito pelo claim foi revertido com a transação;
-          // repõe a contagem para que falhas repetidas não voltem a zero.
-          retryCount: sql`${t.providerWebhookEvent.retryCount} + 1`,
         },
-        where: isNull(t.providerWebhookEvent.processedAt),
+        where: and(
+          isNull(t.providerWebhookEvent.processedAt),
+          claimToken
+            ? eq(t.providerWebhookEvent.claimedAt, claimToken)
+            : isNull(t.providerWebhookEvent.claimedAt),
+        ),
       })
   }
 
@@ -836,9 +1048,9 @@ export class SubscriptionService {
    * Resolve o tenant a partir do customer do provider (não de dados enviados
    * pelo cliente) e define o contexto usado pelas policies de RLS.
    */
-  private async applyTenantContext(event: NormalizedWebhookEvent, db: Db | DbTx): Promise<void> {
+  private async resolveTenantContext(event: NormalizedWebhookEvent, db: Db | DbTx): Promise<string | null> {
     if (!event.providerCustomerId) {
-      return
+      return null
     }
 
     const tenant = await this.customerService.getTenantByProviderCustomerId(event.providerCustomerId, db)
@@ -849,64 +1061,71 @@ export class SubscriptionService {
       )
     }
 
-    await db.execute(sql`SELECT set_config('app.tenant_id', ${tenant.tenantId}, true)`)
+    return tenant.tenantId
   }
 
-  private async dispatchWebhookEvent(event: NormalizedWebhookEvent, db: Db | DbTx): Promise<void> {
+  private async dispatchWebhookEvent(event: NormalizedWebhookEvent, tenantId: string | null): Promise<void> {
     switch (event.type) {
       case 'subscription.created':
       case 'subscription.updated':
-        if (event.providerSubscriptionId && event.providerName) {
-          await this.syncSubscription(event.providerSubscriptionId, event.providerName, db)
+        if (event.providerSubscriptionId && event.providerName && tenantId) {
+          await this.syncSubscription(event.providerSubscriptionId, event.providerName, tenantId)
         }
         break
 
       case 'subscription.canceled':
-        if (event.providerSubscriptionId) {
-          await this.handleSubscriptionCanceled(event.providerSubscriptionId, db)
+        if (event.providerSubscriptionId && tenantId) {
+          await withTenant(this.db, tenantId, (db) =>
+            this.handleSubscriptionCanceled(event.providerSubscriptionId!, db),
+          )
         }
         break
 
       case 'subscription.trial_will_end':
-        if (event.providerSubscriptionId) {
-          await this.handleTrialWillEnd(event.providerSubscriptionId, event.providerName, db)
+        if (event.providerSubscriptionId && event.providerName && tenantId) {
+          await this.syncSubscription(event.providerSubscriptionId, event.providerName, tenantId)
         }
         break
 
       case 'invoice.created':
       case 'invoice.finalized':
         if (event.providerInvoiceId && event.providerName) {
-          await this.invoiceService.syncInvoice(event.providerInvoiceId, event.providerName, db)
+          await this.invoiceService.syncInvoice(event.providerInvoiceId, event.providerName)
         }
         break
 
       case 'invoice.paid':
         if (event.providerInvoiceId && event.providerName) {
-          await this.invoiceService.syncInvoice(event.providerInvoiceId, event.providerName, db)
+          await this.invoiceService.syncInvoice(event.providerInvoiceId, event.providerName)
         }
         break
 
       case 'invoice.payment_failed':
         if (event.providerInvoiceId && event.providerName) {
-          await this.invoiceService.syncInvoice(event.providerInvoiceId, event.providerName, db)
+          await this.invoiceService.syncInvoice(event.providerInvoiceId, event.providerName)
         }
         break
 
       case 'payment_intent.succeeded':
         if (event.providerPaymentId && event.providerName) {
-          await this.invoiceService.syncPayment(event.providerPaymentId, event.providerName, db)
+          await this.invoiceService.syncPayment(event.providerPaymentId, event.providerName)
         }
         break
 
       case 'payment_intent.payment_failed':
+      case 'payment_intent.processing':
+      case 'payment_intent.requires_action':
+      case 'payment_intent.requires_confirmation':
         if (event.providerPaymentId && event.providerName) {
-          await this.invoiceService.syncPayment(event.providerPaymentId, event.providerName, db)
+          await this.invoiceService.syncPayment(event.providerPaymentId, event.providerName)
         }
         break
 
       case 'payment_method.attached':
-        if (event.providerCustomerId) {
-          await this.handlePaymentMethodAttached(event.providerCustomerId, event.providerPaymentMethodId, db)
+        if (event.providerCustomerId && tenantId) {
+          await withTenant(this.db, tenantId, (db) =>
+            this.handlePaymentMethodAttached(event.providerCustomerId!, event.providerPaymentMethodId, db),
+          )
         }
         break
     }
@@ -919,18 +1138,35 @@ export class SubscriptionService {
   private async syncSubscription(
     providerSubscriptionId: string,
     providerName: string,
-    db: Db | DbTx,
+    tenantId: string,
   ): Promise<void> {
     const provider = this.providerRegistry.get(providerName)
     const providerSub = await provider.getSubscription(providerSubscriptionId)
+    await withTenant(this.db, tenantId, (db) =>
+      this.persistProviderSubscription(providerSubscriptionId, providerSub, db),
+    )
+  }
 
+  private async persistProviderSubscription(
+    providerSubscriptionId: string,
+    providerSub: Awaited<ReturnType<BillingProvider['getSubscription']>>,
+    db: Db | DbTx,
+    expectedUpdatedAt?: Date,
+  ): Promise<boolean> {
     if (!providerSub) {
-      // Subscription não existe mais no provider - marca como cancelada
-      await db
+      const updated = await db
         .update(t.tenantSubscription)
         .set({ status: 'canceled', canceledAt: new Date() })
-        .where(eq(t.tenantSubscription.providerSubscriptionId, providerSubscriptionId))
-      return
+        .where(
+          and(
+            eq(t.tenantSubscription.providerSubscriptionId, providerSubscriptionId),
+            expectedUpdatedAt
+              ? sql`date_trunc('milliseconds', ${t.tenantSubscription.updatedAt}) = ${expectedUpdatedAt.toISOString()}`
+              : undefined,
+          ),
+        )
+        .returning({ id: t.tenantSubscription.id })
+      return updated.length > 0
     }
 
     // A pausa de cobrança só colapsa o status local quando o ciclo de vida
@@ -959,10 +1195,19 @@ export class SubscriptionService {
       }),
     }
 
-    await db
+    const updated = await db
       .update(t.tenantSubscription)
       .set(updateData)
-      .where(eq(t.tenantSubscription.providerSubscriptionId, providerSubscriptionId))
+      .where(
+        and(
+          eq(t.tenantSubscription.providerSubscriptionId, providerSubscriptionId),
+          expectedUpdatedAt
+            ? sql`date_trunc('milliseconds', ${t.tenantSubscription.updatedAt}) = ${expectedUpdatedAt.toISOString()}`
+            : undefined,
+        ),
+      )
+      .returning({ id: t.tenantSubscription.id })
+    return updated.length > 0
   }
 
   private async handleSubscriptionCanceled(providerSubscriptionId: string, db: Db | DbTx): Promise<void> {
@@ -975,18 +1220,6 @@ export class SubscriptionService {
         pausedAt: null,
       })
       .where(eq(t.tenantSubscription.providerSubscriptionId, providerSubscriptionId))
-  }
-
-  /**
-   * Trial terminando em breve: re-sincroniza a subscription para que o
-   * `trial_end` local continue refletindo o provider.
-   */
-  private async handleTrialWillEnd(
-    providerSubscriptionId: string,
-    providerName: string,
-    db: Db | DbTx,
-  ): Promise<void> {
-    await this.syncSubscription(providerSubscriptionId, providerName, db)
   }
 
   /**

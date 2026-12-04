@@ -108,6 +108,7 @@ const providerSubscription: ProviderSubscription = {
   pauseCollection: null,
   metadata: {},
   items: [],
+  latestInvoiceId: 'inv_test',
 }
 
 /**
@@ -125,6 +126,7 @@ class DeferredProvider {
     idempotencyKey: string
     priceId: string
     trialDays?: number
+    defaultPaymentMethodId?: string
   }> = []
   readonly subscriptions = new Map<string, ProviderSubscription>()
   subscriptionFailure: Error | null = null
@@ -170,6 +172,7 @@ class DeferredProvider {
     idempotencyKey: string
     priceId: string
     trialDays?: number
+    defaultPaymentMethodId?: string
   }): Promise<ProviderSubscription> {
     this.createSubscriptionCalls++
     this.idempotencyKeys.push(input.idempotencyKey)
@@ -177,6 +180,7 @@ class DeferredProvider {
       idempotencyKey: input.idempotencyKey,
       priceId: input.priceId,
       trialDays: input.trialDays,
+      defaultPaymentMethodId: input.defaultPaymentMethodId,
     })
     if (this.deferNextCreate) {
       this.deferNextCreate = false
@@ -195,6 +199,29 @@ class DeferredProvider {
   async getSubscription(id: string): Promise<ProviderSubscription | null> {
     this.getSubscriptionCalls++
     return this.subscriptions.get(id) ?? null
+  }
+
+  updateSubscriptionCalls = 0
+  payInvoiceCalls = 0
+
+  async updateSubscription(id: string, input: { defaultPaymentMethodId?: string }): Promise<void> {
+    this.updateSubscriptionCalls++
+    const subscription = this.subscriptions.get(id)
+    if (subscription) {
+      this.subscriptions.set(id, {
+        ...subscription,
+        defaultPaymentMethodId: input.defaultPaymentMethodId ?? subscription.defaultPaymentMethodId,
+      })
+    }
+  }
+
+  async payInvoice(invoiceId: string, _paymentMethodId?: string): Promise<void> {
+    this.payInvoiceCalls++
+    for (const [id, subscription] of this.subscriptions) {
+      if (subscription.latestInvoiceId === invoiceId) {
+        this.subscriptions.set(id, { ...subscription, status: 'active' })
+      }
+    }
   }
 
   complete() {
@@ -260,6 +287,8 @@ beforeEach(() => {
   provider.resetFailures()
   provider.createSubscriptionCalls = 0
   provider.getSubscriptionCalls = 0
+  provider.updateSubscriptionCalls = 0
+  provider.payInvoiceCalls = 0
   provider.updateCustomerCalls = 0
   provider.attachPaymentMethodCalls = 0
   provider.idempotencyKeys = []
@@ -778,6 +807,78 @@ describe('activateBilling + tenant_plan_assignment', () => {
     await expect(replacePlan(tenantId, assignment.assignment.assignmentId)).rejects.toMatchObject({
       code: 'ASSIGNMENT_LOCKED',
     })
+  })
+
+  it('retry incerto não permite trocar o Payment Method sob a mesma chave', async () => {
+    const tenantId = randomUUID()
+    await pool.db.insert(t.tenant).values({ tenantId, name: 'Tenant PM Congelado' })
+    await assign(tenantId)
+    const idempotencyKey = randomUUID()
+
+    provider.subscriptionFailure = new Error('timeout do provider')
+    await expect(
+      subscriptionService.activateBilling({
+        tenantId,
+        planId: PLAN_ID,
+        billingContact,
+        paymentMethodId: 'pm_first',
+        idempotencyKey,
+      }),
+    ).rejects.toThrow('timeout do provider')
+    provider.resetFailures()
+
+    await expect(
+      subscriptionService.activateBilling({
+        tenantId,
+        planId: PLAN_ID,
+        billingContact,
+        paymentMethodId: 'pm_second',
+        idempotencyKey,
+      }),
+    ).rejects.toMatchObject({ kind: 'validation' })
+
+    expect(provider.createSubscriptionCalls).toBe(1)
+    expect(provider.createInputs[0]).toMatchObject({ defaultPaymentMethodId: 'pm_first' })
+    expect(await operationOf(idempotencyKey)).toMatchObject({
+      status: 'failed',
+      failureClass: 'uncertain',
+      providerPaymentMethodId: 'pm_first',
+    })
+  })
+
+  it('pagamento recusado permite trocar o Payment Method sem criar outra assinatura', async () => {
+    const tenantId = randomUUID()
+    await pool.db.insert(t.tenant).values({ tenantId, name: 'Tenant Pagamento Recusado' })
+    await assign(tenantId)
+    const idempotencyKey = randomUUID()
+
+    const first = await subscriptionService.activateBilling({
+      tenantId,
+      planId: PLAN_ID,
+      billingContact,
+      paymentMethodId: 'pm_first',
+      idempotencyKey,
+    })
+    expect(first.status).toBe('incomplete')
+
+    const retry = await subscriptionService.activateBilling({
+      tenantId,
+      planId: PLAN_ID,
+      billingContact,
+      paymentMethodId: 'pm_second',
+      idempotencyKey,
+    })
+
+    expect(provider.payInvoiceCalls).toBe(1)
+    expect(retry.status).toBe('active')
+    expect(provider.createSubscriptionCalls).toBe(1)
+    expect(provider.updateSubscriptionCalls).toBe(1)
+    expect(provider.payInvoiceCalls).toBe(1)
+    const subscriptions = await pool.db
+      .select()
+      .from(t.tenantSubscription)
+      .where(eq(t.tenantSubscription.tenantId, tenantId))
+    expect(subscriptions).toHaveLength(1)
   })
 
   it('provider não registrado falha a operação em vez de deixá-la em andamento', async () => {

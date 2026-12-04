@@ -9,6 +9,7 @@ import { SubscriptionService } from '@comprova/billing-core'
 export interface BillingServiceDeps {
   readonly db: Db
   readonly providerRegistry: ProviderRegistry
+  readonly termsVersion?: string | null
 }
 
 /** Erro de verificação de assinatura Stripe — HTTP 400, sem retry do Stripe. */
@@ -50,5 +51,7 @@ export const processStripeWebhook = async (
     invoiceService,
   )
 
-  await subscriptionService.handleWebhookEvent(normalizedEvent)
+  await subscriptionService.handleWebhookEvent(normalizedEvent, {
+    onboardingTermsVersion: deps.termsVersion,
+  })
 }

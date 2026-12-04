@@ -18,6 +18,10 @@ dependencies = [
     "Pillow>=10,<12",
     "opencv-python-headless>=4.8,<5",
     "pytesseract>=0.3,<1",
+    # fastapi.telemetry usa _logs.get_logger; o módulo foi deprecado no OTel
+    # 1.46, mas a incompatibilidade observada exige manter a série 1.45.x.
+    "opentelemetry-api>=1.45,<1.46",
+    "opentelemetry-sdk>=1.45,<1.46",
 ]
 
 [project.optional-dependencies]
