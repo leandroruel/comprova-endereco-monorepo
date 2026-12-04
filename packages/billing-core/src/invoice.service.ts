@@ -8,7 +8,7 @@
 import type { ProviderRegistry } from './provider-registry.js'
 import { withTenant, type Db, type DbTx } from '@comprova/db'
 import * as t from '@comprova/db'
-import { eq, and, desc, isNull } from '@comprova/db'
+import { eq, and, desc, isNull, sql } from '@comprova/db'
 import { randomUUID } from 'node:crypto'
 import { CustomerService } from './customer.service.js'
 
@@ -56,6 +56,9 @@ export class InvoiceService {
 
     const tenantId = await this.requireTenantId(providerInvoice.customerId, db)
     const persist = async (scopedDb: Db | DbTx): Promise<t.Invoice | null> => {
+      // Serializa invoice/payment do mesmo tenant para que a ordem dos
+      // webhooks não deixe um payment sem vínculo com a invoice.
+      await scopedDb.execute(sql`SELECT tenant_id FROM tenant WHERE tenant_id = ${tenantId} FOR UPDATE`)
       const localSubscriptionId = providerInvoice.subscriptionId
         ? await this.findSubscriptionIdByProviderId(providerInvoice.subscriptionId, scopedDb)
         : null
@@ -150,6 +153,7 @@ export class InvoiceService {
 
     const tenantId = await this.requireTenantId(providerPayment.customerId, db)
     const persist = async (scopedDb: Db | DbTx): Promise<t.Payment | null> => {
+      await scopedDb.execute(sql`SELECT tenant_id FROM tenant WHERE tenant_id = ${tenantId} FOR UPDATE`)
       const localInvoiceId = providerPayment.invoiceId
         ? await this.findInvoiceIdByProviderId(providerPayment.invoiceId, scopedDb)
         : null

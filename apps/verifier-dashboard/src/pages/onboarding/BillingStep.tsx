@@ -136,23 +136,33 @@ function BillingForm({
     mutationFn: async () => {
       if (!stripe || !elements) throw new Error('O componente seguro de pagamento ainda não está pronto')
       if (!assignment) throw new Error('A organização ainda não possui um plano atribuído')
-      const card = elements.getElement(CardElement)
-      if (!card) throw new Error('Informe um meio de pagamento')
-      const paymentMethod = await stripe.createPaymentMethod({
-        type: 'card',
-        card,
-        billing_details: {
-          name: companyName,
-          email,
-          address: { line1: street, city, state: stateCode, postal_code: zip, country: 'BR' },
-        },
-      })
-      if (paymentMethod.error || !paymentMethod.paymentMethod) {
-        throw new Error(paymentMethod.error?.message ?? 'Não foi possível validar o meio de pagamento')
+      // Retry incerto: reutiliza o PM congelado da primeira tentativa. Criar
+      // outro PM mudaria os parâmetros enviados sob a mesma idempotency key.
+      const frozenPaymentMethodId =
+        state.operation?.status === 'failed' && state.operation.failureClass === 'uncertain'
+          ? state.operation.providerPaymentMethodId
+          : null
+      let paymentMethodId = frozenPaymentMethodId
+      if (!paymentMethodId) {
+        const card = elements.getElement(CardElement)
+        if (!card) throw new Error('Informe um meio de pagamento')
+        const paymentMethod = await stripe.createPaymentMethod({
+          type: 'card',
+          card,
+          billing_details: {
+            name: companyName,
+            email,
+            address: { line1: street, city, state: stateCode, postal_code: zip, country: 'BR' },
+          },
+        })
+        if (paymentMethod.error || !paymentMethod.paymentMethod) {
+          throw new Error(paymentMethod.error?.message ?? 'Não foi possível validar o meio de pagamento')
+        }
+        paymentMethodId = paymentMethod.paymentMethod.id
       }
       return activateBilling(tenantId, {
         expectedAssignmentId: assignment.assignmentId,
-        paymentMethodId: paymentMethod.paymentMethod.id,
+        paymentMethodId,
         idempotencyKey,
         billingContact: {
           email,
@@ -258,7 +268,7 @@ function BillingForm({
                 size="sm"
                 variant="secondary"
                 onClick={() => void confirmExistingPayment()}
-                disabled={confirming || !stripe}
+                disabled={confirming || !stripe || isSubmitting}
               >
                 {confirming ? 'Autenticando…' : 'Autenticar pagamento'}
               </Button>

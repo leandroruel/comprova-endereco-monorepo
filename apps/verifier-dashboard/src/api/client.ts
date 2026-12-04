@@ -506,6 +506,7 @@ export interface VerifierBillingState {
   operation: {
     status: 'in_progress' | 'succeeded' | 'failed'
     failureClass: 'pre_provider' | 'uncertain' | 'persistence' | null
+    providerPaymentMethodId: string | null
     retryable: boolean
   } | null
   subscription: { status: string } | null

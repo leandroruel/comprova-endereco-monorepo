@@ -49,6 +49,7 @@ const BillingState = z.object({
     .object({
       status: z.enum(['in_progress', 'succeeded', 'failed']),
       failureClass: z.enum(['pre_provider', 'uncertain', 'persistence']).nullable(),
+      providerPaymentMethodId: z.string().nullable(),
       retryable: z.boolean(),
     })
     .nullable(),
@@ -162,6 +163,7 @@ const presentState = async (
       ? {
           status: data.operation.status,
           failureClass: data.operation.failureClass,
+          providerPaymentMethodId: data.operation.providerPaymentMethodId,
           retryable: data.operation.status === 'failed' && data.operation.failureClass === 'pre_provider',
         }
       : null,
