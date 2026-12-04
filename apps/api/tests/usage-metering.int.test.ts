@@ -1213,19 +1213,13 @@ describe('usage metering — autenticação por sessão e M2M', () => {
     })
     expect(created.statusCode).toBe(201)
     const tenantId = (created.json() as { tenantId: string }).tenantId
-    // Estas rotas são operacionais: a organização precisa ter o onboarding
-    // concluído, como acontece no fluxo real antes do uso do dashboard.
-    const completed = await app.inject({
-      method: 'POST',
-      url: `/v1/organizations/${tenantId}/onboarding/complete`,
-      headers: {
-        Cookie: `verifier-auth.session_token=${cookie}`,
-        'Content-Type': 'application/json',
-        origin: 'http://verifier.localhost:5174',
-      },
-      body: JSON.stringify({ termsVersion: '1.0.0' }),
-    })
-    expect(completed.statusCode).toBe(200)
+    // Estas rotas são operacionais e este helper testa apenas autenticação.
+    // Simula uma organização cuja conclusão comercial já ocorreu; o endpoint
+    // legado de aceite de termos não deve ser usado para criar esse estado.
+    await adminPool.db
+      .update(t.tenant)
+      .set({ onboardingStatus: 'completed' })
+      .where(eq(t.tenant.tenantId, tenantId))
     return tenantId
   }
 
