@@ -275,3 +275,15 @@ export const CreateAdminOrganizationResponse = z.object({
 
 export type CreateAdminOrganizationBody = z.infer<typeof CreateAdminOrganizationBody>
 export type CreateAdminOrganizationResponse = z.infer<typeof CreateAdminOrganizationResponse>
+
+export const ReissueOwnerInvitationBody = z.object({
+  email: z.string().trim().email().max(320),
+})
+
+export const ReissueOwnerInvitationResponse = z.object({
+  owner: z.object({ email: z.string().email(), state: z.literal('invited') }),
+  invitation: z.object({ token: z.string(), expiresAt: z.iso.datetime() }),
+})
+
+export type ReissueOwnerInvitationBody = z.infer<typeof ReissueOwnerInvitationBody>
+export type ReissueOwnerInvitationResponse = z.infer<typeof ReissueOwnerInvitationResponse>

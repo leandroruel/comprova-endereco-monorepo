@@ -13,6 +13,8 @@ import {
   AdminUsageResponse,
   CreateAdminOrganizationBody,
   CreateAdminOrganizationResponse,
+  ReissueOwnerInvitationBody,
+  ReissueOwnerInvitationResponse,
 } from './admin-organizations.schema.js'
 
 export const registerAdminOrganizationsRoutes = (
@@ -68,6 +70,32 @@ export const registerAdminOrganizationsRoutes = (
       },
     },
     async (request, reply) => controller.detail(request.params.tenantId, reply),
+  )
+
+  app.post(
+    '/admin/organizations/:tenantId/owner-invitation',
+    {
+      preHandler: requireAdmin,
+      schema: {
+        params: AdminTenantParams,
+        body: ReissueOwnerInvitationBody,
+        response: {
+          200: ReissueOwnerInvitationResponse,
+          400: ProblemSchema,
+          404: ProblemSchema,
+          409: ProblemSchema,
+          500: ProblemSchema,
+          503: ProblemSchema,
+        },
+      },
+    },
+    async (request, reply) =>
+      controller.reissueOwnerInvitation(
+        request.params.tenantId,
+        request.body,
+        request.sessionUser!.id,
+        reply,
+      ),
   )
 
   app.get(

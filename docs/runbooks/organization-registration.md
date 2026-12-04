@@ -35,6 +35,18 @@ O token aparece apenas na resposta do cadastro e na tela de resultado. No banco 
 - E-mail com múltiplas contas Verifier normalizadas → `409 OWNER_AMBIGUOUS`.
 - Sem `DATABASE_ADMIN_URL` → `503 ADMIN_DATABASE_UNAVAILABLE`.
 
+## Reemissão do convite do owner
+
+`POST /v1/admin/organizations/:tenantId/owner-invitation` (admin/superadmin), body `{ "email": "maria@empresa.com" }`.
+
+Só funciona quando a organização não possui owner vinculado. Emite um novo token e remove convites owner ainda não aceitos, invalidando o token anterior. Retorna `200 { owner, invitation }` e registra `organization_invitation.reissued` na auditoria. Se já existe owner, retorna `409 OWNER_ALREADY_ASSIGNED`; se a organização não existe, `404 ORGANIZATION_NOT_FOUND`.
+
 ## Falhas
 
-Se o cadastro retornar erro, não é necessário compensar manualmente: a transação foi revertida. Repetir após corrigir a causa. Se retornar `201`, mas o responsável não receber o token, usar o fluxo existente de convites da organização; o token original não pode ser recuperado.
+Erros de validação/domínio (`400`, `404`, `409`) confirmam que a transação foi revertida: corrigir a causa e repetir o cadastro.
+
+Em timeout, desconexão ou erro de gateway, o servidor pode ter commitado sem o admin receber o `201`. **Antes de repetir**, consultar `GET /v1/admin/organizations` ou o detalhe pelo nome/documento:
+
+- Se a organização não existir, repetir o cadastro.
+- Se existir e o owner estiver `invited`, não repetir: reemitir o convite pelo endpoint acima. O token original não pode ser recuperado.
+- Se existir com owner `member`, o acesso já está vinculado; não há convite a recuperar.

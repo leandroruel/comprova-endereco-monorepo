@@ -10,6 +10,7 @@ import type {
   AdminOrganizationsQuery,
   AdminUsagePeriodQuery,
   CreateAdminOrganizationBody,
+  ReissueOwnerInvitationBody,
 } from './admin-organizations.schema.js'
 
 const notFound = (reply: FastifyReply) =>
@@ -30,6 +31,16 @@ const unavailable = (reply: FastifyReply) =>
       ),
     )
 
+const registrationProblem = (error: unknown, reply: FastifyReply): FastifyReply | null => {
+  if (error instanceof AdminOrganizationRegistrationError || error instanceof PlanAssignmentError) {
+    return reply
+      .code(error.status)
+      .type(PROBLEM_CONTENT_TYPE)
+      .send(problem(error.status, error.code, error.message))
+  }
+  return null
+}
+
 export const makeAdminOrganizationsController = (deps: Partial<AdminOrganizationsDeps>) => {
   const service =
     deps.adminDb === undefined
@@ -46,18 +57,24 @@ export const makeAdminOrganizationsController = (deps: Partial<AdminOrganization
       try {
         return reply.code(201).send(await service.create(body, adminUserId))
       } catch (error) {
-        if (error instanceof AdminOrganizationRegistrationError) {
-          return reply
-            .code(error.status)
-            .type(PROBLEM_CONTENT_TYPE)
-            .send(problem(error.status, error.code, error.message))
-        }
-        if (error instanceof PlanAssignmentError) {
-          return reply
-            .code(error.status)
-            .type(PROBLEM_CONTENT_TYPE)
-            .send(problem(error.status, error.code, error.message))
-        }
+        const mapped = registrationProblem(error, reply)
+        if (mapped) return mapped
+        throw error
+      }
+    },
+
+    reissueOwnerInvitation: async (
+      tenantId: string,
+      body: ReissueOwnerInvitationBody,
+      adminUserId: string,
+      reply: FastifyReply,
+    ) => {
+      if (service === null) return unavailable(reply)
+      try {
+        return reply.send(await service.reissueOwnerInvitation(tenantId, body.email, adminUserId))
+      } catch (error) {
+        const mapped = registrationProblem(error, reply)
+        if (mapped) return mapped
         throw error
       }
     },

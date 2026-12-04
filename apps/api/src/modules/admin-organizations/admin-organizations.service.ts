@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { and, eq, sql, SOFT_THRESHOLD_PERCENT } from '@comprova/db'
+import { and, eq, isNull, sql, SOFT_THRESHOLD_PERCENT } from '@comprova/db'
 import * as t from '@comprova/db'
 import type { Db } from '@comprova/db'
 import { makeAssignmentService } from '@comprova/billing-core'
@@ -16,6 +16,7 @@ import type {
   AdminSubscription,
   CreateAdminOrganizationBody,
   CreateAdminOrganizationResponse,
+  ReissueOwnerInvitationResponse,
 } from './admin-organizations.schema.js'
 
 export interface AdminOrganizationsDeps {
@@ -626,6 +627,76 @@ export const makeAdminOrganizationsService = ({
       assignment: presentPlanAssignment(assignment),
       invitation: ownerUser ? null : { token, expiresAt: expiresAt.toISOString() },
     }
+  },
+
+  reissueOwnerInvitation: async (
+    tenantId: string,
+    emailInput: string,
+    adminUserId: string,
+  ): Promise<ReissueOwnerInvitationResponse> => {
+    const email = emailInput.trim().toLowerCase()
+    const token = randomUUID()
+    const expiresAt = new Date(Date.now() + OWNER_INVITATION_DAYS * 24 * 60 * 60 * 1000)
+
+    return adminDb.transaction(async (tx) => {
+      const [organization] = await tx
+        .select({ tenantId: t.tenant.tenantId })
+        .from(t.tenant)
+        .where(eq(t.tenant.tenantId, tenantId))
+        .limit(1)
+      if (!organization) {
+        throw new AdminOrganizationRegistrationError(
+          404,
+          'ORGANIZATION_NOT_FOUND',
+          'Organização não encontrada',
+        )
+      }
+      const owners = await tx
+        .select({ userId: t.organizationMember.userId })
+        .from(t.organizationMember)
+        .where(and(eq(t.organizationMember.tenantId, tenantId), eq(t.organizationMember.role, 'owner')))
+        .limit(1)
+      if (owners.length > 0) {
+        throw new AdminOrganizationRegistrationError(
+          409,
+          'OWNER_ALREADY_ASSIGNED',
+          'A organização já possui um owner vinculado',
+        )
+      }
+
+      // Substitui convites owner pendentes: o token anterior deixa de ser
+      // aceito, evitando múltiplos tokens válidos para o mesmo papel.
+      await tx
+        .delete(t.organizationInvitation)
+        .where(
+          and(
+            eq(t.organizationInvitation.tenantId, tenantId),
+            eq(t.organizationInvitation.role, 'owner'),
+            isNull(t.organizationInvitation.acceptedAt),
+          ),
+        )
+      await tx.insert(t.organizationInvitation).values({
+        organizationInvitationId: randomUUID(),
+        tenantId,
+        email,
+        tokenHash: hashInviteToken(token),
+        role: 'owner',
+        expiresAt,
+      })
+      await tx.insert(t.auditLog).values({
+        tenantId,
+        actor: adminUserId,
+        action: 'organization_invitation.reissued',
+        targetType: 'organization',
+        targetId: tenantId,
+        details: { email },
+      })
+
+      return {
+        owner: { email, state: 'invited' as const },
+        invitation: { token, expiresAt: expiresAt.toISOString() },
+      }
+    })
   },
 
   list: (query: AdminOrganizationsQuery) => listOrganizations(adminDb, query),

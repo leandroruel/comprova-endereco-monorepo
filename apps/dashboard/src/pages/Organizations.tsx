@@ -8,10 +8,10 @@ import {
   createAdminOrganization,
   getAdminOrganizations,
   getPlans,
-  getTermsVersion,
   type AdminOrganizationListItemDto,
   type AdminSubscriptionStatus,
   type CreateAdminOrganizationResponse,
+  type PlanDto,
 } from '@/api/client'
 import { DataGrid, type DataGridColumn } from '@/components/application/data-grid/data-grid'
 import { Badge } from '@/components/base/badges/badge'
@@ -51,6 +51,13 @@ const formatDate = (value: string): string =>
 
 const formatMoney = (micros: number, currency: string): string =>
   new Intl.NumberFormat('pt-BR', { style: 'currency', currency }).format(micros / 1_000_000)
+
+const formatInterval = (interval: string, intervalCount: number): string => {
+  const singular = interval === 'month' ? 'mês' : interval === 'year' ? 'ano' : interval
+  if (intervalCount === 1) return singular
+  const plural = interval === 'month' ? 'meses' : interval === 'year' ? 'anos' : singular
+  return `${intervalCount} ${plural}`
+}
 
 function StatusBadge({ status }: { readonly status: string }) {
   return (
@@ -111,6 +118,7 @@ export default function OrganizationsPage({
   const [ownerName, setOwnerName] = useState('')
   const [ownerEmail, setOwnerEmail] = useState('')
   const [createPlanId, setCreatePlanId] = useState('')
+  const [reviewPlan, setReviewPlan] = useState<PlanDto | null>(null)
 
   const query = useQuery({
     queryKey: [
@@ -138,7 +146,6 @@ export default function OrganizationsPage({
   })
 
   const plansQuery = useQuery({ queryKey: ['plans'], queryFn: getPlans })
-  const termsQuery = useQuery({ queryKey: ['terms-version'], queryFn: getTermsVersion })
   const organizations = useMemo<OrganizationRow[]>(
     () =>
       (query.data?.organizations ?? []).map((organization) => ({
@@ -154,6 +161,7 @@ export default function OrganizationsPage({
     (plan) => plan.isActive && plan.status === 'active',
   )
   const selectedPlan = availablePlans.find((plan) => plan.id === createPlanId)
+  const reviewPlanActive = reviewPlan !== null && availablePlans.some((plan) => plan.id === reviewPlan.id)
 
   const resetCreate = () => {
     setCreateStep('form')
@@ -166,6 +174,7 @@ export default function OrganizationsPage({
     setOwnerName('')
     setOwnerEmail('')
     setCreatePlanId('')
+    setReviewPlan(null)
   }
   const openCreate = () => {
     resetCreate()
@@ -413,6 +422,9 @@ export default function OrganizationsPage({
       <Modal
         isOpen={createOpen}
         onOpenChange={(open) => {
+          // Não permite fechar durante o POST: o token do convite é exibido
+          // apenas uma vez, no resultado retornado pelo servidor.
+          if (createMutation.isPending) return
           setCreateOpen(open)
           if (!open) resetCreate()
         }}
@@ -449,10 +461,7 @@ export default function OrganizationsPage({
                       setCreateError('Selecione um plano comercial ativo.')
                       return
                     }
-                    if (!termsQuery.data?.version) {
-                      setCreateError('Versão dos termos não disponível. Tente novamente mais tarde.')
-                      return
-                    }
+                    setReviewPlan(selectedPlan)
                     setCreateStep('review')
                   }}
                   className="flex flex-col gap-4"
@@ -477,7 +486,9 @@ export default function OrganizationsPage({
                     onChange={setDocument}
                   />
                   <Input label="Região de dados" value={dataRegion} onChange={setDataRegion} />
-                  <Input label="Versão dos termos" value={termsQuery.data?.version ?? '—'} isDisabled />
+                  <p className="text-caption-1-semibold text-text-tertiary">
+                    A versão dos termos vigente na configuração do servidor será registrada no cadastro.
+                  </p>
                   <Input
                     label="Nome do responsável"
                     placeholder="Ex: Maria Silva"
@@ -492,25 +503,46 @@ export default function OrganizationsPage({
                     isRequired
                     onChange={setOwnerEmail}
                   />
-                  <Select
-                    label="Plano comercial"
-                    placeholder="Selecione um plano ativo"
-                    selectedKey={createPlanId}
-                    onSelectionChange={(key) => setCreatePlanId(String(key ?? ''))}
-                  >
-                    {availablePlans.map((plan) => (
-                      <SelectItem key={plan.id} id={plan.id} textValue={plan.name}>
-                        {plan.name}
-                      </SelectItem>
-                    ))}
-                  </Select>
+                  {plansQuery.isPending ? (
+                    <div className="flex items-center gap-2 text-body-regular text-text-secondary">
+                      <Spinner /> Carregando planos…
+                    </div>
+                  ) : plansQuery.isError ? (
+                    <div className="flex flex-col items-start gap-2 rounded-xl border border-border-button-default p-3">
+                      <p className="text-caption-1-semibold text-text-error-primary" role="alert">
+                        Não foi possível carregar os planos: {plansQuery.error.message}
+                      </p>
+                      <Button
+                        type="button"
+                        size="small"
+                        variant="secondary"
+                        leadingIcon={RiRefreshLine}
+                        onClick={() => void plansQuery.refetch()}
+                      >
+                        Tentar novamente
+                      </Button>
+                    </div>
+                  ) : availablePlans.length === 0 ? (
+                    <p className="text-body-regular text-text-secondary">Nenhum plano ativo disponível.</p>
+                  ) : (
+                    <Select
+                      label="Plano comercial"
+                      placeholder="Selecione um plano ativo"
+                      selectedKey={createPlanId}
+                      onSelectionChange={(key) => setCreatePlanId(String(key ?? ''))}
+                    >
+                      {availablePlans.map((plan) => (
+                        <SelectItem key={plan.id} id={plan.id} textValue={plan.name}>
+                          {plan.name}
+                        </SelectItem>
+                      ))}
+                    </Select>
+                  )}
                   {selectedPlan ? (
                     <p className="rounded-xl bg-background-secondary-default p-3 text-body-regular text-text-secondary">
                       {formatMoney(selectedPlan.monthlyPriceMicros, selectedPlan.currency)} /{' '}
-                      {selectedPlan.intervalCount === 1
-                        ? selectedPlan.interval
-                        : `${selectedPlan.intervalCount} ${selectedPlan.interval}`}{' '}
-                      · {selectedPlan.includedValidations.toLocaleString('pt-BR')} validações incluídas.
+                      {formatInterval(selectedPlan.interval, selectedPlan.intervalCount)} ·{' '}
+                      {selectedPlan.includedValidations.toLocaleString('pt-BR')} validações incluídas.
                     </p>
                   ) : null}
                   {createError !== null && (
@@ -527,7 +559,7 @@ export default function OrganizationsPage({
                     </Button>
                   </ModalFooter>
                 </form>
-              ) : createStep === 'review' && selectedPlan ? (
+              ) : createStep === 'review' && reviewPlan ? (
                 <div className="flex flex-col gap-4">
                   <dl className="grid grid-cols-1 gap-3 rounded-xl bg-background-secondary-default p-4 sm:grid-cols-2">
                     <div>
@@ -535,8 +567,18 @@ export default function OrganizationsPage({
                       <dd className="text-body-regular text-text-primary">{name.trim()}</dd>
                     </div>
                     <div>
+                      <dt className="text-caption-1-semibold text-text-tertiary">Nome legal</dt>
+                      <dd className="text-body-regular text-text-primary">{legalName.trim() || '—'}</dd>
+                    </div>
+                    <div>
                       <dt className="text-caption-1-semibold text-text-tertiary">Documento</dt>
                       <dd className="text-body-regular text-text-primary">{document.trim() || '—'}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-caption-1-semibold text-text-tertiary">Região de dados</dt>
+                      <dd className="text-body-regular text-text-primary">
+                        {dataRegion.trim() || 'sa-east-1'}
+                      </dd>
                     </div>
                     <div>
                       <dt className="text-caption-1-semibold text-text-tertiary">Responsável</dt>
@@ -548,7 +590,7 @@ export default function OrganizationsPage({
                     </div>
                     <div>
                       <dt className="text-caption-1-semibold text-text-tertiary">Plano atribuído</dt>
-                      <dd className="text-body-regular text-text-primary">{selectedPlan.name}</dd>
+                      <dd className="text-body-regular text-text-primary">{reviewPlan.name}</dd>
                     </div>
                     <div>
                       <dt className="text-caption-1-semibold text-text-tertiary">Estado inicial</dt>
@@ -557,6 +599,15 @@ export default function OrganizationsPage({
                       </dd>
                     </div>
                   </dl>
+                  {!reviewPlanActive ? (
+                    <p
+                      className="rounded-xl border border-border-error-default p-3 text-body-regular text-text-error-primary"
+                      role="alert"
+                    >
+                      O plano selecionado não está mais ativo no catálogo. Volte e escolha outro plano antes
+                      de confirmar.
+                    </p>
+                  ) : null}
                   <p className="text-body-regular text-text-secondary">
                     Se o responsável ainda não tiver conta no Verifier, o cadastro gerará um convite de owner
                     para ativação por canal externo.
@@ -585,7 +636,7 @@ export default function OrganizationsPage({
                         setCreateError(null)
                         createMutation.mutate()
                       }}
-                      disabled={createMutation.isPending}
+                      disabled={createMutation.isPending || !reviewPlanActive}
                     >
                       {createMutation.isPending ? 'Cadastrando…' : 'Confirmar cadastro'}
                     </Button>

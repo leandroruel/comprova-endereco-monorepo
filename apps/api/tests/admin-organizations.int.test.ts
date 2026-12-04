@@ -632,4 +632,44 @@ describe('Admin organization registration', () => {
     `)
     expect(invitations).toHaveLength(0)
   })
+
+  it('reemite convite owner sem owner vinculado e invalida o token anterior', async () => {
+    const email = `reissue-${Date.now()}@exemplo.com`
+    const created = await adminPost('/v1/admin/organizations', registrationBody('Empresa Reemissão', email))
+    expect(created.statusCode).toBe(201)
+    const createdBody = created.json() as {
+      organization: { tenantId: string }
+      invitation: { token: string }
+    }
+    const tenantId = createdBody.organization.tenantId
+
+    const reissued = await adminPost(`/v1/admin/organizations/${tenantId}/owner-invitation`, { email })
+    expect(reissued.statusCode).toBe(200)
+    const body = reissued.json() as { invitation: { token: string }; owner: { state: string } }
+    expect(body.owner.state).toBe('invited')
+    expect(body.invitation.token).not.toBe(createdBody.invitation.token)
+
+    const invitations = await adminPool.db.execute<{ token_hash: string }>(sql`
+      SELECT token_hash FROM organization_invitation WHERE tenant_id = ${tenantId} AND accepted_at IS NULL
+    `)
+    expect(invitations).toHaveLength(1)
+    const audits = await adminPool.db.execute(sql`
+      SELECT action FROM audit_log WHERE tenant_id = ${tenantId} AND action = 'organization_invitation.reissued'
+    `)
+    expect(audits).toHaveLength(1)
+  })
+
+  it('não reemite convite quando já existe owner ou a organização não existe', async () => {
+    const existingOwner = await adminPost(`/v1/admin/organizations/${ORG_A}/owner-invitation`, {
+      email: 'outro@exemplo.com',
+    })
+    expect(existingOwner.statusCode).toBe(409)
+    expect(existingOwner.json()).toMatchObject({ code: 'OWNER_ALREADY_ASSIGNED' })
+
+    const missing = await adminPost(`/v1/admin/organizations/${randomUUID()}/owner-invitation`, {
+      email: 'outro@exemplo.com',
+    })
+    expect(missing.statusCode).toBe(404)
+    expect(missing.json()).toMatchObject({ code: 'ORGANIZATION_NOT_FOUND' })
+  })
 })

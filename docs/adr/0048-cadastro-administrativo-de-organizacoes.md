@@ -24,6 +24,8 @@ O cadastro de organizações era self-service no Verifier (`POST /v1/organizatio
 
 Limitação: o convite não comprova posse da caixa de e-mail, pois o Verifier não exige verificação de e-mail. Envio de e-mail permanece fora de escopo.
 
+Se o `201` se perder, `POST /v1/admin/organizations/:tenantId/owner-invitation` permite ao admin reemitir o convite enquanto não houver owner vinculado, invalidando convites owner pendentes e registrando auditoria.
+
 ### 3. Cadastro atômico
 
 Tenant, membership ou convite, atribuição de plano e auditoria são persistidos em uma única transação no pool administrativo. `AssignmentService.assignPlan` aceita uma transação externa opcional, preservando seu comportamento anterior quando chamado sem ela. Plano inexistente/inativo ou qualquer falha aborta tudo: não há organização parcialmente cadastrada.

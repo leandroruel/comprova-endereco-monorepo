@@ -281,6 +281,31 @@ describe('OrganizationsPage', () => {
     expect(requests().some((request) => request.method === 'POST')).toBe(false)
   })
 
+  it('exibe erro do catálogo de planos com retry próprio', async () => {
+    let planCalls = 0
+    mockFetch(({ method, path }) => {
+      if (method === 'GET' && path === '/v1/plans') {
+        planCalls += 1
+        return planCalls === 1
+          ? jsonResponse({ code: 'CATALOG_ERROR', title: 'Catálogo indisponível' }, 500)
+          : jsonResponse({ plans: [makePlan()] })
+      }
+      return commonRoutes(listResponse([]))({ method, path })
+    })
+
+    await renderPage()
+    await expect.element(page.getByText('Nenhuma organização encontrada')).toBeVisible()
+    await page.getByRole('button', { name: 'Nova organização' }).click()
+    await expect
+      .element(page.getByRole('alert'))
+      .toHaveTextContent('Não foi possível carregar os planos: Catálogo indisponível')
+
+    await page.getByRole('button', { name: 'Tentar novamente' }).click()
+    await expect
+      .element(page.getByRole('button', { name: /Plano comercial|Selecione um plano ativo/ }))
+      .toBeVisible()
+  })
+
   it('mantém a revisão aberta e exibe erro do backend', async () => {
     mockFetch(({ method, path }) => {
       if (method === 'POST' && path === '/v1/admin/organizations') {
