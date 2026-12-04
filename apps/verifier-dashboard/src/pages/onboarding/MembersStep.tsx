@@ -44,6 +44,7 @@ export function MembersStep({
     },
     onError: (cause: Error) => setError(cause.message),
   })
+  const invitePending = pending || inviteMutation.isPending
 
   return (
     <div className="space-y-4">
@@ -80,6 +81,7 @@ export function MembersStep({
             noValidate
             onSubmit={(event) => {
               event.preventDefault()
+              if (invitePending) return
               if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
                 setError('Informe um e-mail válido para o convite.')
                 return
@@ -105,7 +107,7 @@ export function MembersStep({
                 <option value="member">member</option>
                 <option value="admin">admin</option>
               </select>
-              <Button type="submit" variant="secondary" disabled={inviteMutation.isPending}>
+              <Button type="submit" variant="secondary" disabled={invitePending}>
                 {inviteMutation.isPending ? 'Convidando…' : 'Convidar'}
               </Button>
             </div>
@@ -155,15 +157,10 @@ export function MembersStep({
           </div>
 
           <div className="flex gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              onClick={onBack}
-              disabled={pending || inviteMutation.isPending}
-            >
+            <Button type="button" variant="outline" onClick={onBack} disabled={invitePending}>
               Voltar
             </Button>
-            <Button type="button" onClick={onContinue} disabled={pending || inviteMutation.isPending}>
+            <Button type="button" onClick={onContinue} disabled={invitePending}>
               Revisar informações
             </Button>
           </div>

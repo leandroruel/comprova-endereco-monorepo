@@ -76,7 +76,7 @@ export function ReviewStep({
 }) {
   const { organization, members, invitations, assignment, subscription } = state
   const queryClient = useQueryClient()
-  const [termsChecked, setTermsChecked] = useState(false)
+  const [checkedTermsVersion, setCheckedTermsVersion] = useState<string | null>(null)
   const termsQuery = useQuery({
     queryKey: ['terms-version'],
     queryFn: getTermsVersion,
@@ -96,7 +96,7 @@ export function ReviewStep({
       return completeOnboarding(organization.tenantId, currentTermsVersion)
     },
     onSuccess: () => {
-      setTermsChecked(false)
+      setCheckedTermsVersion(null)
       void queryClient.invalidateQueries({ queryKey: ['onboarding', organization.tenantId] })
     },
   })
@@ -170,8 +170,10 @@ export function ReviewStep({
                 <label className="flex items-start gap-3 text-sm">
                   <input
                     type="checkbox"
-                    checked={termsChecked}
-                    onChange={(event) => setTermsChecked(event.target.checked)}
+                    checked={checkedTermsVersion === currentTermsVersion}
+                    onChange={(event) =>
+                      setCheckedTermsVersion(event.target.checked ? currentTermsVersion : null)
+                    }
                     disabled={termsPending}
                   />
                   <span>Li e concordo com os termos e políticas aplicáveis.</span>
@@ -180,7 +182,7 @@ export function ReviewStep({
                   type="button"
                   variant="outline"
                   onClick={() => acceptTerms.mutate()}
-                  disabled={!termsChecked || termsPending}
+                  disabled={checkedTermsVersion !== currentTermsVersion || termsPending}
                 >
                   {acceptTerms.isPending ? 'Registrando…' : 'Registrar aceite dos termos'}
                 </Button>

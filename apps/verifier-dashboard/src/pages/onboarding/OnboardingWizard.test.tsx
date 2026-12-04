@@ -16,6 +16,8 @@ let configuredTermsVersion: string
 let organizationTermsVersion: string
 let hasAssignment: boolean
 let requests: Array<{ method: string; path: string; body?: unknown }>
+let deferStepAdvance = false
+let releaseStepAdvance: (() => void) | null = null
 
 const assignment = {
   planId: 'plan-1',
@@ -85,6 +87,11 @@ const mockWizardFetch = () =>
       }
       if (method === 'POST' && url.endsWith('/onboarding/step')) {
         step = (body as { step: OnboardingStep }).step
+        if (deferStepAdvance) {
+          await new Promise<void>((resolve) => {
+            releaseStepAdvance = resolve
+          })
+        }
         return json(state().organization)
       }
       if (method === 'POST' && url.endsWith('/onboarding/complete')) {
@@ -106,11 +113,13 @@ const renderWizard = (onComplete = vi.fn()) => {
       <OnboardingWizard tenantId="org-1" onComplete={onComplete} />
     </QueryClientProvider>,
   )
-  return onComplete
+  return { onComplete, queryClient }
 }
 
 afterEach(() => {
   vi.unstubAllGlobals()
+  deferStepAdvance = false
+  releaseStepAdvance = null
 })
 
 describe('OnboardingWizard', () => {
@@ -125,7 +134,7 @@ describe('OnboardingWizard', () => {
     requests = []
     mockWizardFetch()
 
-    const onComplete = renderWizard()
+    const { onComplete } = renderWizard()
     await expect.element(page.getByLabelText('Nome fantasia')).toHaveValue('Empresa Wizard')
     await page.getByRole('button', { name: 'Salvar e continuar' }).click()
 
@@ -191,6 +200,31 @@ describe('OnboardingWizard', () => {
     await expect.element(page.getByText('Termos da versão 1.0.0 já aceitos.')).toBeVisible()
   })
 
+  it('bloqueia convite enquanto a navegação para a próxima etapa está pendente', async () => {
+    step = 'members'
+    websiteUrl = 'https://empresa.test'
+    organizationName = 'Empresa com Navegação Pendente'
+    termsAcceptedAt = null
+    configuredTermsVersion = '1.0.0'
+    organizationTermsVersion = '1.0.0'
+    hasAssignment = true
+    requests = []
+    deferStepAdvance = true
+    mockWizardFetch()
+
+    renderWizard()
+    await expect.element(page.getByText('Convites pendentes')).toBeVisible()
+    await page.getByRole('button', { name: 'Revisar informações' }).click()
+
+    await expect.element(page.getByRole('button', { name: 'Revisar informações' })).toBeDisabled()
+    await expect.element(page.getByRole('button', { name: 'Convidar' })).toBeDisabled()
+    page.getByRole('button', { name: 'Convidar' }).element().closest('form')?.requestSubmit()
+    expect(requests.some((request) => request.path.endsWith('/invitations'))).toBe(false)
+
+    releaseStepAdvance?.()
+    await expect.element(page.getByText('Revisão das informações')).toBeVisible()
+  })
+
   it('solicita novo aceite quando a versão dos termos muda', async () => {
     step = 'review'
     websiteUrl = 'https://empresa.test'
@@ -208,6 +242,30 @@ describe('OnboardingWizard', () => {
     await expect
       .element(page.getByLabelText('Li e concordo com os termos e políticas aplicáveis.'))
       .toBeVisible()
+  })
+
+  it('desabilita o aceite se a versão mudar depois da marcação', async () => {
+    step = 'review'
+    websiteUrl = 'https://empresa.test'
+    organizationName = 'Empresa com Versão Atualizada'
+    termsAcceptedAt = null
+    configuredTermsVersion = '1.0.0'
+    organizationTermsVersion = '1.0.0'
+    hasAssignment = true
+    requests = []
+    mockWizardFetch()
+
+    const { queryClient } = renderWizard()
+    const termsCheckbox = page.getByLabelText('Li e concordo com os termos e políticas aplicáveis.')
+    await termsCheckbox.click()
+
+    configuredTermsVersion = '2.0.0'
+    await queryClient.invalidateQueries({ queryKey: ['terms-version'] })
+
+    await expect.element(page.getByText(/Versão 2\.0\.0/)).toBeVisible()
+    await expect.element(termsCheckbox).not.toBeChecked()
+    await expect.element(page.getByRole('button', { name: 'Registrar aceite dos termos' })).toBeDisabled()
+    expect(requests.some((request) => request.path.includes('/onboarding/complete'))).toBe(false)
   })
 
   it('permite aceitar termos sem plano, mas bloqueia a progressão comercial', async () => {
