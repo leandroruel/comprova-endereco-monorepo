@@ -780,7 +780,7 @@ export const makeOrganizationsService = (deps: OrganizationsServiceDeps) => {
       if (!organization) throw new Error('organization not found')
 
       const assignmentService = makeAssignmentService({ db })
-      const [active, members, invitations, subscriptions] = await Promise.all([
+      const [active, members, subscriptions] = await Promise.all([
         assignmentService.getActiveAssignment(tenantId, tx),
         tx
           .select({
@@ -793,19 +793,27 @@ export const makeOrganizationsService = (deps: OrganizationsServiceDeps) => {
           .where(eq(t.organizationMember.tenantId, tenantId))
           .orderBy(t.organizationMember.joinedAt),
         tx
-          .select()
-          .from(t.organizationInvitation)
-          .where(
-            and(eq(t.organizationInvitation.tenantId, tenantId), isNull(t.organizationInvitation.acceptedAt)),
-          )
-          .orderBy(desc(t.organizationInvitation.createdAt)),
-        tx
           .select({ status: t.tenantSubscription.status })
           .from(t.tenantSubscription)
           .where(eq(t.tenantSubscription.tenantId, tenantId))
           .orderBy(desc(t.tenantSubscription.createdAt))
           .limit(1),
       ])
+      // Convites pendentes seguem a mesma restrição do endpoint dedicado:
+      // somente owner/admin visualiza e-mails e papéis dos convidados.
+      const invitations =
+        membership.role === 'owner' || membership.role === 'admin'
+          ? await tx
+              .select()
+              .from(t.organizationInvitation)
+              .where(
+                and(
+                  eq(t.organizationInvitation.tenantId, tenantId),
+                  isNull(t.organizationInvitation.acceptedAt),
+                ),
+              )
+              .orderBy(desc(t.organizationInvitation.createdAt))
+          : []
 
       return {
         organization: mapTenantToDto({ ...organization, role: membership.role }),
@@ -867,11 +875,13 @@ export const makeOrganizationsService = (deps: OrganizationsServiceDeps) => {
         }
       }
 
-      await tx
+      const [updated] = await tx
         .update(t.tenant)
         .set({ onboardingStep: step, onboardingUpdatedAt: sql`now()` })
         .where(eq(t.tenant.tenantId, tenantId))
-      return mapTenantToDto({ ...organization, onboardingStep: step, role: 'owner' })
+        .returning()
+      if (!updated) throw new Error('organization not found')
+      return mapTenantToDto({ ...updated, role: 'owner' })
     })
 
   return {

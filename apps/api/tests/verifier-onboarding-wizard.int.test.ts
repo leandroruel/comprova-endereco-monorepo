@@ -37,7 +37,6 @@ const app = await buildApp({
 
 const PLAN_ID = randomUUID()
 const TENANT_ID = randomUUID()
-const WITHOUT_PLAN_TENANT_ID = randomUUID()
 const PASSWORD = 'SenhaForte123!'
 let ownerId: string
 let memberId: string
@@ -126,15 +125,13 @@ beforeAll(async () => {
   await adminPool.db.execute(sql`
     INSERT INTO tenant (tenant_id, name, legal_name, document, type, status, onboarding_status, onboarding_step)
     VALUES
-      (${TENANT_ID}, 'Empresa Wizard', 'Empresa Wizard Ltda', '12345678000199', 'organization', 'active', 'pending', 'company'),
-      (${WITHOUT_PLAN_TENANT_ID}, 'Empresa Sem Plano', NULL, NULL, 'organization', 'active', 'pending', 'company')
+      (${TENANT_ID}, 'Empresa Wizard', 'Empresa Wizard Ltda', '12345678000199', 'organization', 'active', 'pending', 'company')
   `)
   await adminPool.db.execute(sql`
     INSERT INTO organization_member (organization_member_id, tenant_id, user_id, role)
     VALUES
       (${randomUUID()}, ${TENANT_ID}, ${ownerId}, 'owner'),
-      (${randomUUID()}, ${TENANT_ID}, ${memberId}, 'member'),
-      (${randomUUID()}, ${WITHOUT_PLAN_TENANT_ID}, ${ownerId}, 'owner')
+      (${randomUUID()}, ${TENANT_ID}, ${memberId}, 'member')
   `)
   await adminPool.db.execute(sql`
     INSERT INTO tenant_plan_assignment (
@@ -142,6 +139,36 @@ beforeAll(async () => {
     ) VALUES (${TENANT_ID}, ${PLAN_ID}, 149900000, 'BRL', ${JSON.stringify(snapshot)}, 'admin', 'pending')
   `)
 })
+
+const makeOrganization = async (options: {
+  name?: string
+  step?: 'company' | 'presence' | 'members' | 'review' | 'billing'
+  websiteUrl?: string | null
+  onboardingStatus?: 'pending' | 'completed'
+  withAssignment?: boolean
+}): Promise<string> => {
+  const tenantId = randomUUID()
+  await adminPool.db.execute(sql`
+    INSERT INTO tenant (tenant_id, name, legal_name, document, type, status, onboarding_status, onboarding_step, website_url)
+    VALUES (
+      ${tenantId}, ${options.name ?? 'Empresa Wizard'}, 'Empresa Wizard Ltda', '12345678000199',
+      'organization', 'active', ${options.onboardingStatus ?? 'pending'}, ${options.step ?? 'company'},
+      ${options.websiteUrl ?? null}
+    )
+  `)
+  await adminPool.db.execute(sql`
+    INSERT INTO organization_member (organization_member_id, tenant_id, user_id, role)
+    VALUES (${randomUUID()}, ${tenantId}, ${ownerId}, 'owner')
+  `)
+  if (options.withAssignment !== false) {
+    await adminPool.db.execute(sql`
+      INSERT INTO tenant_plan_assignment (
+        tenant_id, plan_id, agreed_price_micros, currency, commercial_snapshot, source, provider_sync_status
+      ) VALUES (${tenantId}, ${PLAN_ID}, 149900000, 'BRL', ${JSON.stringify(snapshot)}, 'admin', 'pending')
+    `)
+  }
+  return tenantId
+}
 
 afterAll(async () => {
   await app.close()
@@ -185,7 +212,8 @@ describe('Verifier onboarding wizard', () => {
   })
 
   it('atualiza somente dados empresariais permitidos pelo owner', async () => {
-    const res = await request('PATCH', `/v1/organizations/${TENANT_ID}`, 'owner', {
+    const tenantId = await makeOrganization({ name: 'Empresa Editável' })
+    const res = await request('PATCH', `/v1/organizations/${tenantId}`, 'owner', {
       name: 'Empresa Wizard Atualizada',
       legalName: 'Empresa Wizard Atualizada Ltda',
       document: '98765432000188',
@@ -221,31 +249,37 @@ describe('Verifier onboarding wizard', () => {
   })
 
   it('salva a presença digital e recupera ao retomar; rejeita URL inválida', async () => {
-    const invalid = await request('PUT', `/v1/organizations/${TENANT_ID}/website`, 'owner', {
+    const tenantId = await makeOrganization({ name: 'Empresa Site' })
+    const invalid = await request('PUT', `/v1/organizations/${tenantId}/website`, 'owner', {
       websiteUrl: 'ftp://empresa.test',
     })
     expect(invalid.statusCode).toBe(400)
 
-    const saved = await request('PUT', `/v1/organizations/${TENANT_ID}/website`, 'owner', {
+    const saved = await request('PUT', `/v1/organizations/${tenantId}/website`, 'owner', {
       websiteUrl: 'https://empresa.test',
     })
     expect(saved.statusCode).toBe(200)
 
-    const resumed = await request('GET', `/v1/organizations/${TENANT_ID}/onboarding`)
+    const resumed = await request('GET', `/v1/organizations/${tenantId}/onboarding`)
     expect((resumed.json() as { organization: { websiteUrl: string } }).organization.websiteUrl).toBe(
       'https://empresa.test',
     )
   })
 
   it('lista convites pendentes sem expor token ou hash', async () => {
-    const created = await request('POST', `/v1/organizations/${TENANT_ID}/invitations`, 'owner', {
+    const tenantId = await makeOrganization({ name: 'Empresa Convites' })
+    await adminPool.db.execute(sql`
+      INSERT INTO organization_member (organization_member_id, tenant_id, user_id, role)
+      VALUES (${randomUUID()}, ${tenantId}, ${memberId}, 'member')
+    `)
+    const created = await request('POST', `/v1/organizations/${tenantId}/invitations`, 'owner', {
       email: 'convidado-wizard@exemplo.com',
       role: 'admin',
     })
     expect(created.statusCode).toBe(201)
     expect((created.json() as { token: string }).token).toBeDefined()
 
-    const res = await request('GET', `/v1/organizations/${TENANT_ID}/invitations`)
+    const res = await request('GET', `/v1/organizations/${tenantId}/invitations`)
     expect(res.statusCode).toBe(200)
     const invitations = res.json() as Array<Record<string, unknown>>
     expect(invitations).toHaveLength(1)
@@ -253,37 +287,41 @@ describe('Verifier onboarding wizard', () => {
     expect(invitations[0]!.token).toBeUndefined()
     expect(invitations[0]!.tokenHash).toBeUndefined()
 
-    expect((await request('GET', `/v1/organizations/${TENANT_ID}/invitations`, 'member')).statusCode).toBe(
-      403,
-    )
+    expect((await request('GET', `/v1/organizations/${tenantId}/invitations`, 'member')).statusCode).toBe(403)
+    const memberState = await request('GET', `/v1/organizations/${tenantId}/onboarding`, 'member')
+    expect((memberState.json() as { invitations: unknown[] }).invitations).toHaveLength(0)
   })
 
   it('persiste progresso etapa a etapa sem concluir onboarding nem criar assinatura', async () => {
+    const tenantId = await makeOrganization({ name: 'Empresa Progresso' })
     expect(
       (
-        await request('POST', `/v1/organizations/${TENANT_ID}/onboarding/step`, 'owner', {
+        await request('POST', `/v1/organizations/${tenantId}/onboarding/step`, 'owner', {
           step: 'review',
         })
       ).statusCode,
     ).toBe(409)
 
+    await request('PUT', `/v1/organizations/${tenantId}/website`, 'owner', {
+      websiteUrl: 'https://progresso.test',
+    })
     for (const step of ['presence', 'members', 'review', 'billing'] as const) {
-      const res = await request('POST', `/v1/organizations/${TENANT_ID}/onboarding/step`, 'owner', { step })
+      const res = await request('POST', `/v1/organizations/${tenantId}/onboarding/step`, 'owner', { step })
       expect(res.statusCode).toBe(200)
       expect((res.json() as { onboardingStep: string; onboardingStatus: string }).onboardingStep).toBe(step)
       expect((res.json() as { onboardingStatus: string }).onboardingStatus).toBe('pending')
     }
 
     const subscriptions = await adminPool.db.execute(sql`
-      SELECT subscription_id FROM tenant_subscription WHERE tenant_id = ${TENANT_ID}
+      SELECT subscription_id FROM tenant_subscription WHERE tenant_id = ${tenantId}
     `)
     expect(subscriptions).toHaveLength(0)
     const provider = await adminPool.db.execute<{ provider_name: string | null }>(sql`
-      SELECT provider_name FROM tenant WHERE tenant_id = ${TENANT_ID}
+      SELECT provider_name FROM tenant WHERE tenant_id = ${tenantId}
     `)
     expect(provider[0]!.provider_name).toBeNull()
 
-    const back = await request('POST', `/v1/organizations/${TENANT_ID}/onboarding/step`, 'owner', {
+    const back = await request('POST', `/v1/organizations/${tenantId}/onboarding/step`, 'owner', {
       step: 'company',
     })
     expect(back.statusCode).toBe(200)
@@ -307,44 +345,42 @@ describe('Verifier onboarding wizard', () => {
   })
 
   it('exige atribuição vigente antes de preparar a contratação', async () => {
-    await request('PUT', `/v1/organizations/${WITHOUT_PLAN_TENANT_ID}/website`, 'owner', {
+    const tenantId = await makeOrganization({ name: 'Empresa Sem Plano', withAssignment: false })
+    await request('PUT', `/v1/organizations/${tenantId}/website`, 'owner', {
       websiteUrl: 'https://semplano.test',
     })
     for (const step of ['presence', 'members', 'review'] as const) {
       expect(
         (
-          await request('POST', `/v1/organizations/${WITHOUT_PLAN_TENANT_ID}/onboarding/step`, 'owner', {
+          await request('POST', `/v1/organizations/${tenantId}/onboarding/step`, 'owner', {
             step,
           })
         ).statusCode,
       ).toBe(200)
     }
-    const res = await request(
-      'POST',
-      `/v1/organizations/${WITHOUT_PLAN_TENANT_ID}/onboarding/step`,
-      'owner',
-      {
-        step: 'billing',
-      },
-    )
+    const res = await request('POST', `/v1/organizations/${tenantId}/onboarding/step`, 'owner', {
+      step: 'billing',
+    })
     expect(res.statusCode).toBe(409)
     expect(res.json()).toMatchObject({ code: 'PLAN_ASSIGNMENT_REQUIRED' })
   })
 
   it('bloqueia operações com onboarding pendente e libera somente após concluído', async () => {
-    const pending = await request('GET', `/v1/validations?tenantId=${TENANT_ID}`)
+    const tenantId = await makeOrganization({ name: 'Empresa Operacional' })
+    const pending = await request('GET', `/v1/validations?tenantId=${tenantId}`)
     expect(pending.statusCode).toBe(403)
     expect(pending.json()).toMatchObject({ code: 'ONBOARDING_INCOMPLETE' })
 
     await adminPool.db.execute(sql`
-      UPDATE tenant SET onboarding_status = 'completed' WHERE tenant_id = ${TENANT_ID}
+      UPDATE tenant SET onboarding_status = 'completed' WHERE tenant_id = ${tenantId}
     `)
-    const allowed = await request('GET', `/v1/validations?tenantId=${TENANT_ID}`)
+    const allowed = await request('GET', `/v1/validations?tenantId=${tenantId}`)
     expect(allowed.statusCode).toBe(200)
   })
 
   it('não permite avançar progresso quando o onboarding já está concluído', async () => {
-    const res = await request('POST', `/v1/organizations/${TENANT_ID}/onboarding/step`, 'owner', {
+    const tenantId = await makeOrganization({ name: 'Empresa Concluída', onboardingStatus: 'completed' })
+    const res = await request('POST', `/v1/organizations/${tenantId}/onboarding/step`, 'owner', {
       step: 'company',
     })
     expect(res.statusCode).toBe(409)

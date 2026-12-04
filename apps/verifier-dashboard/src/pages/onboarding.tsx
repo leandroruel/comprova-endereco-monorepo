@@ -528,7 +528,9 @@ export function OnboardingPage({
         </div>
       )
     }
-    return <OnboardingWizard tenantId={pendingOrg.tenantId} onComplete={onComplete} />
+    return (
+      <OnboardingWizard key={pendingOrg.tenantId} tenantId={pendingOrg.tenantId} onComplete={onComplete} />
+    )
   }
 
   return (

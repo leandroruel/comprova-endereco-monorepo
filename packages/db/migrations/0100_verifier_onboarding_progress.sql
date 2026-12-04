@@ -14,8 +14,9 @@ ALTER TABLE tenant
 ALTER TABLE tenant
   ADD CONSTRAINT ck_tenant_onboarding_step
   CHECK (onboarding_step IN ('company', 'presence', 'members', 'review', 'billing')) NOT VALID;
-ALTER TABLE tenant
-  VALIDATE CONSTRAINT ck_tenant_onboarding_step;
+
+-- A validação fica na migration seguinte para não manter o ACCESS EXCLUSIVE
+-- desta transação durante o scan da tabela tenant.
 
 COMMENT ON COLUMN tenant.website_url IS
   'URL pública da presença digital da organização, informada pelo owner no onboarding.';

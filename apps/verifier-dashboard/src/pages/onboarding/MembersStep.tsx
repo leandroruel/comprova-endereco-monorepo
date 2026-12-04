@@ -155,10 +155,15 @@ export function MembersStep({
           </div>
 
           <div className="flex gap-2">
-            <Button type="button" variant="outline" onClick={onBack} disabled={pending}>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={onBack}
+              disabled={pending || inviteMutation.isPending}
+            >
               Voltar
             </Button>
-            <Button type="button" onClick={onContinue} disabled={pending}>
+            <Button type="button" onClick={onContinue} disabled={pending || inviteMutation.isPending}>
               Revisar informações
             </Button>
           </div>
