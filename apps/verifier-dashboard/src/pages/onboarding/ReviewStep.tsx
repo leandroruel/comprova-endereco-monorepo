@@ -1,5 +1,7 @@
+import { useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { completeOnboarding, getTermsVersion, type OnboardingState } from '../../api/client'
 import { Badge, Button, Card, CardContent, CardDescription, CardHeader, CardTitle } from '../../components/ui'
-import type { OnboardingState } from '../../api/client'
 
 const formatMoney = (micros: number, currency: string): string =>
   new Intl.NumberFormat('pt-BR', { style: 'currency', currency }).format(micros / 1_000_000)
@@ -73,6 +75,33 @@ export function ReviewStep({
   readonly onBack: () => void
 }) {
   const { organization, members, invitations, assignment, subscription } = state
+  const queryClient = useQueryClient()
+  const [termsChecked, setTermsChecked] = useState(false)
+  const termsQuery = useQuery({
+    queryKey: ['terms-version'],
+    queryFn: getTermsVersion,
+  })
+  const currentTermsVersion = termsQuery.data?.version ?? null
+  const termsAccepted =
+    organization.termsAcceptedAt !== null &&
+    currentTermsVersion !== null &&
+    organization.termsVersion === currentTermsVersion
+  const termsAvailable =
+    termsQuery.data?.approved === true &&
+    currentTermsVersion !== null &&
+    termsQuery.data.documentHash !== null
+  const acceptTerms = useMutation({
+    mutationFn: () => {
+      if (currentTermsVersion === null) throw new Error('A versão vigente dos termos não está disponível')
+      return completeOnboarding(organization.tenantId, currentTermsVersion)
+    },
+    onSuccess: () => {
+      setTermsChecked(false)
+      void queryClient.invalidateQueries({ queryKey: ['onboarding', organization.tenantId] })
+    },
+  })
+  const termsPending = termsQuery.isPending || acceptTerms.isPending
+  const termsError = termsQuery.error ?? acceptTerms.error
   return (
     <div className="space-y-4">
       <Card>
@@ -119,11 +148,59 @@ export function ReviewStep({
             </div>
           </dl>
           <PlanReview assignment={assignment} />
+          <div className="space-y-3 rounded-lg border p-4">
+            <div>
+              <h3 className="font-medium">Aceite dos termos</h3>
+              <p className="text-sm text-muted-foreground">
+                O aceite é registrado para a versão vigente e não conclui o onboarding nem libera o dashboard.
+              </p>
+            </div>
+            {termsAccepted ? (
+              <p className="text-sm text-emerald-700" role="status">
+                Termos da versão {currentTermsVersion} já aceitos.
+              </p>
+            ) : termsQuery.isPending ? (
+              <p className="text-sm text-muted-foreground">Carregando os termos vigentes…</p>
+            ) : termsAvailable ? (
+              <>
+                <p className="text-sm text-muted-foreground">
+                  Leia o documento oficial dos termos antes de confirmar o aceite. Versão{' '}
+                  {currentTermsVersion}.
+                </p>
+                <label className="flex items-start gap-3 text-sm">
+                  <input
+                    type="checkbox"
+                    checked={termsChecked}
+                    onChange={(event) => setTermsChecked(event.target.checked)}
+                    disabled={termsPending}
+                  />
+                  <span>Li e concordo com os termos e políticas aplicáveis.</span>
+                </label>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => acceptTerms.mutate()}
+                  disabled={!termsChecked || termsPending}
+                >
+                  {acceptTerms.isPending ? 'Registrando…' : 'Registrar aceite dos termos'}
+                </Button>
+              </>
+            ) : (
+              <p className="text-sm text-amber-700" role="alert">
+                O aceite está indisponível porque os termos oficiais ainda não estão aprovados ou publicados.
+              </p>
+            )}
+            {termsError ? (
+              <p className="text-sm text-destructive" role="alert">
+                {termsError instanceof Error ? termsError.message : 'Não foi possível carregar os termos.'}
+              </p>
+            ) : null}
+          </div>
           <div className="flex gap-2">
             <Button type="button" variant="outline" onClick={onBack} disabled={pending}>
               Voltar
             </Button>
-            <Button type="button" onClick={onPrepare} disabled={pending || !assignment}>
+            <Button type="button" onClick={onPrepare} disabled={pending || !assignment || !termsAccepted}>
               {pending ? 'Salvando…' : 'Preparar para contratação'}
             </Button>
           </div>

@@ -155,8 +155,8 @@ export const makeOrganizationsService = (deps: OrganizationsServiceDeps) => {
   }
 
   /**
-   * Completa o onboarding: aceita termos e marca a organização como ativa.
-   * Somente o owner da organização pode completar.
+   * Registra o aceite dos termos pelo owner. O aceite NÃO conclui o onboarding:
+   * a liberação operacional depende dos requisitos comerciais da Etapa 5.
    */
   const completeOnboarding = async (
     tenantId: string,
@@ -204,7 +204,6 @@ export const makeOrganizationsService = (deps: OrganizationsServiceDeps) => {
       return tx
         .update(t.tenant)
         .set({
-          onboardingStatus: 'completed',
           termsAcceptedAt: new Date(),
           termsAcceptedBy: userId,
           termsVersion: deps.termsVersion,
@@ -242,6 +241,9 @@ export const makeOrganizationsService = (deps: OrganizationsServiceDeps) => {
           type: t.tenant.type,
           status: t.tenant.status,
           onboardingStatus: t.tenant.onboardingStatus,
+          websiteUrl: t.tenant.websiteUrl,
+          onboardingStep: t.tenant.onboardingStep,
+          onboardingUpdatedAt: t.tenant.onboardingUpdatedAt,
           termsAcceptedAt: t.tenant.termsAcceptedAt,
           termsAcceptedBy: t.tenant.termsAcceptedBy,
           termsVersion: t.tenant.termsVersion,

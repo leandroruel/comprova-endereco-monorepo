@@ -59,7 +59,7 @@ export async function getMe(): Promise<{
 
 /** GET /organizations/terms-version — versão vigente dos termos (definida pelo servidor). */
 export async function getTermsVersion(): Promise<{
-  version: string
+  version: string | null
   approved: boolean
   documentHash: string | null
 }> {
@@ -81,6 +81,9 @@ export async function createOrganization(body: {
   type: string
   status: string
   onboardingStatus: string
+  websiteUrl: string | null
+  onboardingStep: OnboardingStep
+  onboardingUpdatedAt: string | null
   termsAcceptedAt: string | null
   termsAcceptedBy: string | null
   termsVersion: string | null
@@ -105,6 +108,9 @@ export async function listOrganizations(): Promise<
     type: string
     status: string
     onboardingStatus: string
+    websiteUrl: string | null
+    onboardingStep: OnboardingStep
+    onboardingUpdatedAt: string | null
     termsAcceptedAt: string | null
     termsAcceptedBy: string | null
     termsVersion: string | null
@@ -128,6 +134,9 @@ export async function getOrganization(tenantId: string): Promise<{
   type: string
   status: string
   onboardingStatus: string
+  websiteUrl: string | null
+  onboardingStep: OnboardingStep
+  onboardingUpdatedAt: string | null
   termsAcceptedAt: string | null
   termsAcceptedBy: string | null
   termsVersion: string | null
@@ -145,11 +154,11 @@ export async function getOrganization(tenantId: string): Promise<{
   }
 }
 
-/** POST /organizations/:tenantId/onboarding/complete — aceita termos e conclui onboarding. */
+/** POST /organizations/:tenantId/onboarding/complete — registra o aceite dos termos. */
 export async function completeOnboarding(
   tenantId: string,
   termsVersion: string,
-  termsDocumentHash: string | null,
+  _termsDocumentHash?: string | null,
 ): Promise<{
   tenantId: string
   onboardingStatus: string
@@ -160,7 +169,7 @@ export async function completeOnboarding(
 }> {
   return apiRequest(`/organizations/${tenantId}/onboarding/complete`, {
     method: 'POST',
-    body: JSON.stringify({ termsVersion, termsDocumentHash }),
+    body: JSON.stringify({ termsVersion }),
   })
 }
 
@@ -423,6 +432,8 @@ export interface OnboardingOrganization {
   websiteUrl: string | null
   onboardingStep: OnboardingStep
   onboardingUpdatedAt: string | null
+  termsAcceptedAt: string | null
+  termsAcceptedBy: string | null
   termsVersion: string | null
   termsDocumentHash: string | null
   dataRegion: string

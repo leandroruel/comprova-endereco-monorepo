@@ -11,6 +11,10 @@ const json = (body: unknown, status = 200) =>
 let step: OnboardingStep
 let websiteUrl: string | null
 let organizationName: string
+let termsAcceptedAt: string | null
+let configuredTermsVersion: string
+let organizationTermsVersion: string
+let hasAssignment: boolean
 let requests: Array<{ method: string; path: string; body?: unknown }>
 
 const assignment = {
@@ -42,7 +46,9 @@ const state = (): OnboardingState => ({
     websiteUrl,
     onboardingStep: step,
     onboardingUpdatedAt: '2026-01-01T00:00:00.000Z',
-    termsVersion: '1.0.0',
+    termsAcceptedAt,
+    termsAcceptedBy: termsAcceptedAt ? 'owner-1' : null,
+    termsVersion: organizationTermsVersion,
     termsDocumentHash: 'hash',
     dataRegion: 'sa-east-1',
     rateLimitRps: 50,
@@ -51,7 +57,7 @@ const state = (): OnboardingState => ({
     createdAt: '2026-01-01T00:00:00.000Z',
     role: 'owner',
   },
-  assignment,
+  assignment: hasAssignment ? assignment : null,
   members: [],
   invitations: [],
   subscription: null,
@@ -66,6 +72,9 @@ const mockWizardFetch = () =>
       const body = init?.body ? JSON.parse(String(init.body)) : undefined
       requests.push({ method, path: url, body })
       if (method === 'GET' && url.endsWith('/onboarding')) return json(state())
+      if (method === 'GET' && url.endsWith('/terms-version')) {
+        return json({ version: configuredTermsVersion, approved: true, documentHash: 'hash' })
+      }
       if (method === 'PATCH') {
         organizationName = (body as { name: string }).name
         return json(state().organization)
@@ -76,6 +85,11 @@ const mockWizardFetch = () =>
       }
       if (method === 'POST' && url.endsWith('/onboarding/step')) {
         step = (body as { step: OnboardingStep }).step
+        return json(state().organization)
+      }
+      if (method === 'POST' && url.endsWith('/onboarding/complete')) {
+        termsAcceptedAt = '2026-01-02T00:00:00.000Z'
+        organizationTermsVersion = (body as { termsVersion: string }).termsVersion
         return json(state().organization)
       }
       if (method === 'POST' && url.endsWith('/invitations')) {
@@ -104,6 +118,10 @@ describe('OnboardingWizard', () => {
     step = 'company'
     websiteUrl = null
     organizationName = 'Empresa Wizard'
+    termsAcceptedAt = null
+    configuredTermsVersion = '1.0.0'
+    organizationTermsVersion = '1.0.0'
+    hasAssignment = true
     requests = []
     mockWizardFetch()
 
@@ -120,6 +138,9 @@ describe('OnboardingWizard', () => {
 
     await expect.element(page.getByText('Plano Pro', { exact: true })).toBeVisible()
     await expect.element(page.getByText('R$ 149,90 / mês')).toBeVisible()
+    await page.getByLabelText('Li e concordo com os termos e políticas aplicáveis.').click()
+    await page.getByRole('button', { name: 'Registrar aceite dos termos' }).click()
+    await expect.element(page.getByText('Termos da versão 1.0.0 já aceitos.')).toBeVisible()
     await page.getByRole('button', { name: 'Preparar para contratação' }).click()
 
     await expect.element(page.getByText('Configuração cadastral concluída')).toBeVisible()
@@ -134,6 +155,10 @@ describe('OnboardingWizard', () => {
     step = 'presence'
     websiteUrl = null
     organizationName = 'Empresa Wizard'
+    termsAcceptedAt = null
+    configuredTermsVersion = '1.0.0'
+    organizationTermsVersion = '1.0.0'
+    hasAssignment = true
     requests = []
     mockWizardFetch()
 
@@ -152,6 +177,10 @@ describe('OnboardingWizard', () => {
     step = 'review'
     websiteUrl = 'https://empresa.test'
     organizationName = 'Empresa Retomada'
+    termsAcceptedAt = '2026-01-02T00:00:00.000Z'
+    configuredTermsVersion = '1.0.0'
+    organizationTermsVersion = '1.0.0'
+    hasAssignment = true
     requests = []
     mockWizardFetch()
 
@@ -159,5 +188,46 @@ describe('OnboardingWizard', () => {
     await expect.element(page.getByText('Revisão das informações')).toBeVisible()
     await expect.element(page.getByText('Empresa Retomada')).toBeVisible()
     await expect.element(page.getByText('https://empresa.test')).toBeVisible()
+    await expect.element(page.getByText('Termos da versão 1.0.0 já aceitos.')).toBeVisible()
+  })
+
+  it('solicita novo aceite quando a versão dos termos muda', async () => {
+    step = 'review'
+    websiteUrl = 'https://empresa.test'
+    organizationName = 'Empresa com Termos Antigos'
+    termsAcceptedAt = '2026-01-02T00:00:00.000Z'
+    configuredTermsVersion = '2.0.0'
+    organizationTermsVersion = '1.0.0'
+    hasAssignment = true
+    requests = []
+    mockWizardFetch()
+
+    renderWizard()
+    await expect.element(page.getByText('Empresa com Termos Antigos')).toBeVisible()
+    await expect.element(page.getByText(/Versão 2\.0\.0/)).toBeVisible()
+    await expect
+      .element(page.getByLabelText('Li e concordo com os termos e políticas aplicáveis.'))
+      .toBeVisible()
+  })
+
+  it('permite aceitar termos sem plano, mas bloqueia a progressão comercial', async () => {
+    step = 'review'
+    websiteUrl = 'https://empresa.test'
+    organizationName = 'Empresa Sem Plano'
+    termsAcceptedAt = null
+    configuredTermsVersion = '1.0.0'
+    organizationTermsVersion = '1.0.0'
+    hasAssignment = false
+    requests = []
+    mockWizardFetch()
+
+    renderWizard()
+    await expect.element(page.getByText('Empresa Sem Plano')).toBeVisible()
+    await page.getByLabelText('Li e concordo com os termos e políticas aplicáveis.').click()
+    await page.getByRole('button', { name: 'Registrar aceite dos termos' }).click()
+    await expect.element(page.getByText('Termos da versão 1.0.0 já aceitos.')).toBeVisible()
+    await expect.element(page.getByRole('button', { name: 'Preparar para contratação' })).toBeDisabled()
+    expect(requests.some((request) => request.path.includes('/onboarding/complete'))).toBe(true)
+    expect(requests.some((request) => request.path.includes('/onboarding/step'))).toBe(false)
   })
 })

@@ -365,6 +365,27 @@ describe('Verifier onboarding wizard', () => {
     expect(res.json()).toMatchObject({ code: 'PLAN_ASSIGNMENT_REQUIRED' })
   })
 
+  it('permite ao owner aceitar termos sem plano e mantém o onboarding pendente', async () => {
+    const tenantId = await makeOrganization({ name: 'Empresa Sem Plano e Termos', withAssignment: false })
+    const accepted = await request('POST', `/v1/organizations/${tenantId}/onboarding/complete`, 'owner', {
+      termsVersion: '1.0.0',
+    })
+
+    expect(accepted.statusCode).toBe(200)
+    expect(accepted.json()).toMatchObject({
+      onboardingStatus: 'pending',
+      termsAcceptedBy: ownerId,
+      termsVersion: '1.0.0',
+      termsDocumentHash: 'sha256:abc123def456',
+    })
+    expect((accepted.json() as { termsAcceptedAt: string | null }).termsAcceptedAt).not.toBeNull()
+
+    const resumed = await request('GET', `/v1/organizations/${tenantId}/onboarding`)
+    expect(
+      (resumed.json() as { organization: { termsAcceptedAt: string | null } }).organization.termsAcceptedAt,
+    ).not.toBeNull()
+  })
+
   it('bloqueia operações com onboarding pendente e libera somente após concluído', async () => {
     const tenantId = await makeOrganization({ name: 'Empresa Operacional' })
     const pending = await request('GET', `/v1/validations?tenantId=${tenantId}`)
