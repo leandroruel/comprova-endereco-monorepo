@@ -116,6 +116,9 @@ function BillingForm({
   const [error, setError] = useState<string | null>(null)
   const [confirming, setConfirming] = useState(false)
   const completionReported = useRef(false)
+  // Mantém o PM original mesmo se a consulta de recuperação falhar: nunca se
+  // cria um PM diferente para uma operação incerta com a mesma chave.
+  const originalPaymentMethodId = useRef<string | null>(null)
   const idempotencyKey = useMemo(
     () => `billing-${tenantId}-${assignment?.assignmentId ?? 'unassigned'}`,
     [tenantId, assignment?.assignmentId],
@@ -140,7 +143,7 @@ function BillingForm({
       // outro PM mudaria os parâmetros enviados sob a mesma idempotency key.
       const frozenPaymentMethodId =
         state.operation?.status === 'failed' && state.operation.failureClass === 'uncertain'
-          ? state.operation.providerPaymentMethodId
+          ? (state.operation.providerPaymentMethodId ?? originalPaymentMethodId.current)
           : null
       let paymentMethodId = frozenPaymentMethodId
       if (!paymentMethodId) {
@@ -159,6 +162,7 @@ function BillingForm({
           throw new Error(paymentMethod.error?.message ?? 'Não foi possível validar o meio de pagamento')
         }
         paymentMethodId = paymentMethod.paymentMethod.id
+        originalPaymentMethodId.current = paymentMethodId
       }
       return activateBilling(tenantId, {
         expectedAssignmentId: assignment.assignmentId,
@@ -189,10 +193,15 @@ function BillingForm({
       }
     },
     onError: async (mutationError: Error) => {
+      // Atualiza o estado local antes do retry. Se a consulta também falhar,
+      // o PM original continua preservado no ref para não criar incompatibilidade.
+      try {
+        const nextState = await getBillingState(tenantId)
+        setState(nextState)
+      } catch {
+        // Mantém a mensagem original da ativação.
+      }
       setError(mutationError.message)
-      // Recarrega a operação antes de um novo retry: o PM congelado e a classe
-      // de falha precisam refletir a tentativa que acabou de falhar.
-      await queryClient.invalidateQueries({ queryKey: ['billing', tenantId] })
     },
   })
 

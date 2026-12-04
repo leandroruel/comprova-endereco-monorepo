@@ -237,9 +237,23 @@ export class SubscriptionService {
       if (!plan.isActive || plan.status !== 'active')
         throw new BillingError('validation', 'Plan is not active')
       if (!plan.providerPriceId) throw new BillingError('validation', 'Plan has no providerPriceId')
-      // O provider só conhece o Price do catálogo atual. Se o valor mudou desde
-      // a atribuição, criar a assinatura cobraria um preço diferente do acordado.
-      if (activeAssignment.assignment.agreedPriceMicros !== plan.monthlyPriceMicros) {
+      // A contratação precisa preservar integralmente a oferta aceita: preço,
+      // moeda, periodicidade, trial e o Price congelado na atribuição. Se o
+      // catálogo mudou, exige-se uma nova atribuição administrativa.
+      const snapshot = activeAssignment.assignment.commercialSnapshot
+      const trialChanged = (snapshot.trialPeriodDays ?? null) !== (plan.trialPeriodDays ?? null)
+      const providerPriceChanged =
+        snapshot.providerPriceId !== undefined && snapshot.providerPriceId !== plan.providerPriceId
+      if (
+        !existingOperation &&
+        (activeAssignment.assignment.agreedPriceMicros !== plan.monthlyPriceMicros ||
+          snapshot.planMonthlyPriceMicros !== plan.monthlyPriceMicros ||
+          snapshot.currency !== plan.currency ||
+          snapshot.interval !== plan.interval ||
+          snapshot.intervalCount !== plan.intervalCount ||
+          trialChanged ||
+          providerPriceChanged)
+      ) {
         throw new PlanPriceChangedError()
       }
 

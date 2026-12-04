@@ -161,6 +161,7 @@ const buildCommercialSnapshot = async (
     billingModel: plan.billingModel,
     currency: plan.currency,
     planMonthlyPriceMicros: plan.monthlyPriceMicros,
+    providerPriceId: plan.providerPriceId,
     agreedPriceMicros,
     includedValidations: plan.includedValidations,
     includedCredentials: plan.includedCredentials,

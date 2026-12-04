@@ -760,6 +760,59 @@ describe('activateBilling + tenant_plan_assignment', () => {
     expect(await operationOf(idempotencyKey)).toBeUndefined()
   })
 
+  it.each([
+    ['moeda', { currency: 'USD' }],
+    ['periodicidade', { interval: 'year', intervalCount: 2 }],
+    ['trial', { trialPeriodDays: 30 }],
+    ['providerPriceId', { providerPriceId: 'price_outro' }],
+  ])('bloqueia contratação quando o catálogo altera %s após a atribuição', async (_label, changes) => {
+    const tenantId = randomUUID()
+    await pool.db.insert(t.tenant).values({ tenantId, name: 'Tenant Snapshot' })
+    await assign(tenantId)
+    const idempotencyKey = randomUUID()
+
+    await pool.db.update(t.billingPlan).set(changes).where(eq(t.billingPlan.id, PLAN_ID))
+    try {
+      await expect(
+        subscriptionService.activateBilling({
+          tenantId,
+          planId: PLAN_ID,
+          billingContact,
+          idempotencyKey,
+        }),
+      ).rejects.toMatchObject({ code: 'PLAN_PRICE_CHANGED' })
+    } finally {
+      await pool.db
+        .update(t.billingPlan)
+        .set({
+          currency: 'BRL',
+          interval: 'month',
+          intervalCount: 1,
+          trialPeriodDays: 0,
+          providerPriceId: 'price_pro',
+        })
+        .where(eq(t.billingPlan.id, PLAN_ID))
+    }
+
+    expect(provider.createSubscriptionCalls).toBe(0)
+    expect(await operationOf(idempotencyKey)).toBeUndefined()
+  })
+
+  it('permite contratação quando o catálogo permanece compatível com o snapshot', async () => {
+    const tenantId = randomUUID()
+    await pool.db.insert(t.tenant).values({ tenantId, name: 'Tenant Snapshot Compatível' })
+    await assign(tenantId)
+    const idempotencyKey = randomUUID()
+
+    const created = await subscriptionService.activateBilling({
+      tenantId,
+      planId: PLAN_ID,
+      billingContact,
+      idempotencyKey,
+    })
+    expect(created.providerSubscriptionId).toBe(`sub_${idempotencyKey}`)
+  })
+
   it('recheca a janela de idempotência imediatamente antes de criar a assinatura', async () => {
     const tenantId = randomUUID()
     await pool.db.insert(t.tenant).values({

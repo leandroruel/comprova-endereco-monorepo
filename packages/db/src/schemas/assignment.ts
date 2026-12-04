@@ -62,6 +62,8 @@ export interface CommercialPlanSnapshotV1 {
   readonly currency: string
   /** Preço de catálogo no momento da atribuição. */
   readonly planMonthlyPriceMicros: number
+  /** Price do provider congelado na atribuição, quando registrado. */
+  readonly providerPriceId?: string | null
   /** Preço efetivamente atribuído (catálogo ou negociado, quando houver). */
   readonly agreedPriceMicros: number
   readonly includedValidations: number

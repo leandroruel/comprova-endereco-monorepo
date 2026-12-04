@@ -36,6 +36,7 @@ SET search_path = public, pg_temp AS $$
     'billingModel', bp.billing_model,
     'currency', bp.currency,
     'planMonthlyPriceMicros', bp.monthly_price_micros,
+    'providerPriceId', bp.provider_price_id,
     'agreedPriceMicros', COALESCE(p_agreed_price_micros, bp.monthly_price_micros),
     'includedValidations', bp.included_validations,
     'includedCredentials', bp.included_credentials,
