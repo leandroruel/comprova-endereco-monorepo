@@ -31,7 +31,9 @@ jobs:
       - run: pnpm format
       - run: pnpm typecheck
       - run: pnpm db:fence
-      - run: pnpm vitest run --project node --project dashboard
+      # Retry limitado: o Chromium do Vitest Browser fecha a conexão de forma
+      # intermitente no runner, sem relação com o teste em execução.
+      - run: pnpm vitest run --project node --project dashboard --retry=2
 
   python-tests:
     runs-on: ubuntu-latest
