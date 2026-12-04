@@ -639,12 +639,12 @@ export const makeAdminOrganizationsService = ({
     const expiresAt = new Date(Date.now() + OWNER_INVITATION_DAYS * 24 * 60 * 60 * 1000)
 
     return adminDb.transaction(async (tx) => {
-      const [organization] = await tx
-        .select({ tenantId: t.tenant.tenantId })
-        .from(t.tenant)
-        .where(eq(t.tenant.tenantId, tenantId))
-        .limit(1)
-      if (!organization) {
+      // Serializa reemissões do mesmo tenant: duas requisições concorrentes
+      // não podem deixar dois tokens owner válidos.
+      const organization = await tx.execute(
+        sql`SELECT tenant_id FROM tenant WHERE tenant_id = ${tenantId} FOR UPDATE`,
+      )
+      if (organization.length === 0) {
         throw new AdminOrganizationRegistrationError(
           404,
           'ORGANIZATION_NOT_FOUND',

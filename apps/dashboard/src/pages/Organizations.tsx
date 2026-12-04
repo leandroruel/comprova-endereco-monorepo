@@ -685,7 +685,7 @@ export default function OrganizationsPage({
                       <Input
                         label="Token do convite (exibido uma única vez)"
                         value={created.invitation.token}
-                        isDisabled
+                        isReadOnly
                       />
                     </div>
                   ) : null}
