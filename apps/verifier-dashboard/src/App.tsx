@@ -67,6 +67,8 @@ function AuthedApp() {
   const [activeOrgId, setActiveOrgId] = useState<string | null>(null)
   const activeOrgIdRef = useRef(activeOrgId)
   activeOrgIdRef.current = activeOrgId
+  const organizationsRef = useRef(organizations)
+  organizationsRef.current = organizations
   const [loading, setLoading] = useState(true)
   /** Validação selecionada na listagem para o detalhe (PR #74). */
   const [selectedValidationId, setSelectedValidationId] = useState<string | null>(null)
@@ -178,7 +180,19 @@ function AuthedApp() {
   const handleSetActiveOrgId = useCallback((id: string | null) => {
     setActiveOrgId(id)
     setSelectedValidationId(null)
-    setRoute((current) => (current === 'validation-detail' ? 'validations' : current))
+    const organization = organizationsRef.current.find((org) => org.tenantId === id)
+    setRoute(organization && organization.onboardingStatus !== 'completed' ? 'onboarding' : 'dashboard')
+  }, [])
+
+  // Guard de navegação: uma organização pendente não acessa páginas
+  // operacionais pelo menu, mesmo antes da conclusão comercial.
+  const handleNavigate = useCallback((next: Route) => {
+    const active = organizationsRef.current.find((org) => org.tenantId === activeOrgIdRef.current)
+    if (active && active.onboardingStatus !== 'completed' && next !== 'onboarding') {
+      setRoute('onboarding')
+      return
+    }
+    setRoute(next)
   }, [])
 
   return (
@@ -212,7 +226,7 @@ function AuthedApp() {
           user={user}
           onLogout={handleLogout}
           currentRoute={route === 'validation-detail' ? 'validations' : route}
-          setRoute={setRoute}
+          setRoute={handleNavigate}
           organizations={organizations}
           activeOrgId={activeOrgId}
           setActiveOrgId={handleSetActiveOrgId}

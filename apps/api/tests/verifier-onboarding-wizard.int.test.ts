@@ -1,0 +1,353 @@
+import { randomUUID } from 'node:crypto'
+import { createDbPool, runMigrations, sql } from '@comprova/db'
+import { createLogger, createMetrics } from '@comprova/observability'
+import { startTestDb, startTestRedis, TEST_APP_DB_PASSWORD } from '@comprova/testing'
+import Redis from 'ioredis'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { buildApp } from '../src/app.js'
+
+const db = await startTestDb()
+await runMigrations({ adminUrl: db.adminUrl, rolePassword: TEST_APP_DB_PASSWORD })
+const adminPool = createDbPool(db.adminUrl)
+const testRedis = await startTestRedis()
+const redis = new Redis(testRedis.url)
+const appPool = createDbPool(db.appUrl)
+const app = await buildApp({
+  config: {
+    DATABASE_URL: db.appUrl,
+    REDIS_URL: testRedis.url,
+    API_KEY_PEPPER: 'test-pepper-onboarding-wizard',
+    CREDENTIAL_ISSUER_ORIGIN: 'https://issuer.test',
+    CREDENTIAL_SIGNING_KEYS: '[]',
+    SIGNING_KEY_PROVIDER: 'local',
+    PORT: 3000,
+    HOST: '127.0.0.1',
+    LOG_LEVEL: 'silent',
+    POLICY_VERSION: '2026.11.1',
+    TERMS_VERSION: '1.0.0',
+    TERMS_APPROVED: 'true',
+    TERMS_DOCUMENT_HASH: 'sha256:abc123def456',
+    WORKER_LOOPS: false,
+  },
+  db: appPool.db,
+  redis,
+  logger: createLogger({ level: 'silent' }),
+  metrics: createMetrics(),
+})
+
+const PLAN_ID = randomUUID()
+const TENANT_ID = randomUUID()
+const WITHOUT_PLAN_TENANT_ID = randomUUID()
+const PASSWORD = 'SenhaForte123!'
+let ownerId: string
+let memberId: string
+let outsiderCookie: string
+let ownerCookie: string
+let memberCookie: string
+
+const cookieOf = (setCookie: string | string[] | undefined): string =>
+  Array.isArray(setCookie) ? setCookie.join('; ') : (setCookie ?? '')
+
+const signUp = async (email: string, name: string): Promise<string> => {
+  const res = await app.inject({
+    method: 'POST',
+    url: '/v1/auth/verifier/sign-up/email',
+    body: { email, password: PASSWORD, name },
+  })
+  expect(res.statusCode).toBe(200)
+  return (res.json() as { user: { id: string } }).user.id
+}
+
+const login = async (email: string): Promise<string> => {
+  const res = await app.inject({
+    method: 'POST',
+    url: '/v1/auth/verifier/sign-in/email',
+    body: { email, password: PASSWORD },
+  })
+  expect(res.statusCode).toBe(200)
+  return cookieOf(res.headers['set-cookie'])
+}
+
+type Session = 'owner' | 'member' | 'outsider' | 'none'
+const request = (method: string, url: string, session: Session = 'owner', body?: unknown) =>
+  app.inject({
+    method,
+    url,
+    body: body as Record<string, unknown> | undefined,
+    headers:
+      session === 'none'
+        ? {}
+        : {
+            cookie: session === 'owner' ? ownerCookie : session === 'member' ? memberCookie : outsiderCookie,
+            origin: 'http://verifier.localhost:5174',
+          },
+  })
+
+const snapshot = {
+  version: 1,
+  planName: 'Plano Pro',
+  planSlug: 'plano-pro',
+  billingModel: 'postpaid',
+  currency: 'BRL',
+  planMonthlyPriceMicros: 149_900_000,
+  agreedPriceMicros: 149_900_000,
+  includedValidations: 100,
+  includedCredentials: 0,
+  pricePerValidationMicros: 20_000,
+  pricePerCredentialMicros: 0,
+  maxValidationsPerMonth: null,
+  maxCredentialsPerMonth: null,
+  maxApiKeys: null,
+  maxWebhooks: null,
+  features: { validations: true },
+  interval: 'month',
+  intervalCount: 1,
+  trialPeriodDays: 14,
+  services: [],
+}
+
+beforeAll(async () => {
+  ownerId = await signUp('wizard-owner@exemplo.com', 'Owner')
+  memberId = await signUp('wizard-member@exemplo.com', 'Member')
+  await signUp('wizard-outsider@exemplo.com', 'Outsider')
+  ownerCookie = await login('wizard-owner@exemplo.com')
+  memberCookie = await login('wizard-member@exemplo.com')
+  outsiderCookie = await login('wizard-outsider@exemplo.com')
+
+  await adminPool.db.execute(sql`
+    INSERT INTO billing_plan (
+      plan_id, name, slug, description, billing_model, monthly_price_micros, currency, features,
+      provider_name, provider_product_id, provider_price_id, interval, interval_count, status, is_active
+    ) VALUES (
+      ${PLAN_ID}, 'Plano Pro', 'plano-pro', 'Plano para onboarding', 'postpaid', 149900000, 'BRL', '{}',
+      'stripe', 'prod_pro', 'price_pro', 'month', 1, 'active', true
+    )
+  `)
+  await adminPool.db.execute(sql`
+    INSERT INTO tenant (tenant_id, name, legal_name, document, type, status, onboarding_status, onboarding_step)
+    VALUES
+      (${TENANT_ID}, 'Empresa Wizard', 'Empresa Wizard Ltda', '12345678000199', 'organization', 'active', 'pending', 'company'),
+      (${WITHOUT_PLAN_TENANT_ID}, 'Empresa Sem Plano', NULL, NULL, 'organization', 'active', 'pending', 'company')
+  `)
+  await adminPool.db.execute(sql`
+    INSERT INTO organization_member (organization_member_id, tenant_id, user_id, role)
+    VALUES
+      (${randomUUID()}, ${TENANT_ID}, ${ownerId}, 'owner'),
+      (${randomUUID()}, ${TENANT_ID}, ${memberId}, 'member'),
+      (${randomUUID()}, ${WITHOUT_PLAN_TENANT_ID}, ${ownerId}, 'owner')
+  `)
+  await adminPool.db.execute(sql`
+    INSERT INTO tenant_plan_assignment (
+      tenant_id, plan_id, agreed_price_micros, currency, commercial_snapshot, source, provider_sync_status
+    ) VALUES (${TENANT_ID}, ${PLAN_ID}, 149900000, 'BRL', ${JSON.stringify(snapshot)}, 'admin', 'pending')
+  `)
+})
+
+afterAll(async () => {
+  await app.close()
+  redis.disconnect()
+  await adminPool.end()
+  await appPool.end()
+  await testRedis.stop()
+  await db.stop()
+})
+
+describe('Verifier onboarding wizard', () => {
+  it('carrega dados pré-preenchidos, membros e plano somente leitura', async () => {
+    const res = await request('GET', `/v1/organizations/${TENANT_ID}/onboarding`)
+    expect(res.statusCode).toBe(200)
+    const body = res.json() as {
+      organization: { name: string; onboardingStatus: string; onboardingStep: string; role: string }
+      assignment: { name: string; agreedPriceMicros: number; createdByAdmin?: unknown }
+      members: unknown[]
+      invitations: unknown[]
+      subscription: unknown
+    }
+    expect(body.organization).toMatchObject({
+      name: 'Empresa Wizard',
+      onboardingStatus: 'pending',
+      onboardingStep: 'company',
+      role: 'owner',
+    })
+    expect(body.assignment.name).toBe('Plano Pro')
+    expect(body.assignment.agreedPriceMicros).toBe(149_900_000)
+    expect(body.assignment.createdByAdmin).toBeUndefined()
+    expect(body.members).toHaveLength(2)
+    expect(body.invitations).toHaveLength(0)
+    expect(body.subscription).toBeNull()
+  })
+
+  it('exige sessão e membership para consultar o onboarding', async () => {
+    expect((await request('GET', `/v1/organizations/${TENANT_ID}/onboarding`, 'none')).statusCode).toBe(401)
+    expect((await request('GET', `/v1/organizations/${TENANT_ID}/onboarding`, 'outsider')).statusCode).toBe(
+      403,
+    )
+  })
+
+  it('atualiza somente dados empresariais permitidos pelo owner', async () => {
+    const res = await request('PATCH', `/v1/organizations/${TENANT_ID}`, 'owner', {
+      name: 'Empresa Wizard Atualizada',
+      legalName: 'Empresa Wizard Atualizada Ltda',
+      document: '98765432000188',
+      status: 'inactive',
+      onboardingStatus: 'completed',
+      planId: randomUUID(),
+    })
+    expect(res.statusCode).toBe(200)
+    const body = res.json() as { name: string; status: string; onboardingStatus: string }
+    expect(body.name).toBe('Empresa Wizard Atualizada')
+    expect(body.status).toBe('active')
+    expect(body.onboardingStatus).toBe('pending')
+  })
+
+  it('bloqueia edição de empresa, site e progresso por membro sem papel owner', async () => {
+    expect(
+      (await request('PATCH', `/v1/organizations/${TENANT_ID}`, 'member', { name: 'Inválido' })).statusCode,
+    ).toBe(403)
+    expect(
+      (
+        await request('PUT', `/v1/organizations/${TENANT_ID}/website`, 'member', {
+          websiteUrl: 'https://empresa.test',
+        })
+      ).statusCode,
+    ).toBe(403)
+    expect(
+      (
+        await request('POST', `/v1/organizations/${TENANT_ID}/onboarding/step`, 'member', {
+          step: 'presence',
+        })
+      ).statusCode,
+    ).toBe(403)
+  })
+
+  it('salva a presença digital e recupera ao retomar; rejeita URL inválida', async () => {
+    const invalid = await request('PUT', `/v1/organizations/${TENANT_ID}/website`, 'owner', {
+      websiteUrl: 'ftp://empresa.test',
+    })
+    expect(invalid.statusCode).toBe(400)
+
+    const saved = await request('PUT', `/v1/organizations/${TENANT_ID}/website`, 'owner', {
+      websiteUrl: 'https://empresa.test',
+    })
+    expect(saved.statusCode).toBe(200)
+
+    const resumed = await request('GET', `/v1/organizations/${TENANT_ID}/onboarding`)
+    expect((resumed.json() as { organization: { websiteUrl: string } }).organization.websiteUrl).toBe(
+      'https://empresa.test',
+    )
+  })
+
+  it('lista convites pendentes sem expor token ou hash', async () => {
+    const created = await request('POST', `/v1/organizations/${TENANT_ID}/invitations`, 'owner', {
+      email: 'convidado-wizard@exemplo.com',
+      role: 'admin',
+    })
+    expect(created.statusCode).toBe(201)
+    expect((created.json() as { token: string }).token).toBeDefined()
+
+    const res = await request('GET', `/v1/organizations/${TENANT_ID}/invitations`)
+    expect(res.statusCode).toBe(200)
+    const invitations = res.json() as Array<Record<string, unknown>>
+    expect(invitations).toHaveLength(1)
+    expect(invitations[0]).toMatchObject({ email: 'convidado-wizard@exemplo.com', role: 'admin' })
+    expect(invitations[0]!.token).toBeUndefined()
+    expect(invitations[0]!.tokenHash).toBeUndefined()
+
+    expect((await request('GET', `/v1/organizations/${TENANT_ID}/invitations`, 'member')).statusCode).toBe(
+      403,
+    )
+  })
+
+  it('persiste progresso etapa a etapa sem concluir onboarding nem criar assinatura', async () => {
+    expect(
+      (
+        await request('POST', `/v1/organizations/${TENANT_ID}/onboarding/step`, 'owner', {
+          step: 'review',
+        })
+      ).statusCode,
+    ).toBe(409)
+
+    for (const step of ['presence', 'members', 'review', 'billing'] as const) {
+      const res = await request('POST', `/v1/organizations/${TENANT_ID}/onboarding/step`, 'owner', { step })
+      expect(res.statusCode).toBe(200)
+      expect((res.json() as { onboardingStep: string; onboardingStatus: string }).onboardingStep).toBe(step)
+      expect((res.json() as { onboardingStatus: string }).onboardingStatus).toBe('pending')
+    }
+
+    const subscriptions = await adminPool.db.execute(sql`
+      SELECT subscription_id FROM tenant_subscription WHERE tenant_id = ${TENANT_ID}
+    `)
+    expect(subscriptions).toHaveLength(0)
+    const provider = await adminPool.db.execute<{ provider_name: string | null }>(sql`
+      SELECT provider_name FROM tenant WHERE tenant_id = ${TENANT_ID}
+    `)
+    expect(provider[0]!.provider_name).toBeNull()
+
+    const back = await request('POST', `/v1/organizations/${TENANT_ID}/onboarding/step`, 'owner', {
+      step: 'company',
+    })
+    expect(back.statusCode).toBe(200)
+  })
+
+  it('exige site antes de avançar da presença digital', async () => {
+    const tenantId = randomUUID()
+    await adminPool.db.execute(sql`
+      INSERT INTO tenant (tenant_id, name, type, onboarding_status, onboarding_step)
+      VALUES (${tenantId}, 'Empresa Sem Site', 'organization', 'pending', 'presence')
+    `)
+    await adminPool.db.execute(sql`
+      INSERT INTO organization_member (organization_member_id, tenant_id, user_id, role)
+      VALUES (${randomUUID()}, ${tenantId}, ${ownerId}, 'owner')
+    `)
+    const res = await request('POST', `/v1/organizations/${tenantId}/onboarding/step`, 'owner', {
+      step: 'members',
+    })
+    expect(res.statusCode).toBe(409)
+    expect(res.json()).toMatchObject({ code: 'WEBSITE_REQUIRED' })
+  })
+
+  it('exige atribuição vigente antes de preparar a contratação', async () => {
+    await request('PUT', `/v1/organizations/${WITHOUT_PLAN_TENANT_ID}/website`, 'owner', {
+      websiteUrl: 'https://semplano.test',
+    })
+    for (const step of ['presence', 'members', 'review'] as const) {
+      expect(
+        (
+          await request('POST', `/v1/organizations/${WITHOUT_PLAN_TENANT_ID}/onboarding/step`, 'owner', {
+            step,
+          })
+        ).statusCode,
+      ).toBe(200)
+    }
+    const res = await request(
+      'POST',
+      `/v1/organizations/${WITHOUT_PLAN_TENANT_ID}/onboarding/step`,
+      'owner',
+      {
+        step: 'billing',
+      },
+    )
+    expect(res.statusCode).toBe(409)
+    expect(res.json()).toMatchObject({ code: 'PLAN_ASSIGNMENT_REQUIRED' })
+  })
+
+  it('bloqueia operações com onboarding pendente e libera somente após concluído', async () => {
+    const pending = await request('GET', `/v1/validations?tenantId=${TENANT_ID}`)
+    expect(pending.statusCode).toBe(403)
+    expect(pending.json()).toMatchObject({ code: 'ONBOARDING_INCOMPLETE' })
+
+    await adminPool.db.execute(sql`
+      UPDATE tenant SET onboarding_status = 'completed' WHERE tenant_id = ${TENANT_ID}
+    `)
+    const allowed = await request('GET', `/v1/validations?tenantId=${TENANT_ID}`)
+    expect(allowed.statusCode).toBe(200)
+  })
+
+  it('não permite avançar progresso quando o onboarding já está concluído', async () => {
+    const res = await request('POST', `/v1/organizations/${TENANT_ID}/onboarding/step`, 'owner', {
+      step: 'company',
+    })
+    expect(res.statusCode).toBe(409)
+    expect(res.json()).toMatchObject({ code: 'ONBOARDING_COMPLETED' })
+  })
+})

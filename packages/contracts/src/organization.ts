@@ -2,6 +2,13 @@ import { z } from 'zod'
 
 export const OrganizationTypeSchema = z.enum(['technical', 'organization'])
 export const OrganizationOnboardingStatusSchema = z.enum(['pending', 'completed', 'suspended'])
+export const OrganizationOnboardingStepSchema = z.enum([
+  'company',
+  'presence',
+  'members',
+  'review',
+  'billing',
+])
 export const OrganizationMemberRoleSchema = z.enum(['owner', 'admin', 'member'])
 export const ApiKeyTypeSchema = z.enum(['user', 'm2m'])
 
@@ -23,6 +30,9 @@ export const OrganizationDtoSchema = z.object({
   type: z.string(),
   status: z.string(),
   onboardingStatus: z.string(),
+  websiteUrl: z.string().nullable(),
+  onboardingStep: OrganizationOnboardingStepSchema,
+  onboardingUpdatedAt: z.string().nullable(),
   termsAcceptedAt: z.string().nullable(),
   termsAcceptedBy: z.string().nullable(),
   termsVersion: z.string().nullable(),

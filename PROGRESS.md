@@ -4,6 +4,15 @@ Estado: **F3.3 (medição de uso, idempotência, cotas e reconciliação) entreg
 
 ## Últimas entregas integradas
 
+## Onboarding da organização no Verifier — etapa 4 (2026-12-04)
+
+- Wizard retomável em quatro etapas cadastrais (empresa, presença digital, membros e revisão) mais o encaminhamento para contratação. `tenant.website_url`, `onboarding_step` e `onboarding_updated_at` persistem progresso sem duplicar dados; `onboarding_status` permanece `pending` até a Etapa 5.
+- Novos endpoints Verifier para estado do onboarding, edição owner-only de dados/site, convites pendentes, plano atribuído e transição de etapas. O plano é projetado do snapshot da atribuição, somente leitura.
+- Convites reutilizam o mecanismo existente (HMAC, expiração e token exibido uma vez). Nenhuma assinatura, Customer ou cobrança é criada.
+- `requireCompletedOnboarding` protege validações/evidências/consumo para sessão e M2M; seleção/navegação do Verifier retorna organizações pendentes ao onboarding.
+- Documentação: ADR-0049 e `docs/runbooks/verifier-onboarding.md`. Migration 0100 adiciona presença digital e progresso.
+- Verificação: 11 testes de integração do wizard, regressões de organizações/convites/uso e testes browser do wizard e do Verifier.
+
 ## Cadastro administrativo de organizações — etapa 3 (2026-12-04)
 
 - Novo `POST /v1/admin/organizations` cadastra empresa, responsável e plano em uma única transação. `assignPlan` aceita transação externa, preservando histórico, snapshot, locks e auditoria do PR #99; falha de plano/validação reverte tudo.

@@ -40,6 +40,10 @@ export const OrganizationResponse = z.object({
   type: z.string(),
   status: z.string(),
   onboardingStatus: z.string(),
+  websiteUrl: z.string().nullable(),
+  onboardingStep: z.string(),
+  onboardingUpdatedAt: z.string().nullable(),
+  role: z.string().nullable().optional(),
   termsAcceptedAt: z.string().nullable(),
   termsAcceptedBy: z.string().nullable(),
   termsVersion: z.string().nullable(),
@@ -96,3 +100,81 @@ export type OrganizationInvitationCreatedResponseType = z.infer<typeof Organizat
 export interface OrganizationsControllerDeps {
   readonly db: Db
 }
+
+export const UpdateOrganizationBody = z
+  .object({
+    name: z.string().trim().min(1).max(200).optional(),
+    legalName: z.string().trim().min(1).max(200).nullish(),
+    document: z.string().trim().min(1).max(20).nullish(),
+  })
+  .refine((body) => body.name !== undefined || body.legalName !== undefined || body.document !== undefined, {
+    message: 'Informe ao menos um campo para atualizar',
+  })
+
+export const UpdateWebsiteBody = z.object({
+  websiteUrl: z
+    .string()
+    .trim()
+    .max(2048)
+    .url()
+    .nullable()
+    .refine((value) => value === null || /^https?:\/\//i.test(value), {
+      message: 'A URL deve usar http ou https',
+    }),
+})
+
+export const OnboardingStepBody = z.object({
+  step: z.enum(['company', 'presence', 'members', 'review', 'billing']),
+})
+
+export const OrganizationInvitationResponse = z.object({
+  organizationInvitationId: z.uuid(),
+  tenantId: z.uuid(),
+  email: z.string().email(),
+  role: z.string(),
+  expiresAt: z.iso.datetime(),
+  acceptedAt: z.iso.datetime().nullable(),
+  createdAt: z.iso.datetime(),
+})
+
+export const VerifierPlanAssignment = z.object({
+  planId: z.uuid(),
+  name: z.string(),
+  slug: z.string(),
+  description: z.string().nullable(),
+  agreedPriceMicros: z.number().int().nonnegative(),
+  currency: z.string(),
+  interval: z.string(),
+  intervalCount: z.number().int().positive(),
+  trialPeriodDays: z.number().int().nonnegative().nullable(),
+  includedValidations: z.number().int().nonnegative(),
+  includedCredentials: z.number().int().nonnegative(),
+  features: z.record(z.string(), z.unknown()),
+  services: z.array(
+    z.object({
+      serviceId: z.uuid(),
+      name: z.string(),
+      slug: z.string(),
+      enabled: z.boolean(),
+      includedQuantity: z.number().nullable(),
+      maxUsage: z.number().nullable(),
+      config: z.record(z.string(), z.unknown()),
+    }),
+  ),
+  startedAt: z.iso.datetime(),
+})
+
+export const OnboardingStateResponse = z.object({
+  organization: OrganizationResponse,
+  assignment: VerifierPlanAssignment.nullable(),
+  members: z.array(OrganizationMemberResponse),
+  invitations: z.array(OrganizationInvitationResponse),
+  subscription: z.object({ status: z.string() }).nullable(),
+})
+
+export type UpdateOrganizationBody = z.infer<typeof UpdateOrganizationBody>
+export type UpdateWebsiteBody = z.infer<typeof UpdateWebsiteBody>
+export type OnboardingStepBody = z.infer<typeof OnboardingStepBody>
+export type OrganizationInvitationResponseType = z.infer<typeof OrganizationInvitationResponse>
+export type VerifierPlanAssignmentType = z.infer<typeof VerifierPlanAssignment>
+export type OnboardingStateResponseType = z.infer<typeof OnboardingStateResponse>

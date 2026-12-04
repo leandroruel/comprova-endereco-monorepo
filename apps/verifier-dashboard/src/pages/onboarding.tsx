@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { createOrganization, completeOnboarding, getTermsVersion } from '@/api/client'
+import { OnboardingWizard } from './onboarding/OnboardingWizard'
 import {
   Button,
   Card,
@@ -527,8 +528,7 @@ export function OnboardingPage({
         </div>
       )
     }
-    setStep('terms')
-    return null
+    return <OnboardingWizard tenantId={pendingOrg.tenantId} onComplete={onComplete} />
   }
 
   return (

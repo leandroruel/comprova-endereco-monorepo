@@ -405,3 +405,124 @@ export async function revokeApiKey(tenantId: string, apiKeyId: string): Promise<
     method: 'DELETE',
   })
 }
+
+// ---------------------------------------------------------------------------
+// Onboarding da organização (Etapa 4)
+// ---------------------------------------------------------------------------
+
+export type OnboardingStep = 'company' | 'presence' | 'members' | 'review' | 'billing'
+
+export interface OnboardingOrganization {
+  tenantId: string
+  name: string
+  legalName: string | null
+  document: string | null
+  type: string
+  status: string
+  onboardingStatus: string
+  websiteUrl: string | null
+  onboardingStep: OnboardingStep
+  onboardingUpdatedAt: string | null
+  termsVersion: string | null
+  termsDocumentHash: string | null
+  dataRegion: string
+  rateLimitRps: number
+  burst: number
+  monthlyQuota: number | null
+  createdAt: string
+  role?: string | null
+}
+
+export interface VerifierPlanService {
+  serviceId: string
+  name: string
+  slug: string
+  enabled: boolean
+  includedQuantity: number | null
+  maxUsage: number | null
+  config: Record<string, unknown>
+}
+
+export interface VerifierPlanAssignment {
+  planId: string
+  name: string
+  slug: string
+  description: string | null
+  agreedPriceMicros: number
+  currency: string
+  interval: string
+  intervalCount: number
+  trialPeriodDays: number | null
+  includedValidations: number
+  includedCredentials: number
+  features: Record<string, unknown>
+  services: VerifierPlanService[]
+  startedAt: string
+}
+
+export interface OrganizationMember {
+  organizationMemberId: string
+  tenantId: string
+  userId: string
+  userEmail: string
+  userName: string
+  role: string
+  joinedAt: string
+  invitedBy: string | null
+}
+
+export interface OnboardingState {
+  organization: OnboardingOrganization
+  assignment: VerifierPlanAssignment | null
+  members: OrganizationMember[]
+  invitations: OrganizationInvitation[]
+  subscription: { status: string } | null
+}
+
+export interface OrganizationInvitation {
+  organizationInvitationId: string
+  tenantId: string
+  email: string
+  role: string
+  expiresAt: string
+  acceptedAt: string | null
+  createdAt: string
+}
+
+export async function getOnboardingState(tenantId: string): Promise<OnboardingState> {
+  return apiRequest<OnboardingState>(`/organizations/${tenantId}/onboarding`)
+}
+
+export async function updateOrganizationData(
+  tenantId: string,
+  body: { name?: string; legalName?: string | null; document?: string | null },
+): Promise<OnboardingOrganization> {
+  return apiRequest<OnboardingOrganization>(`/organizations/${tenantId}`, {
+    method: 'PATCH',
+    body: JSON.stringify(body),
+  })
+}
+
+export async function updateWebsite(
+  tenantId: string,
+  websiteUrl: string | null,
+): Promise<{ websiteUrl: string | null }> {
+  return apiRequest<{ websiteUrl: string | null }>(`/organizations/${tenantId}/website`, {
+    method: 'PUT',
+    body: JSON.stringify({ websiteUrl }),
+  })
+}
+
+export async function listInvitations(tenantId: string): Promise<OrganizationInvitation[]> {
+  return apiRequest<OrganizationInvitation[]>(`/organizations/${tenantId}/invitations`)
+}
+
+export async function advanceOnboardingStep(
+  tenantId: string,
+  step: OnboardingStep,
+): Promise<OnboardingOrganization> {
+  return apiRequest<OnboardingOrganization>(`/organizations/${tenantId}/onboarding/step`, {
+    method: 'POST',
+    body: JSON.stringify({ step }),
+  })
+}

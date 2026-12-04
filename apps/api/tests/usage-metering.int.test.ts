@@ -1212,7 +1212,21 @@ describe('usage metering — autenticação por sessão e M2M', () => {
       body: JSON.stringify({ name, email, termsVersion: '1.0.0' }),
     })
     expect(created.statusCode).toBe(201)
-    return (created.json() as { tenantId: string }).tenantId
+    const tenantId = (created.json() as { tenantId: string }).tenantId
+    // Estas rotas são operacionais: a organização precisa ter o onboarding
+    // concluído, como acontece no fluxo real antes do uso do dashboard.
+    const completed = await app.inject({
+      method: 'POST',
+      url: `/v1/organizations/${tenantId}/onboarding/complete`,
+      headers: {
+        Cookie: `verifier-auth.session_token=${cookie}`,
+        'Content-Type': 'application/json',
+        origin: 'http://verifier.localhost:5174',
+      },
+      body: JSON.stringify({ termsVersion: '1.0.0' }),
+    })
+    expect(completed.statusCode).toBe(200)
+    return tenantId
   }
 
   let userACookie = ''
