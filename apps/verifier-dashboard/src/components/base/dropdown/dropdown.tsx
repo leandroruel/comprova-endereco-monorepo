@@ -183,19 +183,20 @@ export function DropdownPopover({
         className,
       )}
     >
-      {/* gap-1 keeps bare DropdownItems 4px apart, the same rhythm as the
-          Select listbox; DropdownDivider's margins are sized to absorb it. */}
-      <AriaDialog
-        aria-label={ariaLabel}
-        onScroll={fade.onScroll}
-        className={cx(
-          'relative flex max-h-[60vh] flex-col gap-1 overflow-y-auto outline-none',
-          dialogClassName,
-        )}
-      >
+      {/* The relative wrapper stays put while the dialog scrolls, so the fade
+          overlay remains pinned to the visible top edge. */}
+      <div className="relative flex min-h-0 flex-col">
+        {/* gap-1 keeps bare DropdownItems 4px apart, the same rhythm as the
+            Select listbox; DropdownDivider's margins are sized to absorb it. */}
+        <AriaDialog
+          aria-label={ariaLabel}
+          onScroll={fade.onScroll}
+          className={cx('flex max-h-[60vh] flex-col gap-1 overflow-y-auto outline-none', dialogClassName)}
+        >
+          <DropdownVariantContext.Provider value={variant}>{children}</DropdownVariantContext.Provider>
+        </AriaDialog>
         <ScrollFade progress={fade.progress} />
-        <DropdownVariantContext.Provider value={variant}>{children}</DropdownVariantContext.Provider>
-      </AriaDialog>
+      </div>
     </AriaPopover>
   )
 }
