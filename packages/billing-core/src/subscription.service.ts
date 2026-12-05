@@ -20,6 +20,7 @@ import {
   PlanMismatchError,
 } from './assignment.service.js'
 import { BillingError } from './errors.js'
+import type { SubscriptionNotificationHooks } from './notification-hooks.js'
 import { randomUUID } from 'node:crypto'
 
 /**
@@ -126,7 +127,21 @@ export class SubscriptionService {
     private readonly planService: BillingPlanService,
     private readonly customerService: CustomerService,
     private readonly invoiceService: InvoiceService,
+    private readonly notifications?: SubscriptionNotificationHooks,
   ) {}
+
+  /**
+   * Hooks são best-effort por contrato. A captura aqui é a última garantia de
+   * que um problema de e-mail não interrompe contratação, cancelamento ou
+   * processamento de webhook.
+   */
+  private async emitNotification(action: () => Promise<void>): Promise<void> {
+    try {
+      await action()
+    } catch {
+      // O dispatcher registra a falha com contexto; o fluxo comercial segue.
+    }
+  }
 
   /**
    * Ativa billing sem manter transação PostgreSQL aberta no provider.
@@ -450,6 +465,15 @@ export class SubscriptionService {
             updatedAt: sql`now()`,
           })
           .where(eq(t.tenantBillingOperation.operationId, operation.operationId))
+        if (created.status === 'active' || created.status === 'trialing') {
+          await this.emitNotification(async () => {
+            await this.notifications?.onSubscriptionActivated?.({
+              tenantId: input.tenantId,
+              subscriptionId: created.id,
+              db: tx,
+            })
+          })
+        }
         return created
       })
     } catch (error) {
@@ -799,7 +823,7 @@ export class SubscriptionService {
       )
     })
 
-    return withTenant(this.db, tenantId, async (tx) => {
+    const refreshed = await withTenant(this.db, tenantId, async (tx) => {
       const [subscription] = await tx
         .select()
         .from(t.tenantSubscription)
@@ -808,6 +832,23 @@ export class SubscriptionService {
         .limit(1)
       return subscription ?? null
     })
+
+    // Cobre a retentativa de pagamento: a assinatura existente só vira
+    // active/trialing depois da cobrança e do refresh no provedor.
+    if (
+      refreshed &&
+      (refreshed.status === 'active' || refreshed.status === 'trialing') &&
+      current.status !== refreshed.status
+    ) {
+      await this.emitNotification(async () => {
+        await this.notifications?.onSubscriptionActivated?.({
+          tenantId,
+          subscriptionId: refreshed.id,
+          db: this.db,
+        })
+      })
+    }
+    return refreshed
   }
 
   /**
@@ -865,10 +906,18 @@ export class SubscriptionService {
       .limit(1)
     if (!operation) return false
 
-    await db
+    const completed = await db
       .update(t.tenant)
       .set({ onboardingStatus: 'completed', onboardingUpdatedAt: sql`now()` })
       .where(and(eq(t.tenant.tenantId, tenantId), eq(t.tenant.onboardingStatus, 'pending')))
+      .returning({ tenantId: t.tenant.tenantId })
+    if (completed.length > 0) {
+      // O evento é emitido apenas na transição real. Leituras repetidas do
+      // estado de billing não reenviam a mensagem.
+      await this.emitNotification(async () => {
+        await this.notifications?.onOnboardingCompleted?.({ tenantId, db })
+      })
+    }
     return true
   }
 
@@ -1092,6 +1141,12 @@ export class SubscriptionService {
           await withTenant(this.db, tenantId, (db) =>
             this.handleSubscriptionCanceled(event.providerSubscriptionId!, db),
           )
+          await this.emitNotification(async () => {
+            await this.notifications?.onSubscriptionCancelled?.({
+              tenantId,
+              idempotencyKey: event.providerSubscriptionId!,
+            })
+          })
         }
         break
 
@@ -1117,6 +1172,14 @@ export class SubscriptionService {
       case 'invoice.payment_failed':
         if (event.providerInvoiceId && event.providerName) {
           await this.invoiceService.syncInvoice(event.providerInvoiceId, event.providerName)
+          if (tenantId) {
+            await this.emitNotification(async () => {
+              await this.notifications?.onPaymentFailed?.({
+                tenantId,
+                idempotencyKey: `invoice:${event.providerInvoiceId}`,
+              })
+            })
+          }
         }
         break
 
@@ -1132,6 +1195,22 @@ export class SubscriptionService {
       case 'payment_intent.requires_confirmation':
         if (event.providerPaymentId && event.providerName) {
           await this.invoiceService.syncPayment(event.providerPaymentId, event.providerName)
+          if (event.type === 'payment_intent.payment_failed' && tenantId) {
+            await this.emitNotification(async () => {
+              await this.notifications?.onPaymentFailed?.({
+                tenantId,
+                idempotencyKey: `payment:${event.providerPaymentId}`,
+              })
+            })
+          }
+          if (event.type === 'payment_intent.requires_action' && tenantId) {
+            await this.emitNotification(async () => {
+              await this.notifications?.onPaymentActionRequired?.({
+                tenantId,
+                idempotencyKey: `payment:${event.providerPaymentId}`,
+              })
+            })
+          }
         }
         break
 
@@ -1155,10 +1234,35 @@ export class SubscriptionService {
     tenantId: string,
   ): Promise<void> {
     const provider = this.providerRegistry.get(providerName)
-    const providerSub = await provider.getSubscription(providerSubscriptionId)
-    await withTenant(this.db, tenantId, (db) =>
-      this.persistProviderSubscription(providerSubscriptionId, providerSub, db),
+    const [previous] = await withTenant(this.db, tenantId, (db) =>
+      db
+        .select({ status: t.tenantSubscription.status })
+        .from(t.tenantSubscription)
+        .where(eq(t.tenantSubscription.providerSubscriptionId, providerSubscriptionId))
+        .limit(1),
     )
+    const providerSub = await provider.getSubscription(providerSubscriptionId)
+    const [updated] = await withTenant(this.db, tenantId, async (db) => {
+      await this.persistProviderSubscription(providerSubscriptionId, providerSub, db)
+      return db
+        .select({ id: t.tenantSubscription.id, status: t.tenantSubscription.status })
+        .from(t.tenantSubscription)
+        .where(eq(t.tenantSubscription.providerSubscriptionId, providerSubscriptionId))
+        .limit(1)
+    })
+    if (
+      updated &&
+      (updated.status === 'active' || updated.status === 'trialing') &&
+      previous?.status !== updated.status
+    ) {
+      await this.emitNotification(async () => {
+        await this.notifications?.onSubscriptionActivated?.({
+          tenantId,
+          subscriptionId: updated.id,
+          db: this.db,
+        })
+      })
+    }
   }
 
   private async persistProviderSubscription(

@@ -23,6 +23,7 @@ import {
   VerifierPlanAssignment,
 } from './organizations.schema.js'
 import { requireOrganizationAccess, requireAdminOrOwner, requireOwner } from '../../plugins/organization.js'
+import type { NotificationDispatcher } from '@comprova/notifications'
 
 const requireSessionUser = async (
   request: FastifyRequest,
@@ -41,6 +42,7 @@ export type OrganizationsRoutesDeps = {
   readonly termsApproved: boolean
   /** Hash SHA-256 do documento jurídico dos termos, definido pelo servidor. */
   readonly termsDocumentHash: string | null
+  readonly notifications?: NotificationDispatcher
 }
 
 export const registerOrganizationsRoutes = (

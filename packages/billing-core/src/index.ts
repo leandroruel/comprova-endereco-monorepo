@@ -27,6 +27,7 @@ export {
 } from './catalog.service.js'
 export { CustomerService } from './customer.service.js'
 export { SubscriptionService } from './subscription.service.js'
+export type { SubscriptionNotificationHooks } from './notification-hooks.js'
 export { InvoiceService } from './invoice.service.js'
 export {
   makeAssignmentService,

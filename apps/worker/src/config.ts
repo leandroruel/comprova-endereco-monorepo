@@ -39,6 +39,12 @@ export interface WorkerEnv {
   readonly signingKeyProvider?: 'local' | 'aws-kms'
   /** Região do AWS KMS. */
   readonly awsKmsRegion?: string
+  /** Credenciais do envio transacional; ausentes = loop de e-mail desligado. */
+  readonly resendApiKey?: string
+  readonly emailFrom?: string
+  readonly emailReplyTo?: string
+  readonly emailPayloadEncryptionKey?: string
+  readonly emailPollIntervalMs: number
 }
 
 export const findRepoRoot = (startDir: string): string => {
@@ -73,6 +79,10 @@ export const workerEnvFromProcess = (env: NodeJS.ProcessEnv = process.env): Work
     credentialSigningKeys: nonEmpty(env.CREDENTIAL_SIGNING_KEYS),
     signingKeyProvider: nonEmpty(env.SIGNING_KEY_PROVIDER),
     awsKmsRegion: nonEmpty(env.AWS_KMS_REGION),
+    resendApiKey: nonEmpty(env.RESEND_API_KEY),
+    emailFrom: nonEmpty(env.EMAIL_FROM),
+    emailReplyTo: nonEmpty(env.EMAIL_REPLY_TO),
+    emailPayloadEncryptionKey: nonEmpty(env.EMAIL_PAYLOAD_ENCRYPTION_KEY),
   }
 
   const parsedAnalysisMaxBytes = Number(
@@ -105,6 +115,15 @@ export const workerEnvFromProcess = (env: NodeJS.ProcessEnv = process.env): Work
     throw new Error('DOCUMENT_INTELLIGENCE_MAX_FILE_SIZE_MB must be an integer between 1 and 1024')
   }
 
+  const parsedEmailPollIntervalMs = Number(nonEmpty(env.EMAIL_POLL_INTERVAL_MS) ?? 5_000)
+  if (
+    !Number.isInteger(parsedEmailPollIntervalMs) ||
+    parsedEmailPollIntervalMs < 1_000 ||
+    parsedEmailPollIntervalMs > 300_000
+  ) {
+    throw new Error('EMAIL_POLL_INTERVAL_MS must be an integer between 1000 and 300000')
+  }
+
   return {
     databaseUrl,
     referenceDbUrl: nonEmpty(env.REFERENCE_DATABASE_URL),
@@ -113,6 +132,7 @@ export const workerEnvFromProcess = (env: NodeJS.ProcessEnv = process.env): Work
     evidenceAnalysisMaxBytes: parsedAnalysisMaxBytes,
     documentIntelligenceTimeoutMs: parsedDiTimeoutMs,
     documentIntelligenceMaxFileSizeMb: parsedDiMaxFileSizeMb,
+    emailPollIntervalMs: parsedEmailPollIntervalMs,
     logLevel: env.LOG_LEVEL ?? 'info',
     logFile: nonEmpty(env.LOG_FILE),
     credentialIssuerOrigin: optional.credentialIssuerOrigin,

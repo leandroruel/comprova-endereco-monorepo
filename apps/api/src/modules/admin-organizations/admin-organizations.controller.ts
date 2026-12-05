@@ -49,6 +49,7 @@ export const makeAdminOrganizationsController = (deps: Partial<AdminOrganization
           adminDb: deps.adminDb,
           termsVersion: deps.termsVersion ?? null,
           termsDocumentHash: deps.termsDocumentHash ?? null,
+          ...(deps.notifications !== undefined ? { notifications: deps.notifications } : {}),
         })
 
   return {

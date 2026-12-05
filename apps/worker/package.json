@@ -12,6 +12,7 @@
     "@comprova/contracts": "workspace:^",
     "@comprova/core": "workspace:^",
     "@comprova/db": "workspace:^",
+    "@comprova/notifications": "workspace:^",
     "@comprova/observability": "workspace:^",
     "@comprova/providers": "workspace:^",
     "postgres": "^3.4.9",

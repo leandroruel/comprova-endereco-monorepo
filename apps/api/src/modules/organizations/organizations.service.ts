@@ -1,6 +1,7 @@
 import { and, desc, eq, isNull, sql, withTenant } from '@comprova/db'
 import * as t from '@comprova/db'
 import { makeAssignmentService, type ActivePlanAssignment } from '@comprova/billing-core'
+import type { NotificationDispatcher } from '@comprova/notifications'
 import {
   type OrganizationDto,
   type OrganizationMemberDto,
@@ -34,6 +35,7 @@ export interface OrganizationsServiceDeps {
   readonly termsApproved: boolean
   /** Hash SHA-256 do documento jurídico dos termos, definido exclusivamente pelo servidor. */
   readonly termsDocumentHash: string | null
+  readonly notifications?: NotificationDispatcher
 }
 
 /**
@@ -497,11 +499,12 @@ export const makeOrganizationsService = (deps: OrganizationsServiceDeps) => {
     // feita na aceitação, que também normaliza ambos os lados.
     const normalizedEmail = normalizeEmail(email)
 
+    const invitationId = randomUUID()
     const [invitation] = await withTenant(db, tenantId, async (tx) => {
-      return tx
+      const inserted = await tx
         .insert(t.organizationInvitation)
         .values({
-          organizationInvitationId: randomUUID(),
+          organizationInvitationId: invitationId,
           tenantId,
           email: normalizedEmail,
           tokenHash,
@@ -509,6 +512,33 @@ export const makeOrganizationsService = (deps: OrganizationsServiceDeps) => {
           expiresAt,
         })
         .returning()
+
+      const [organization] = await tx
+        .select({ name: t.tenant.name })
+        .from(t.tenant)
+        .where(eq(t.tenant.tenantId, tenantId))
+        .limit(1)
+      const [inviterUser] = await tx
+        .select({ name: t.verifierAuthUser.name })
+        .from(t.verifierAuthUser)
+        .where(eq(t.verifierAuthUser.id, inviterUserId))
+        .limit(1)
+      if (inserted[0]) {
+        await deps.notifications?.organizationInvitation(
+          {
+            tenantId,
+            invitationId,
+            email: normalizedEmail,
+            role,
+            token,
+            expiresAt,
+            organizationName: organization?.name ?? tenantId,
+            inviterName: inviterUser?.name ?? null,
+          },
+          tx,
+        )
+      }
+      return inserted
     })
 
     if (!invitation) {

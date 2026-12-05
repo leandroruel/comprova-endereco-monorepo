@@ -175,6 +175,22 @@ const EnvSchema = z.object({
    * eventos recebidos do Stripe.
    */
   STRIPE_WEBHOOK_SECRET: z.string().min(1).optional(),
+  /**
+   * E-mails transacionais (Resend). A API apenas enfileira; o worker envia.
+   * Sem `RESEND_API_KEY` a notificação fica desabilitada, sem afetar os
+   * fluxos de domínio. `EMAIL_FROM` e a chave de criptografia são exigidos
+   * quando o provedor está configurado.
+   */
+  RESEND_API_KEY: z.string().min(1).optional(),
+  /** Segredo `whsec_...` usado para validar os webhooks Svix do Resend. */
+  RESEND_WEBHOOK_SECRET: z.string().min(1).optional(),
+  /** Remetente verificado no Resend (ex.: Comprova <transacional@dominio>). */
+  EMAIL_FROM: z.string().min(3).optional(),
+  EMAIL_REPLY_TO: z.string().email().optional(),
+  /** Base pública do Verifier usada nos links; default = primeira origem CORS. */
+  EMAIL_APP_BASE_URL: z.string().url().optional(),
+  /** Segredo local para AES-256-GCM dos links com token na fila. */
+  EMAIL_PAYLOAD_ENCRYPTION_KEY: z.string().min(16).optional(),
 })
 
 export type AppConfig = z.infer<typeof EnvSchema>
@@ -183,6 +199,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const parsed = EnvSchema.safeParse(env)
   if (!parsed.success) {
     throw new Error(`invalid configuration: ${z.prettifyError(parsed.error)}`)
+  }
+  if (
+    parsed.data.RESEND_API_KEY !== undefined &&
+    (parsed.data.EMAIL_FROM === undefined || parsed.data.EMAIL_PAYLOAD_ENCRYPTION_KEY === undefined)
+  ) {
+    throw new Error(
+      'invalid configuration: RESEND_API_KEY requires EMAIL_FROM and EMAIL_PAYLOAD_ENCRYPTION_KEY',
+    )
   }
   // Fora de desenvolvimento/teste a origem precisa ser um nome DNS público:
   // `issuer.test`, `localhost`, `.local` e IP literal passam pelo parser (são
