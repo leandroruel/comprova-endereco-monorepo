@@ -94,6 +94,12 @@ export const requireOrgRole =
 export const requireOwner = requireOrgRole(['owner'])
 export const requireAdminOrOwner = requireOrgRole(['admin', 'owner'])
 
+export { requireOperationalAccess } from '../modules/authorization/authorization.middleware.js'
+export type {
+  OperationalAuthorizationResult,
+  OperationalBlockedReason,
+} from '../modules/authorization/authorization.service.js'
+
 /**
  * Bloqueio operacional explícito, aplicado somente às rotas operacionais que o
  * declaram (validações/evidências/consumo). Não é um guard global: rotas de

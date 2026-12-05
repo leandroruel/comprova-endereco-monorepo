@@ -9,7 +9,8 @@ import type { Logger } from '@comprova/observability'
 import type { ZodTypeProvider } from '@fastify/type-provider-zod'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { DocumentIntelligenceError, type DocumentIntelligenceClient } from '@comprova/providers'
-import { requireWriteScope } from '../../plugins/scope.js'
+import { requireWriteScope, requireSessionOrM2MVerify } from '../../plugins/scope.js'
+import { requireOperationalAccess } from '../../plugins/organization.js'
 import {
   EVIDENCE_MULTIPART_OVERHEAD_BYTES,
   EvidenceMultipartError,
@@ -22,6 +23,7 @@ export interface DocumentRoutesDeps {
   /** Limite real do PDF (o multipart do Fastify também limita). */
   readonly maxBytes: number
   readonly logger: Logger
+  readonly db: import('@comprova/db').Db
 }
 
 const sendProblem = (reply: FastifyReply, value: Problem): FastifyReply =>
@@ -90,7 +92,7 @@ export const registerDocumentRoutes = (instance: FastifyInstance, deps: Document
   app.post(
     '/documents/parse',
     {
-      preHandler: requireWriteScope,
+      preHandler: [requireSessionOrM2MVerify(deps.db), requireWriteScope, requireOperationalAccess(deps.db)],
       schema: {
         response: {
           200: DocumentIntelligenceResponseSchema,

@@ -458,6 +458,7 @@ export const buildApp = async (deps: AppDeps): Promise<FastifyInstance> => {
         client: documentIntelligence,
         maxBytes: documentIntelligenceMaxBytes,
         logger: deps.logger,
+        db: deps.db,
       })
       registerMeRoute(v1, requireWriteScope)
       // TERMS_VERSION é opcional no boot: a validação da versão ocorre apenas

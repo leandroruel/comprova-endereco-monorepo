@@ -24,6 +24,7 @@ import {
   requireScope,
   requireTenantMatch,
 } from '../../plugins/scope.js'
+import { requireOperationalAccess } from '../../plugins/organization.js'
 
 export const registerHolderRoutes = (instance: FastifyInstance, deps: HolderRoutesDeps): void => {
   const app = instance.withTypeProvider<ZodTypeProvider>()
@@ -53,6 +54,7 @@ export const registerHolderRoutes = (instance: FastifyInstance, deps: HolderRout
         requireSessionOrM2M(deps.db),
         requireTenantMatch,
         requireScope('holders:write'),
+        requireOperationalAccess(deps.db),
       ],
       schema: {
         querystring: z.object({ tenantId: z.string().uuid() }),
@@ -88,6 +90,7 @@ export const registerHolderRoutes = (instance: FastifyInstance, deps: HolderRout
         requireSessionOrM2M(deps.db),
         requireTenantMatch,
         requireScope('holders:read'),
+        requireOperationalAccess(deps.db),
       ],
       schema: {
         querystring: z.object({
@@ -118,6 +121,7 @@ export const registerHolderRoutes = (instance: FastifyInstance, deps: HolderRout
         requireSessionOrM2M(deps.db),
         requireTenantMatch,
         requireScope('holders:read'),
+        requireOperationalAccess(deps.db),
       ],
       schema: {
         params: HolderIdParams,
@@ -145,6 +149,7 @@ export const registerHolderRoutes = (instance: FastifyInstance, deps: HolderRout
         requireSessionOrM2M(deps.db),
         requireTenantMatch,
         requireScope('holders:write'),
+        requireOperationalAccess(deps.db),
       ],
       schema: {
         params: HolderIdParams,
@@ -183,6 +188,7 @@ export const registerHolderRoutes = (instance: FastifyInstance, deps: HolderRout
         requireSessionOrM2M(deps.db),
         requireTenantMatch,
         requireScope('kyc:write'),
+        requireOperationalAccess(deps.db),
       ],
       schema: {
         params: HolderIdParams,
@@ -217,6 +223,7 @@ export const registerHolderRoutes = (instance: FastifyInstance, deps: HolderRout
         requireSessionOrM2M(deps.db),
         requireTenantMatch,
         requireScope('kyc:read'),
+        requireOperationalAccess(deps.db),
       ],
       schema: {
         params: HolderIdParams,
@@ -250,6 +257,7 @@ export const registerHolderRoutes = (instance: FastifyInstance, deps: HolderRout
         requireSessionOrM2M(deps.db),
         requireTenantMatch,
         requireScope('kyc:read'),
+        requireOperationalAccess(deps.db),
       ],
       schema: {
         params: z.object({
@@ -281,6 +289,7 @@ export const registerHolderRoutes = (instance: FastifyInstance, deps: HolderRout
         requireSessionOrM2M(deps.db),
         requireTenantMatch,
         requireScope('kyc:write'),
+        requireOperationalAccess(deps.db),
       ],
       schema: {
         params: z.object({
@@ -318,6 +327,7 @@ export const registerHolderRoutes = (instance: FastifyInstance, deps: HolderRout
         requireSessionOrM2M(deps.db),
         requireTenantMatch,
         requireScope('kyc:read'),
+        requireOperationalAccess(deps.db),
       ],
       schema: {
         params: z.object({

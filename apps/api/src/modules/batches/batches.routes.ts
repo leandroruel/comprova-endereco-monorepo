@@ -1,6 +1,7 @@
 import type { ZodTypeProvider } from '@fastify/type-provider-zod'
 import type { FastifyInstance } from 'fastify'
-import { requireReadScope, requireWriteScope } from '../../plugins/scope.js'
+import { requireReadScope, requireWriteScope, requireSessionOrM2MVerify } from '../../plugins/scope.js'
+import { requireOperationalAccess } from '../../plugins/organization.js'
 import { verifierUserId } from '../../plugins/session.js'
 import { makeBatchController, type BatchControllerDeps } from './batches.controller.js'
 import {
@@ -22,7 +23,7 @@ export const registerBatchRoutes = (instance: FastifyInstance, deps: BatchRoutes
   app.post(
     '/batches',
     {
-      preHandler: requireWriteScope,
+      preHandler: [requireSessionOrM2MVerify(deps.db), requireWriteScope, requireOperationalAccess(deps.db)],
       schema: {
         body: CreateBatchRequest,
         response: { 202: CreateBatchResponse, 422: BatchProblemResponse },
@@ -35,14 +36,17 @@ export const registerBatchRoutes = (instance: FastifyInstance, deps: BatchRoutes
 
   app.get(
     '/batches',
-    { preHandler: requireReadScope, schema: { response: { 200: BatchListResponse } } },
+    {
+      preHandler: [requireSessionOrM2MVerify(deps.db), requireReadScope, requireOperationalAccess(deps.db)],
+      schema: { response: { 200: BatchListResponse } },
+    },
     async (request) => controller.list(request.tenant?.tenantId, verifierUserId(request) ?? undefined),
   )
 
   app.get(
     '/batches/:id',
     {
-      preHandler: requireReadScope,
+      preHandler: [requireSessionOrM2MVerify(deps.db), requireReadScope, requireOperationalAccess(deps.db)],
       schema: {
         params: BatchIdParams,
         response: { 200: BatchDetailsResponse, 404: BatchProblemResponse },
@@ -53,7 +57,10 @@ export const registerBatchRoutes = (instance: FastifyInstance, deps: BatchRoutes
 
   app.get(
     '/batches/:id/export',
-    { preHandler: requireReadScope, schema: { params: BatchIdParams, querystring: BatchExportQuery } },
+    {
+      preHandler: [requireSessionOrM2MVerify(deps.db), requireReadScope, requireOperationalAccess(deps.db)],
+      schema: { params: BatchIdParams, querystring: BatchExportQuery },
+    },
     async (request, reply) =>
       controller.export(request.tenant?.tenantId, request.params.id, request.query.format, reply),
   )
