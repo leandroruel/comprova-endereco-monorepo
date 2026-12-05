@@ -7,7 +7,7 @@ import { createDbPool, eq, runMigrations, sql } from '@comprova/db'
 import * as t from '@comprova/db'
 import type { BillingProvider } from '@comprova/billing-core'
 import { ProviderRegistry } from '@comprova/billing-core'
-import { startTestDb, startTestRedis, TEST_APP_DB_PASSWORD } from '@comprova/testing'
+import { createVerifierUser, startTestDb, startTestRedis, TEST_APP_DB_PASSWORD } from '@comprova/testing'
 import { buildApp } from '../src/app.js'
 
 // ---------------------------------------------------------------------------
@@ -157,13 +157,18 @@ const adminCookie = cookieOf(adminSignIn.headers['set-cookie'])
 // Sessão verifier (role padrão, não admin) para os testes de autorização.
 const VERIFIER_EMAIL = `verifier-catalog-${Date.now()}@exemplo.com`
 const VERIFIER_PASSWORD = 'SenhaForte123!'
-const verifierSignUp = await app.inject({
-  method: 'POST',
-  url: '/v1/auth/verifier/sign-up/email',
-  body: { email: VERIFIER_EMAIL, password: VERIFIER_PASSWORD, name: 'Verifier Catalog' },
+await createVerifierUser(adminPool.db, {
+  email: VERIFIER_EMAIL,
+  password: VERIFIER_PASSWORD,
+  name: 'Verifier Catalog',
 })
-expect(verifierSignUp.statusCode).toBe(200)
-const verifierCookie = cookieOf(verifierSignUp.headers['set-cookie'])
+const verifierSignIn = await app.inject({
+  method: 'POST',
+  url: '/v1/auth/verifier/sign-in/email',
+  body: { email: VERIFIER_EMAIL, password: VERIFIER_PASSWORD },
+})
+expect(verifierSignIn.statusCode).toBe(200)
+const verifierCookie = cookieOf(verifierSignIn.headers['set-cookie'])
 
 const ADMIN = { cookie: adminCookie, origin: 'http://admin.localhost:5173' }
 const VERIFIER = { cookie: verifierCookie, origin: 'http://verifier.localhost:5174' }

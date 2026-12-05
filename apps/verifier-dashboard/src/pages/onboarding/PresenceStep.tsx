@@ -42,15 +42,13 @@ export function PresenceStep({
           }}
         >
           <div className="space-y-2">
-            <label className="text-sm font-medium" htmlFor="organization-website">
-              URL do site
-            </label>
             <Input
               id="organization-website"
+              label="URL do site"
               type="url"
               placeholder="https://www.empresa.com.br"
               value={url}
-              onChange={(event) => setUrl(event.target.value)}
+              onChange={(value) => setUrl(value)}
               required
             />
           </div>

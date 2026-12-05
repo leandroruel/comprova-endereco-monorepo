@@ -35,6 +35,7 @@ export const createAuthVerifier = (
     advanced: { cookiePrefix: 'verifier-auth' },
     emailAndPassword: {
       enabled: true,
+      disableSignUp: true,
       minPasswordLength: 8,
     },
     session: {

@@ -2,7 +2,7 @@ import { createDbPool, makeApiKeyHasher, runMigrations, type Db } from '@comprov
 import { randomUUID } from 'node:crypto'
 import * as t from '@comprova/db'
 import { createLogger, createMetrics } from '@comprova/observability'
-import { startTestDb, startTestRedis, TEST_APP_DB_PASSWORD } from '@comprova/testing'
+import { createVerifierUser, startTestDb, startTestRedis, TEST_APP_DB_PASSWORD } from '@comprova/testing'
 import Redis from 'ioredis'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { buildApp } from '../src/app.js'
@@ -12,6 +12,7 @@ const PEPPER = 'test-pepper-123'
 const db = await startTestDb()
 await runMigrations({ adminUrl: db.adminUrl, rolePassword: TEST_APP_DB_PASSWORD })
 const appPool = createDbPool(db.appUrl)
+const adminPool = createDbPool(db.adminUrl)
 const testRedis = await startTestRedis()
 const redis = new Redis(testRedis.url)
 
@@ -41,16 +42,8 @@ const app = await buildApp({
 let ownerSessionCookie: string
 let m2mOrgTenantId: string
 
-const signUp = async (email: string, password: string, name: string): Promise<string> => {
-  const res = await app.inject({
-    method: 'POST',
-    url: '/v1/auth/verifier/sign-up/email',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email, password, name }),
-  })
-  expect(res.statusCode).toBe(200)
-  return (res.json() as { user?: { id: string } }).user!.id
-}
+const signUp = async (email: string, password: string, name: string): Promise<string> =>
+  createVerifierUser(adminPool.db, { email, name, password })
 
 const loginAndGetCookie = async (email: string, password: string): Promise<string> => {
   const res = await app.inject({
@@ -114,6 +107,7 @@ afterAll(async () => {
   await app.close()
   redis.disconnect()
   await appPool.end()
+  await adminPool.end()
   await testRedis.stop()
   await db.stop()
 })

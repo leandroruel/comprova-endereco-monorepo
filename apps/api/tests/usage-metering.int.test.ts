@@ -17,6 +17,7 @@ import {
   TEST_APP_DB_PASSWORD,
   createApiKey,
   createTenant,
+  createVerifierUser,
 } from '@comprova/testing'
 import Redis from 'ioredis'
 // eslint-disable-next-line @typescript-eslint/no-unused-vars -- beforeEach é usado em vários describes abaixo
@@ -1169,13 +1170,7 @@ describe('usage metering — identidade comercial (uma unidade faturável por va
 
 describe('usage metering — autenticação por sessão e M2M', () => {
   const signUp = async (email: string, password: string, name: string): Promise<void> => {
-    const res = await app.inject({
-      method: 'POST',
-      url: '/v1/auth/verifier/sign-up/email',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, password, name }),
-    })
-    expect(res.statusCode).toBe(200)
+    await createVerifierUser(adminPool.db, { email, password, name })
   }
 
   const loginAndGetCookie = async (email: string, password: string): Promise<string> => {

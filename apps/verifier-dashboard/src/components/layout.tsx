@@ -1,5 +1,16 @@
-import { useState } from 'react'
-import { LogOut, LayoutDashboard, Users, ShieldCheck, FileSearch, Menu, X } from 'lucide-react'
+import { useState, type ComponentType } from 'react'
+import {
+  RiLogoutBoxRLine as LogOut,
+  RiDashboardLine as LayoutDashboard,
+  RiTeamLine as Users,
+  RiShieldCheckLine as ShieldCheck,
+  RiFileSearchLine as FileSearch,
+  RiMenuLine as Menu,
+  RiCloseLine as X,
+} from '@remixicon/react'
+import { Avatar } from '@/components/base/avatar/avatar'
+import { Select, SelectItem } from '@/components/base/select/select'
+import { Button, Separator } from '@/components/ui'
 
 interface LayoutProps {
   user: { id: string; email: string; name: string; role: string }
@@ -13,8 +24,9 @@ interface LayoutProps {
 }
 
 type Route = 'login' | 'onboarding' | 'dashboard' | 'members' | 'integrations' | 'validations'
+type NavIcon = ComponentType<{ className?: string; 'aria-hidden'?: boolean | 'true' | 'false' }>
 
-const navItems: Array<{ label: string; route: Route; icon: React.ElementType }> = [
+const navItems: Array<{ label: string; route: Route; icon: NavIcon }> = [
   { label: 'Visão geral', route: 'dashboard', icon: LayoutDashboard },
   { label: 'Validações', route: 'validations', icon: FileSearch },
   { label: 'Membros', route: 'members', icon: Users },
@@ -43,46 +55,49 @@ export function Layout({
             <span className="text-xl font-bold tracking-tight">comprova</span>
             <span className="ml-1 text-sm text-muted-foreground">.endereco</span>
           </div>
-          <button
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            aria-label="Fechar menu"
             onClick={() => setSidebarOpen(false)}
-            className="md:hidden p-2 text-muted-foreground hover:text-foreground"
-          >
-            <X className="h-5 w-5" />
-          </button>
+            className="md:hidden"
+            leadingIcon={X}
+          ></Button>
         </div>
         <div className="flex h-full flex-col py-6 overflow-y-auto">
           <div className="px-4 space-y-2">
             <p className="px-2 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
               Organização
             </p>
-            <select
-              value={activeOrgId ?? ''}
-              onChange={(e) => setActiveOrgId(e.target.value || null)}
-              className="w-full rounded-lg border border-input bg-input px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            <Select
+              aria-label="Organização ativa"
+              placeholder="Selecionar organização"
+              selectedKey={activeOrgId ?? null}
+              onSelectionChange={(key) => setActiveOrgId(key === null ? null : String(key))}
+              className="w-full"
             >
-              <option value="">Selecionar organização</option>
               {organizations.map((org) => (
-                <option key={org.tenantId} value={org.tenantId}>
+                <SelectItem key={org.tenantId} id={org.tenantId}>
                   {org.name} ({org.role})
-                </option>
+                </SelectItem>
               ))}
-            </select>
+            </Select>
             {navItems.map((item) => (
-              <button
+              <Button
                 key={item.route}
+                type="button"
+                variant={currentRoute === item.route ? 'secondary' : 'ghost'}
                 onClick={() => {
                   setRoute(item.route)
                   setSidebarOpen(false)
                 }}
-                className={`flex w-full items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
-                  currentRoute === item.route
-                    ? 'bg-primary text-primary-foreground'
-                    : 'text-muted-foreground hover:bg-accent hover:text-foreground'
-                }`}
+                aria-current={currentRoute === item.route ? 'page' : undefined}
+                className="w-full justify-start gap-3 rounded-lg px-3 py-2"
+                leadingIcon={item.icon}
               >
-                <item.icon className="h-4 w-4 shrink-0" />
                 {item.label}
-              </button>
+              </Button>
             ))}
           </div>
           <div className="mt-auto px-4 pb-6 space-y-2">
@@ -90,13 +105,15 @@ export function Layout({
             <p className="px-2 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
               Conta
             </p>
-            <button
+            <Button
+              type="button"
+              variant="destructive"
               onClick={onLogout}
-              className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium text-destructive transition-colors hover:bg-red-50"
+              className="w-full justify-start gap-3 rounded-lg px-3 py-2"
+              leadingIcon={LogOut}
             >
-              <LogOut className="h-4 w-4 shrink-0 text-destructive" />
               Sair
-            </button>
+            </Button>
           </div>
         </div>
       </nav>
@@ -112,16 +129,17 @@ export function Layout({
       >
         {/* Header mobile */}
         <div className="lg:hidden flex items-center justify-between h-14 px-4 border-b border-background">
-          <button
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            aria-label="Abrir menu"
             onClick={() => setSidebarOpen(true)}
-            className="p-2 text-muted-foreground hover:text-foreground"
-          >
-            <Menu className="h-5 w-5" />
-          </button>
+            className="lg:hidden"
+            leadingIcon={Menu}
+          ></Button>
           <div className="flex items-center gap-2">
-            <div className="h-8 w-8 rounded-full bg-muted flex items-center justify-center text-xs font-medium overflow-hidden">
-              {user.name.charAt(0).toUpperCase()}
-            </div>
+            <Avatar initials={user.name.charAt(0).toUpperCase()} aria-label={user.name} />
             <div className="hidden md:flex flex-col items-end">
               <span className="text-sm font-medium">{user.name}</span>
               <span className="text-xs text-muted-foreground">{user.email}</span>
@@ -133,8 +151,4 @@ export function Layout({
       </div>
     </div>
   )
-}
-
-function Separator({ className: _className, ...props }: React.ComponentPropsWithoutRef<'hr'>) {
-  return <hr className="my-4 h-px bg-border" {...props} />
 }

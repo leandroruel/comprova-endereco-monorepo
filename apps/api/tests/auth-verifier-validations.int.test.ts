@@ -3,6 +3,7 @@ import {
   createTenant,
   createSubject,
   createValidation,
+  createVerifierUser,
   startTestDb,
   startTestRedis,
   TEST_APP_DB_PASSWORD,
@@ -136,10 +137,10 @@ const validationB = await createValidation(adminPool.db, tenantB, subjectB, {
 const VERIFIER_PASSWORD = 'SenhaForte123!'
 const verifierEmail = `verifier-${Date.now()}@exemplo.com`
 
-await app.inject({
-  method: 'POST',
-  url: '/v1/auth/verifier/sign-up/email',
-  body: { email: verifierEmail, password: VERIFIER_PASSWORD, name: 'Verifier Teste' },
+await createVerifierUser(adminPool.db, {
+  email: verifierEmail,
+  password: VERIFIER_PASSWORD,
+  name: 'Verifier Teste',
 })
 await app.inject({
   method: 'POST',

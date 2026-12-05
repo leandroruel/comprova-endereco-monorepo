@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { ArrowLeft } from 'lucide-react'
+import { RiArrowLeftLine as ArrowLeft } from '@remixicon/react'
 import { getValidation } from '@/api/client'
 import {
   Badge,
@@ -144,8 +144,8 @@ export function ValidationDetailPage({ activeOrgId, validationId, onBack }: Vali
     <div className="space-y-6">
       <div className="flex items-center justify-between gap-4">
         <div>
-          <Button variant="ghost" size="sm" onClick={onBack} className="mb-2 -ml-2">
-            <ArrowLeft className="mr-2 h-4 w-4" /> Voltar
+          <Button variant="ghost" size="sm" onClick={onBack} className="mb-2 -ml-2" leadingIcon={ArrowLeft}>
+            Voltar
           </Button>
           <h1 className="text-xl font-semibold font-mono">{data.validation_id}</h1>
           <p className="text-sm text-muted-foreground">
@@ -282,13 +282,11 @@ export function ValidationDetailPage({ activeOrgId, validationId, onBack }: Vali
               Nenhuma verificação materializada ainda — acompanhe o progresso abaixo.
             </p>
           ) : (
-            <Table>
+            <Table aria-label="Dimensões de verificação">
               <TableHeader>
-                <TableRow>
-                  <TableHead>Dimensão</TableHead>
-                  <TableHead>Resultado</TableHead>
-                  <TableHead>Origem</TableHead>
-                </TableRow>
+                <TableHead isRowHeader>Dimensão</TableHead>
+                <TableHead>Resultado</TableHead>
+                <TableHead>Origem</TableHead>
               </TableHeader>
               <TableBody>
                 {data.evidence_verification !== null && (

@@ -1,5 +1,6 @@
 import { type Db, makeApiKeyHasher, newApiKey, keyPrefixOf } from '@comprova/db'
 import { randomBytes, randomUUID } from 'node:crypto'
+import { hashPassword } from 'better-auth/crypto'
 import * as t from '@comprova/db'
 
 /** Escopo verify:m2m (definido em @comprova/contracts/plugins/scope). */
@@ -14,6 +15,34 @@ export const ensureLegalBasis = async (db: Db): Promise<void> => {
       { code: 'CONSENT', description: 'Consentimento do titular' },
     ])
     .onConflictDoNothing()
+}
+
+export interface CreateVerifierUserOptions {
+  readonly email: string
+  readonly name: string
+  readonly password?: string
+}
+
+/**
+ * Provisiona um usuário do Verifier sem depender do signup público, que fica
+ * desabilitado em produção. Usa o mesmo hash do Better Auth para permitir login.
+ */
+export const createVerifierUser = async (db: Db, opts: CreateVerifierUserOptions): Promise<string> => {
+  const userId = randomUUID()
+  await db.insert(t.verifierAuthUser).values({
+    id: userId,
+    name: opts.name,
+    email: opts.email,
+    emailVerified: true,
+  })
+  await db.insert(t.verifierAuthAccount).values({
+    id: randomUUID(),
+    accountId: userId,
+    providerId: 'credential',
+    userId,
+    password: await hashPassword(opts.password ?? 'SenhaForte123!'),
+  })
+  return userId
 }
 
 export interface CreateTenantOptions {

@@ -1,6 +1,6 @@
 import { useQuery, keepPreviousData } from '@tanstack/react-query'
 import { useEffect } from 'react'
-import { FileSearch } from 'lucide-react'
+import { RiFileSearchLine as FileSearch } from '@remixicon/react'
 import { listValidations, type ValidationListItem } from '@/api/client'
 import {
   Badge,
@@ -151,18 +151,16 @@ export function ValidationsPage({
               Nenhuma validação encontrada para esta organização.
             </p>
           ) : (
-            <Table>
+            <Table aria-label="Validações da organização">
               <TableHeader>
-                <TableRow>
-                  <TableHead>Solicitada em</TableHead>
-                  <TableHead>Validação</TableHead>
-                  <TableHead>Holder</TableHead>
-                  <TableHead>Solicitação</TableHead>
-                  <TableHead>Consentimento</TableHead>
-                  <TableHead>Documentos</TableHead>
-                  <TableHead>Processamento</TableHead>
-                  <TableHead>Resultado</TableHead>
-                </TableRow>
+                <TableHead>Solicitada em</TableHead>
+                <TableHead isRowHeader>Validação</TableHead>
+                <TableHead>Holder</TableHead>
+                <TableHead>Solicitação</TableHead>
+                <TableHead>Consentimento</TableHead>
+                <TableHead>Documentos</TableHead>
+                <TableHead>Processamento</TableHead>
+                <TableHead>Resultado</TableHead>
               </TableHeader>
               <TableBody>
                 {validations.map((validation: ValidationListItem) => {
@@ -191,13 +189,15 @@ export function ValidationsPage({
                         </span>
                       </TableCell>
                       <TableCell>
-                        <button
+                        <Button
                           type="button"
+                          variant="ghost"
+                          size="xs"
                           onClick={() => onSelectValidation(validation.validation_id)}
-                          className="font-mono text-xs text-foreground underline-offset-2 hover:underline cursor-pointer"
+                          className="font-mono text-xs text-foreground underline-offset-2 hover:underline"
                         >
-                          {validation.validation_id.slice(0, 8)}…
-                        </button>
+                          <bdi dir="ltr">{validation.validation_id.slice(0, 8)}…</bdi>
+                        </Button>
                       </TableCell>
                       <TableCell>
                         <span className="text-sm text-muted-foreground">
