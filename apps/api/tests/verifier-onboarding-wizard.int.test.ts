@@ -421,7 +421,7 @@ describe('Verifier onboarding wizard', () => {
     ).not.toBeNull()
   })
 
-  it('bloqueia operações com onboarding pendente e exige assinatura ativa após onboarding concluído', async () => {
+  it('bloqueia operações com onboarding pendente e exige atribuição de plano + assinatura ativa após onboarding concluído', async () => {
     const tenantId = await makeOrganization({ name: 'Empresa Operacional' })
     const pending = await request('GET', `/v1/validations?tenantId=${tenantId}`)
     expect(pending.statusCode).toBe(403)
@@ -430,10 +430,10 @@ describe('Verifier onboarding wizard', () => {
     await adminPool.db.execute(sql`
       UPDATE tenant SET onboarding_status = 'completed' WHERE tenant_id = ${tenantId}
     `)
-    // Agora exige também assinatura ativa/trialing - sem subscription retorna 403
-    const noSubscription = await request('GET', `/v1/validations?tenantId=${tenantId}`)
-    expect(noSubscription.statusCode).toBe(403)
-    expect(noSubscription.json()).toMatchObject({ code: 'SUBSCRIPTION_NOT_FOUND' })
+    // Sem atribuição de plano, bloqueia com PLAN_ASSIGNMENT_REQUIRED
+    const noAssignment = await request('GET', `/v1/validations?tenantId=${tenantId}`)
+    expect(noAssignment.statusCode).toBe(403)
+    expect(noAssignment.json()).toMatchObject({ code: 'PLAN_ASSIGNMENT_REQUIRED' })
   })
 
   it('owner contrata com a atribuição vigente, conclui o onboarding e não duplica no replay', async () => {
