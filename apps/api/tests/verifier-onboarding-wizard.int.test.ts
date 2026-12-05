@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { createDbPool, runMigrations, sql } from '@comprova/db'
 import { createLogger, createMetrics } from '@comprova/observability'
 import { ProviderRegistry, type BillingProvider, type ProviderSubscription } from '@comprova/billing-core'
-import { startTestDb, startTestRedis, TEST_APP_DB_PASSWORD } from '@comprova/testing'
+import { createVerifierUser, startTestDb, startTestRedis, TEST_APP_DB_PASSWORD } from '@comprova/testing'
 import Redis from 'ioredis'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { buildApp } from '../src/app.js'
@@ -84,15 +84,8 @@ let memberCookie: string
 const cookieOf = (setCookie: string | string[] | undefined): string =>
   Array.isArray(setCookie) ? setCookie.join('; ') : (setCookie ?? '')
 
-const signUp = async (email: string, name: string): Promise<string> => {
-  const res = await app.inject({
-    method: 'POST',
-    url: '/v1/auth/verifier/sign-up/email',
-    body: { email, password: PASSWORD, name },
-  })
-  expect(res.statusCode).toBe(200)
-  return (res.json() as { user: { id: string } }).user.id
-}
+const signUp = async (email: string, name: string): Promise<string> =>
+  createVerifierUser(adminPool.db, { email, password: PASSWORD, name })
 
 const login = async (email: string): Promise<string> => {
   const res = await app.inject({
@@ -153,10 +146,11 @@ beforeAll(async () => {
   await adminPool.db.execute(sql`
     INSERT INTO billing_plan (
       plan_id, name, slug, description, billing_model, monthly_price_micros, currency, features,
-      provider_name, provider_product_id, provider_price_id, interval, interval_count, status, is_active
+      provider_name, provider_product_id, provider_price_id, interval, interval_count, trial_period_days,
+      status, is_active
     ) VALUES (
       ${PLAN_ID}, 'Plano Pro', 'plano-pro', 'Plano para onboarding', 'postpaid', 149900000, 'BRL', '{}',
-      'stripe', 'prod_pro', 'price_pro', 'month', 1, 'active', true
+      'stripe', 'prod_pro', 'price_pro', 'month', 1, 14, 'active', true
     )
   `)
   await adminPool.db.execute(sql`

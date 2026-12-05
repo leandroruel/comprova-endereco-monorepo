@@ -1,5 +1,11 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { createTenant, startTestDb, startTestRedis, TEST_APP_DB_PASSWORD } from '@comprova/testing'
+import {
+  createTenant,
+  createVerifierUser,
+  startTestDb,
+  startTestRedis,
+  TEST_APP_DB_PASSWORD,
+} from '@comprova/testing'
 import { runMigrations, createDbPool, sql, eq, and } from '@comprova/db'
 import Redis from 'ioredis'
 import { createLogger, createMetrics } from '@comprova/observability'
@@ -75,11 +81,7 @@ const injectWithSession = (method: string, url: string, cookieStr: string, body?
   })
 
 const signUpAndIn = async (email: string, password: string, name: string) => {
-  await app.inject({
-    method: 'POST',
-    url: '/v1/auth/verifier/sign-up/email',
-    body: { email, password, name },
-  })
+  await createVerifierUser(adminPool.db, { email, password, name })
   const signIn = await app.inject({
     method: 'POST',
     url: '/v1/auth/verifier/sign-in/email',
@@ -171,7 +173,6 @@ describe('fluxo real de autenticação do Verifier (organizações)', () => {
     const orgIdA = await createOrg(token, 'Org Cross A')
 
     const email2 = `flow-cross2-${Date.now()}@exemplo.com`
-    await signUpAndIn(email2, 'SenhaForte123!', 'Verifier Cross2')
     const token2 = await signUpAndIn(email2, 'SenhaForte123!', 'Verifier Cross2')
 
     const crossRes = await injectWithSession(

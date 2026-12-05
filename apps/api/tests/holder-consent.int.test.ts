@@ -3,7 +3,7 @@ import { createDbPool, eq, runMigrations, sql, withTenant } from '@comprova/db'
 import * as t from '@comprova/db'
 import { sha256Of } from '@comprova/providers'
 import { createLogger, createMetrics } from '@comprova/observability'
-import { startTestDb, startTestRedis, TEST_APP_DB_PASSWORD } from '@comprova/testing'
+import { createVerifierUser, startTestDb, startTestRedis, TEST_APP_DB_PASSWORD } from '@comprova/testing'
 import Redis from 'ioredis'
 import postgres from 'postgres'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -19,6 +19,7 @@ const PDF_BYTES = Uint8Array.from([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x3
 const db = await startTestDb()
 await runMigrations({ adminUrl: db.adminUrl, rolePassword: TEST_APP_DB_PASSWORD })
 const adminSql = postgres(db.adminUrl, { max: 1 })
+const adminPool = createDbPool(db.adminUrl)
 const testRedis = await startTestRedis()
 const redis = new Redis(testRedis.url)
 
@@ -85,18 +86,8 @@ let ownerSessionCookie: string
 let tenantId: string
 let m2mSecret: string
 
-const signUp = async (email: string, password: string, name: string): Promise<string> => {
-  const res = await app.inject({
-    method: 'POST',
-    url: '/v1/auth/verifier/sign-up/email',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email, password, name }),
-  })
-  expect(res.statusCode).toBe(200)
-  const user = res.json() as { user?: { id: string } }
-  expect(user.user).toBeDefined()
-  return user.user!.id
-}
+const signUp = async (email: string, password: string, name: string): Promise<string> =>
+  createVerifierUser(adminPool.db, { email, name, password })
 
 const loginAndGetCookie = async (email: string, password: string): Promise<string> => {
   const res = await app.inject({
@@ -309,6 +300,7 @@ afterAll(async () => {
   await appTermsNotApproved.close()
   redis.disconnect()
   await adminSql.end()
+  await adminPool.end()
   await appPool.end()
   await db.stop()
   await testRedis.stop()

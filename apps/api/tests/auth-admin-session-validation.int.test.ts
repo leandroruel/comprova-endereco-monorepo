@@ -4,6 +4,7 @@ import {
   TEST_APP_DB_PASSWORD,
   createApiKey,
   createTenant,
+  createVerifierUser,
   startTestDb,
   startTestRedis,
 } from '@comprova/testing'
@@ -92,11 +93,11 @@ const adminSignIn = await app.inject({
 })
 const adminCookie = cookieOf(adminSignIn.headers['set-cookie'])
 
-// Verifier real (sign-up habilitado) vinculado à organização.
-await app.inject({
-  method: 'POST',
-  url: '/v1/auth/verifier/sign-up/email',
-  body: { email: VERIFIER_EMAIL, password: VERIFIER_PASSWORD, name: 'Verifier Session Test' },
+// Verifier real vinculado à organização.
+await createVerifierUser(adminPool.db, {
+  email: VERIFIER_EMAIL,
+  password: VERIFIER_PASSWORD,
+  name: 'Verifier Session Test',
 })
 const verifierSignIn = await app.inject({
   method: 'POST',

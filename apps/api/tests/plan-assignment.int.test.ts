@@ -5,7 +5,7 @@ import { afterAll, describe, expect, it } from 'vitest'
 import { createLogger, createMetrics } from '@comprova/observability'
 import { and, createDbPool, eq, runMigrations, sql } from '@comprova/db'
 import * as t from '@comprova/db'
-import { startTestDb, startTestRedis, TEST_APP_DB_PASSWORD } from '@comprova/testing'
+import { createVerifierUser, startTestDb, startTestRedis, TEST_APP_DB_PASSWORD } from '@comprova/testing'
 import { makeAssignmentService } from '@comprova/billing-core'
 import { buildApp } from '../src/app.js'
 import type { AdminPlanAssignment } from '../src/modules/admin-organizations/admin-organizations.schema.js'
@@ -144,17 +144,19 @@ const signIn = await app.inject({
 expect(signIn.statusCode).toBe(200)
 const adminCookie = cookieOf(signIn.headers['set-cookie'])
 
-const verifierSignUp = await app.inject({
-  method: 'POST',
-  url: '/v1/auth/verifier/sign-up/email',
-  body: {
-    email: `verifier-assignment-${Date.now()}@exemplo.com`,
-    password: 'SenhaForte123!',
-    name: 'Verifier',
-  },
+const verifierEmail = `verifier-assignment-${Date.now()}@exemplo.com`
+await createVerifierUser(adminPool.db, {
+  email: verifierEmail,
+  password: 'SenhaForte123!',
+  name: 'Verifier',
 })
-expect(verifierSignUp.statusCode).toBe(200)
-const verifierCookie = cookieOf(verifierSignUp.headers['set-cookie'])
+const verifierSignIn = await app.inject({
+  method: 'POST',
+  url: '/v1/auth/verifier/sign-in/email',
+  body: { email: verifierEmail, password: 'SenhaForte123!' },
+})
+expect(verifierSignIn.statusCode).toBe(200)
+const verifierCookie = cookieOf(verifierSignIn.headers['set-cookie'])
 
 type Session = 'admin' | 'verifier' | 'none'
 type Method = 'GET' | 'POST' | 'PUT'

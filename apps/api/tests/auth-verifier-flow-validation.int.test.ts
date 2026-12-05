@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, it } from 'vitest'
-import { startTestDb, startTestRedis, TEST_APP_DB_PASSWORD } from '@comprova/testing'
+import { createVerifierUser, startTestDb, startTestRedis, TEST_APP_DB_PASSWORD } from '@comprova/testing'
 import { runMigrations, createDbPool, eq, and, sql } from '@comprova/db'
 import Redis from 'ioredis'
 import { buildApp } from '../src/app.js'
@@ -100,11 +100,7 @@ const injectWithSession = (method: string, url: string, cookieStr: string, body?
   })
 
 const signUpAndIn = async (email: string, password: string, name: string) => {
-  await app.inject({
-    method: 'POST',
-    url: '/v1/auth/verifier/sign-up/email',
-    body: { email, password, name },
-  })
+  await createVerifierUser(adminPool.db, { email, password, name })
   const signIn = await app.inject({
     method: 'POST',
     url: '/v1/auth/verifier/sign-in/email',

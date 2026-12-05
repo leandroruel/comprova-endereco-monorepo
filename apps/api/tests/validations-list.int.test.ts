@@ -4,6 +4,7 @@ import {
   createSubject,
   createTenant,
   createValidation,
+  createVerifierUser,
   startTestDb,
   startTestRedis,
   TEST_APP_DB_PASSWORD,
@@ -464,10 +465,10 @@ describe('GET /v1/validations (PR #74)', () => {
       const verifierEmail = `verifier-${Date.now()}@exemplo.com`
       const verifierPassword = 'SenhaForte123!'
 
-      await app.inject({
-        method: 'POST',
-        url: '/v1/auth/verifier/sign-up/email',
-        body: { email: verifierEmail, password: verifierPassword, name: 'Verifier Teste' },
+      await createVerifierUser(adminPool.db, {
+        email: verifierEmail,
+        password: verifierPassword,
+        name: 'Verifier Teste',
       })
       const signIn = await app.inject({
         method: 'POST',
@@ -522,10 +523,10 @@ describe('GET /v1/validations (PR #74)', () => {
       const otherEmail = `other-${Date.now()}@exemplo.com`
       const otherPassword = 'SenhaForte123!'
 
-      await app.inject({
-        method: 'POST',
-        url: '/v1/auth/verifier/sign-up/email',
-        body: { email: otherEmail, password: otherPassword, name: 'Outro Verifier' },
+      await createVerifierUser(adminPool.db, {
+        email: otherEmail,
+        password: otherPassword,
+        name: 'Outro Verifier',
       })
       const otherSignIn = await app.inject({
         method: 'POST',

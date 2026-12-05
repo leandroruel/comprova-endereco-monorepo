@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { afterAll, describe, expect, it } from 'vitest'
-import { startTestDb, startTestRedis, TEST_APP_DB_PASSWORD } from '@comprova/testing'
+import { createVerifierUser, startTestDb, startTestRedis, TEST_APP_DB_PASSWORD } from '@comprova/testing'
 import { runMigrations, createDbPool, sql } from '@comprova/db'
 import { hashPassword } from 'better-auth/crypto'
 import Redis from 'ioredis'
@@ -224,10 +224,10 @@ describe('auth cookie prefix isolation', () => {
   })
 
   it('verifier sign-in seta cookie com prefixo verifier-auth', async () => {
-    await app.inject({
-      method: 'POST',
-      url: '/v1/auth/verifier/sign-up/email',
-      body: { email: VERIFIER_EMAIL, password: VERIFIER_PASSWORD, name: 'Verifier Cookie Test' },
+    await createVerifierUser(adminPool.db, {
+      email: VERIFIER_EMAIL,
+      password: VERIFIER_PASSWORD,
+      name: 'Verifier Cookie Test',
     })
 
     const res = await app.inject({

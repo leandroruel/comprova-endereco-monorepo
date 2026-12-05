@@ -2,7 +2,7 @@ import { createHmac, randomUUID } from 'node:crypto'
 import { createDbPool, eq, inArray, runMigrations, withTenant } from '@comprova/db'
 import * as t from '@comprova/db'
 import { createLogger, createMetrics } from '@comprova/observability'
-import { startTestDb, startTestRedis, TEST_APP_DB_PASSWORD } from '@comprova/testing'
+import { createVerifierUser, startTestDb, startTestRedis, TEST_APP_DB_PASSWORD } from '@comprova/testing'
 import Redis from 'ioredis'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { buildApp } from '../src/app.js'
@@ -47,18 +47,8 @@ const app = await buildApp({
 
 let ownerSessionCookie: string
 
-const signUp = async (email: string, password: string, name: string): Promise<string> => {
-  const res = await app.inject({
-    method: 'POST',
-    url: '/v1/auth/verifier/sign-up/email',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email, password, name }),
-  })
-  expect(res.statusCode).toBe(200)
-  const user = res.json() as { user?: { id: string } }
-  expect(user.user).toBeDefined()
-  return user.user!.id
-}
+const signUp = async (email: string, password: string, name: string): Promise<string> =>
+  createVerifierUser(adminPool.db, { email, name, password })
 
 const loginAndGetCookie = async (email: string, password: string): Promise<string> => {
   const res = await app.inject({

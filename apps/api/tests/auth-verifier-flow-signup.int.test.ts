@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, it } from 'vitest'
-import { startTestDb, startTestRedis, TEST_APP_DB_PASSWORD } from '@comprova/testing'
+import { createVerifierUser, startTestDb, startTestRedis, TEST_APP_DB_PASSWORD } from '@comprova/testing'
 import { runMigrations, createDbPool, sql, eq } from '@comprova/db'
 import Redis from 'ioredis'
 import { createLogger, createMetrics } from '@comprova/observability'
@@ -75,11 +75,7 @@ const injectWithSession = (method: string, url: string, cookieStr: string, body?
   })
 
 const signUpAndIn = async (email: string, password: string, name: string) => {
-  await app.inject({
-    method: 'POST',
-    url: '/v1/auth/verifier/sign-up/email',
-    body: { email, password, name },
-  })
+  await createVerifierUser(adminPool.db, { email, password, name })
   const signIn = await app.inject({
     method: 'POST',
     url: '/v1/auth/verifier/sign-in/email',
@@ -90,6 +86,19 @@ const signUpAndIn = async (email: string, password: string, name: string) => {
 }
 
 describe('fluxo real de autenticação do Verifier (cadastro e sessão)', () => {
+  it('signup público permanece desabilitado', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/v1/auth/verifier/sign-up/email',
+      body: {
+        email: `disabled-${Date.now()}@exemplo.com`,
+        password: 'SenhaForte123!',
+        name: 'Disabled Signup',
+      },
+    })
+    expect(res.statusCode).toBe(400)
+  })
+
   it('cenário 1: novo Verifier se cadastra e autentica via fluxo HTTP real', async () => {
     const email = `flow-${Date.now()}@exemplo.com`
     await signUpAndIn(email, 'SenhaForte123!', 'Verifier Flow')

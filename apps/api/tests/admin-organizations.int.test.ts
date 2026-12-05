@@ -4,7 +4,7 @@ import Redis from 'ioredis'
 import { afterAll, describe, expect, it } from 'vitest'
 import { createLogger, createMetrics } from '@comprova/observability'
 import { createDbPool, runMigrations, sql } from '@comprova/db'
-import { startTestDb, startTestRedis, TEST_APP_DB_PASSWORD } from '@comprova/testing'
+import { createVerifierUser, startTestDb, startTestRedis, TEST_APP_DB_PASSWORD } from '@comprova/testing'
 import { buildApp } from '../src/app.js'
 
 const ORG_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
@@ -179,13 +179,19 @@ const signIn = await app.inject({
 expect(signIn.statusCode).toBe(200)
 const adminCookie = cookieOf(signIn.headers['set-cookie'])
 
-const verifierSignUp = await app.inject({
-  method: 'POST',
-  url: '/v1/auth/verifier/sign-up/email',
-  body: { email: `verifier-orgs-${Date.now()}@exemplo.com`, password: 'SenhaForte123!', name: 'Verifier' },
+const verifierEmail = `verifier-orgs-${Date.now()}@exemplo.com`
+await createVerifierUser(adminPool.db, {
+  email: verifierEmail,
+  password: 'SenhaForte123!',
+  name: 'Verifier',
 })
-expect(verifierSignUp.statusCode).toBe(200)
-const verifierCookie = cookieOf(verifierSignUp.headers['set-cookie'])
+const verifierSignIn = await app.inject({
+  method: 'POST',
+  url: '/v1/auth/verifier/sign-in/email',
+  body: { email: verifierEmail, password: 'SenhaForte123!' },
+})
+expect(verifierSignIn.statusCode).toBe(200)
+const verifierCookie = cookieOf(verifierSignIn.headers['set-cookie'])
 
 type Route = {
   readonly method: 'GET' | 'POST'
