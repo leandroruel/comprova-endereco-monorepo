@@ -31,11 +31,7 @@ type ButtonProps = Omit<ComponentProps<typeof BoardButton>, 'variant' | 'size'> 
   size?: ButtonSize
 }
 
-export function Button({
-  variant = 'default',
-  size = 'default',
-  ...props
-}: ButtonProps) {
+export function Button({ variant = 'default', size = 'default', ...props }: ButtonProps) {
   return <BoardButton variant={buttonVariants[variant]} size={buttonSizes[size]} {...props} />
 }
 
@@ -48,7 +44,7 @@ type InputProps = Omit<ComponentProps<typeof BoardInput>, 'isRequired' | 'isDisa
 export function Input({ required, disabled, readOnly, ...props }: InputProps) {
   const ariaLabel = props.label
     ? undefined
-    : props['aria-label'] ?? props.id ?? props.name ?? props.placeholder
+    : (props['aria-label'] ?? props.id ?? props.name ?? props.placeholder)
   return (
     <BoardInput
       aria-label={ariaLabel}

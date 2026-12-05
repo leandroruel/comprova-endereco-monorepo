@@ -224,7 +224,11 @@ export function DashboardPage({ user, setRoute, activeOrgId }: DashboardPageProp
                     <TableRow key={m.organizationMemberId}>
                       <TableCell>
                         <div className="flex items-center gap-2">
-                          <Avatar size="sm" initials={m.userName.charAt(0).toUpperCase()} aria-label={m.userName} />
+                          <Avatar
+                            size="sm"
+                            initials={m.userName.charAt(0).toUpperCase()}
+                            aria-label={m.userName}
+                          />
                           <span className="text-sm text-foreground">{m.userName}</span>
                         </div>
                       </TableCell>
@@ -260,7 +264,12 @@ export function DashboardPage({ user, setRoute, activeOrgId }: DashboardPageProp
             {m2mKeys.length === 0 ? (
               <div className="space-y-3 text-center py-6">
                 <p className="text-sm text-muted-foreground">Nenhuma credencial de API criada</p>
-                <Button variant="outline" size="sm" onClick={() => setRoute('integrations')} leadingIcon={FileKey}>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setRoute('integrations')}
+                  leadingIcon={FileKey}
+                >
                   Criar primeira credencial
                 </Button>
               </div>

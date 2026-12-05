@@ -185,8 +185,7 @@ export function IntegrationsPage({ tenantId }: IntegrationsPageProps) {
                           aria-label="Copiar prefixo"
                           iconOnly
                           leadingIcon={Copy}
-                        >
-                        </Button>
+                        ></Button>
                       </div>
                       <p className="text-xs text-muted-foreground">
                         Tipo: {key.keyType} &middot; Criado em:{' '}
@@ -210,9 +209,7 @@ export function IntegrationsPage({ tenantId }: IntegrationsPageProps) {
                         iconOnly={!revokeMutation.isPending}
                         leadingIcon={revokeMutation.isPending ? undefined : Trash2}
                       >
-                        {revokeMutation.isPending ? (
-                          <Spinner className="mr-1 h-3 w-3" />
-                        ) : null}
+                        {revokeMutation.isPending ? <Spinner className="mr-1 h-3 w-3" /> : null}
                       </Button>
                     </div>
                   </div>
@@ -305,9 +302,7 @@ export function IntegrationsPage({ tenantId }: IntegrationsPageProps) {
                 className="w-full"
                 leadingIcon={createKeyMutation.isPending ? undefined : FileKey}
               >
-                {createKeyMutation.isPending ? (
-                  <Spinner className="mr-2" />
-                ) : null}
+                {createKeyMutation.isPending ? <Spinner className="mr-2" /> : null}
                 Criar credencial
               </Button>
             </form>

@@ -143,7 +143,11 @@ export function MembersPage({ user, activeOrgId }: MembersPageProps) {
                       <TableRow key={m.organizationMemberId}>
                         <TableCell>
                           <div className="flex items-center gap-2">
-                            <Avatar size="sm" initials={m.userName.charAt(0).toUpperCase()} aria-label={m.userName} />
+                            <Avatar
+                              size="sm"
+                              initials={m.userName.charAt(0).toUpperCase()}
+                              aria-label={m.userName}
+                            />
                             <span className="text-sm text-foreground">{m.userName}</span>
                           </div>
                         </TableCell>
@@ -193,7 +197,12 @@ export function MembersPage({ user, activeOrgId }: MembersPageProps) {
                       enviado automaticamente.
                     </p>
                     <div className="flex items-center gap-2">
-                      <Input aria-label="Token do convite" value={pendingInvite.token} readOnly className="flex-1" />
+                      <Input
+                        aria-label="Token do convite"
+                        value={pendingInvite.token}
+                        readOnly
+                        className="flex-1"
+                      />
                       <Button
                         variant="outline"
                         size="sm"
@@ -277,9 +286,7 @@ export function MembersPage({ user, activeOrgId }: MembersPageProps) {
                     className="w-full"
                     leadingIcon={createInvitationMutation.isPending ? undefined : Plus}
                   >
-                    {createInvitationMutation.isPending ? (
-                      <Spinner className="mr-2" />
-                    ) : null}
+                    {createInvitationMutation.isPending ? <Spinner className="mr-2" /> : null}
                     Convidar
                   </Button>
                 </div>

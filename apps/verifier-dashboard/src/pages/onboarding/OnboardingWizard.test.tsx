@@ -147,9 +147,7 @@ describe('OnboardingWizard', () => {
     mockWizardFetch()
 
     const { onComplete } = renderWizard()
-    await expect
-      .element(page.getByRole('textbox', { name: 'Nome fantasia' }))
-      .toHaveValue('Empresa Wizard')
+    await expect.element(page.getByRole('textbox', { name: 'Nome fantasia' })).toHaveValue('Empresa Wizard')
     await page.getByRole('button', { name: 'Salvar e continuar' }).click()
 
     await expect.element(page.getByRole('textbox', { name: 'URL do site' })).toBeVisible()
@@ -255,9 +253,7 @@ describe('OnboardingWizard', () => {
     renderWizard()
     await expect.element(page.getByText('Empresa com Termos Antigos')).toBeVisible()
     await expect.element(page.getByText(/Versão 2\.0\.0/)).toBeVisible()
-    await expect
-      .element(page.getByRole('checkbox'))
-      .toBeVisible()
+    await expect.element(page.getByRole('checkbox')).toBeVisible()
   })
 
   it('desabilita o aceite se a versão mudar depois da marcação', async () => {

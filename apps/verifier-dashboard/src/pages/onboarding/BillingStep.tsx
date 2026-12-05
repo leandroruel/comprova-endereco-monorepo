@@ -306,11 +306,33 @@ function BillingForm({
           }}
         >
           <div className="grid gap-4 sm:grid-cols-2">
-            <Input label="E-mail de faturamento" type="email" value={email} onChange={(value) => setEmail(value)} required />
-            <Input label="Razão social" value={companyName} onChange={(value) => setCompanyName(value)} required />
-            <Input label="Documento de faturamento" value={taxId} onChange={(value) => setTaxId(value)} required />
+            <Input
+              label="E-mail de faturamento"
+              type="email"
+              value={email}
+              onChange={(value) => setEmail(value)}
+              required
+            />
+            <Input
+              label="Razão social"
+              value={companyName}
+              onChange={(value) => setCompanyName(value)}
+              required
+            />
+            <Input
+              label="Documento de faturamento"
+              value={taxId}
+              onChange={(value) => setTaxId(value)}
+              required
+            />
             <Input label="CEP" value={zip} onChange={(value) => setZip(value)} required />
-            <Input label="Endereço" className="sm:col-span-2" value={street} onChange={(value) => setStreet(value)} required />
+            <Input
+              label="Endereço"
+              className="sm:col-span-2"
+              value={street}
+              onChange={(value) => setStreet(value)}
+              required
+            />
             <Input label="Cidade" value={city} onChange={(value) => setCity(value)} required />
             <Input label="Estado" value={stateCode} onChange={(value) => setStateCode(value)} required />
           </div>

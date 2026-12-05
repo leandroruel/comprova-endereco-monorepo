@@ -586,8 +586,7 @@ function ItemCard({
                     aria-label={`Remover ${document.originalFilename}`}
                     iconOnly
                     leadingIcon={Trash2}
-                  >
-                  </Button>
+                  ></Button>
                 </li>
               ))}
             </ul>

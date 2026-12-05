@@ -63,8 +63,7 @@ export function Layout({
             onClick={() => setSidebarOpen(false)}
             className="md:hidden"
             leadingIcon={X}
-          >
-          </Button>
+          ></Button>
         </div>
         <div className="flex h-full flex-col py-6 overflow-y-auto">
           <div className="px-4 space-y-2">
@@ -138,8 +137,7 @@ export function Layout({
             onClick={() => setSidebarOpen(true)}
             className="lg:hidden"
             leadingIcon={Menu}
-          >
-          </Button>
+          ></Button>
           <div className="flex items-center gap-2">
             <Avatar initials={user.name.charAt(0).toUpperCase()} aria-label={user.name} />
             <div className="hidden md:flex flex-col items-end">
