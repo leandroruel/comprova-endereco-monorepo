@@ -21,9 +21,9 @@ export const PreviewProps: PaymentActionRequiredData = {
 }
 
 export default function PaymentActionRequiredEmail({
-  organizationName,
+  organizationName = PreviewProps.organizationName,
   recipientName,
-  actionUrl,
+  actionUrl = PreviewProps.actionUrl,
   supportEmail,
 }: PaymentActionRequiredData) {
   return (
@@ -54,3 +54,5 @@ export default function PaymentActionRequiredEmail({
     </BaseLayout>
   )
 }
+
+Object.assign(PaymentActionRequiredEmail, { PreviewProps })

@@ -68,3 +68,5 @@ export default function PlanChangedEmail({
     </BaseLayout>
   )
 }
+
+Object.assign(PlanChangedEmail, { PreviewProps })

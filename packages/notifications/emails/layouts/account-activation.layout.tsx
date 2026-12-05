@@ -59,3 +59,5 @@ export default function AccountActivationEmail({
     </BaseLayout>
   )
 }
+
+Object.assign(AccountActivationEmail, { PreviewProps })

@@ -22,8 +22,8 @@ export const makeBillingNotificationHooks = (
     onPaymentFailed: async ({ tenantId, idempotencyKey }) => {
       await notifications.paymentFailed({ tenantId, idempotencyKey })
     },
-    onSubscriptionCancelled: async ({ tenantId, idempotencyKey }) => {
-      await notifications.subscriptionCancelled({ tenantId, idempotencyKey })
+    onSubscriptionCancelled: async ({ tenantId, providerSubscriptionId, idempotencyKey }) => {
+      await notifications.subscriptionCancelled({ tenantId, providerSubscriptionId, idempotencyKey })
     },
     onPlanChanged: async ({ tenantId, idempotencyKey, previousPlanName, newPlanName }) => {
       await notifications.planChanged({ tenantId, idempotencyKey, previousPlanName, newPlanName })

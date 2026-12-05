@@ -1,6 +1,6 @@
 import { hostname } from 'node:os'
 import { randomUUID } from 'node:crypto'
-import { and, asc, eq, inArray, lt, lte, or, sql, type Db, type DbTx } from '@comprova/db'
+import { and, asc, eq, inArray, isNull, lt, lte, or, sql, type Db, type DbTx } from '@comprova/db'
 import * as t from '@comprova/db'
 import type { Logger } from '@comprova/observability'
 import { decryptJson, encryptJson } from '../crypto'
@@ -209,17 +209,30 @@ export class EmailService {
         idempotencyKey: row.idempotencyKey,
       })
 
-      await this.options.db
-        .update(t.emailDelivery)
-        .set({
-          status: 'sent',
-          providerName: this.options.provider!.name,
-          providerMessageId: result.providerMessageId,
-          lastError: null,
-          processedAt: now,
-          updatedAt: now,
-        })
-        .where(eq(t.emailDelivery.emailDeliveryId, row.emailDeliveryId))
+      await this.options.db.transaction(async (tx) => {
+        const updated = await tx
+          .update(t.emailDelivery)
+          .set({
+            status: 'sent',
+            providerName: this.options.provider!.name,
+            providerMessageId: result.providerMessageId,
+            lastError: null,
+            processedAt: now,
+            updatedAt: now,
+          })
+          .where(
+            and(
+              eq(t.emailDelivery.emailDeliveryId, row.emailDeliveryId),
+              eq(t.emailDelivery.attempt, row.attempt),
+            ),
+          )
+          .returning({ id: t.emailDelivery.emailDeliveryId })
+        if (updated.length > 0) {
+          // Um webhook pode ter chegado antes do providerMessageId ser
+          // persistido. Os eventos ficaram pendentes e são aplicados agora.
+          await this.reconcilePendingProviderEvents(tx, result.providerMessageId)
+        }
+      })
 
       this.options.logger.info(
         {
@@ -250,7 +263,12 @@ export class EmailService {
             ...(canRetry ? {} : { processedAt: now }),
             updatedAt: now,
           })
-          .where(eq(t.emailDelivery.emailDeliveryId, row.emailDeliveryId))
+          .where(
+            and(
+              eq(t.emailDelivery.emailDeliveryId, row.emailDeliveryId),
+              eq(t.emailDelivery.attempt, row.attempt),
+            ),
+          )
       } catch (updateError) {
         this.options.logger.error(
           {
@@ -282,38 +300,87 @@ export class EmailService {
   /**
    * Registra um evento de entrega do provedor com idempotência por
    * (provider, event_id) e reflete o estado em `email_delivery`.
+   *
+   * Insert, aplicação e vínculo são atômicos. Se o providerMessageId ainda não
+   * estiver persistido, o evento permanece pendente para reconciliação após o
+   * envio — nunca é descartado como duplicado aplicado.
    */
   async recordProviderEvent(input: RecordProviderEventInput): Promise<RecordProviderEventResult> {
-    const now = this.now()
-    const [inserted] = await this.options.db
-      .insert(t.emailProviderEvent)
-      .values({
-        providerName: input.providerName,
-        providerEventId: input.providerEventId,
-        eventType: input.eventType,
-        payload: input.payload,
-      })
-      .onConflictDoNothing({
-        target: [t.emailProviderEvent.providerName, t.emailProviderEvent.providerEventId],
-      })
-      .returning({ id: t.emailProviderEvent.id })
+    const result = await this.options.db.transaction(async (tx) => {
+      const [inserted] = await tx
+        .insert(t.emailProviderEvent)
+        .values({
+          providerName: input.providerName,
+          providerEventId: input.providerEventId,
+          eventType: input.eventType,
+          payload: input.payload,
+        })
+        .onConflictDoNothing({
+          target: [t.emailProviderEvent.providerName, t.emailProviderEvent.providerEventId],
+        })
+        .returning({ id: t.emailProviderEvent.id })
 
-    if (!inserted) {
-      this.options.logger.info(
-        {
-          event: 'email.provider_event_duplicate',
-          provider: input.providerName,
-          provider_event_id: input.providerEventId,
-        },
-        'duplicate provider event ignored',
+      if (!inserted) return { duplicate: true, deliveryUpdated: false }
+      if (input.emailMessageId === undefined) return { duplicate: false, deliveryUpdated: false }
+
+      const deliveryUpdated = await this.applyProviderEvent(
+        tx,
+        inserted.id,
+        input.eventType,
+        input.emailMessageId,
       )
-      return { duplicate: true, deliveryUpdated: false }
-    }
+      return { duplicate: false, deliveryUpdated }
+    })
 
-    const nextStatus = providerEventStatus(input.eventType)
-    let deliveryUpdated = false
-    if (nextStatus !== null && input.emailMessageId !== undefined) {
-      const updated = await this.options.db
+    this.options.logger.info(
+      {
+        event: result.duplicate ? 'email.provider_event_duplicate' : 'email.provider_event',
+        provider: input.providerName,
+        provider_event_id: input.providerEventId,
+        event_type: input.eventType,
+        delivery_updated: result.deliveryUpdated,
+      },
+      result.duplicate ? 'duplicate provider event ignored' : 'provider event recorded',
+    )
+    return result
+  }
+
+  private async reconcilePendingProviderEvents(tx: DbTx, providerMessageId: string): Promise<void> {
+    const pending = await tx
+      .select({ id: t.emailProviderEvent.id, eventType: t.emailProviderEvent.eventType })
+      .from(t.emailProviderEvent)
+      .where(
+        and(
+          isNull(t.emailProviderEvent.processedAt),
+          sql`${t.emailProviderEvent.payload} -> 'data' ->> 'email_id' = ${providerMessageId}`,
+        ),
+      )
+      .orderBy(asc(t.emailProviderEvent.createdAt), asc(t.emailProviderEvent.id))
+
+    for (const event of pending) {
+      await this.applyProviderEvent(tx, event.id, event.eventType, providerMessageId)
+    }
+  }
+
+  /** Aplica o evento sem regredir o ciclo de vida e marca-o como processado. */
+  private async applyProviderEvent(
+    tx: DbTx,
+    eventId: number,
+    eventType: string,
+    providerMessageId: string,
+  ): Promise<boolean> {
+    const [delivery] = await tx
+      .select({ id: t.emailDelivery.emailDeliveryId, status: t.emailDelivery.status })
+      .from(t.emailDelivery)
+      .where(eq(t.emailDelivery.providerMessageId, providerMessageId))
+      .limit(1)
+      .for('update')
+    if (!delivery) return false
+
+    const nextStatus = providerEventStatus(eventType)
+    const now = this.now()
+    if (nextStatus !== null && deliveryStatusRank(nextStatus) > deliveryStatusRank(delivery.status)) {
+      await tx
         .update(t.emailDelivery)
         .set({
           status: nextStatus,
@@ -322,28 +389,35 @@ export class EmailService {
             ? { processedAt: now }
             : {}),
         })
-        .where(eq(t.emailDelivery.providerMessageId, input.emailMessageId))
-        .returning({ id: t.emailDelivery.emailDeliveryId })
-      deliveryUpdated = updated.length > 0
-      if (deliveryUpdated) {
-        await this.options.db
-          .update(t.emailProviderEvent)
-          .set({ emailDeliveryId: updated[0]!.id, processedAt: now })
-          .where(eq(t.emailProviderEvent.id, inserted.id))
-      }
+        .where(eq(t.emailDelivery.emailDeliveryId, delivery.id))
     }
 
-    this.options.logger.info(
-      {
-        event: 'email.provider_event',
-        provider: input.providerName,
-        provider_event_id: input.providerEventId,
-        event_type: input.eventType,
-        delivery_updated: deliveryUpdated,
-      },
-      'provider event recorded',
-    )
-    return { duplicate: false, deliveryUpdated }
+    await tx
+      .update(t.emailProviderEvent)
+      .set({ emailDeliveryId: delivery.id, processedAt: now })
+      .where(eq(t.emailProviderEvent.id, eventId))
+    return true
+  }
+}
+
+/**
+ * Ordem monotônica do ciclo de vida. `complained` pode ocorrer depois de
+ * `delivered`; `sent` nunca regride um estado terminal.
+ */
+const deliveryStatusRank = (status: string): number => {
+  switch (status) {
+    case 'sent':
+      return 1
+    case 'failed':
+      return 2
+    case 'delivered':
+      return 3
+    case 'bounced':
+      return 4
+    case 'complained':
+      return 5
+    default:
+      return 0
   }
 }
 

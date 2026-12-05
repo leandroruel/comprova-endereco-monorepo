@@ -228,6 +228,14 @@ export async function createInvitation(
   })
 }
 
+/** POST /organizations/invitations/accept — aceita o convite na conta autenticada. */
+export async function acceptInvitation(token: string): Promise<OrganizationMember> {
+  return apiRequest('/organizations/invitations/accept', {
+    method: 'POST',
+    body: JSON.stringify({ token }),
+  })
+}
+
 /** POST /m2m/api-keys — cria uma credencial M2M. Retorna o segredo em claro apenas agora. */
 export async function createApiKey(body: {
   tenantId: string

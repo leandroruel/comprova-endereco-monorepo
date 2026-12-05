@@ -12,7 +12,9 @@ import { IntegrationsPage } from '@/pages/integrations'
 import { ValidationsPage } from '@/pages/validations'
 import { ValidationDetailPage } from '@/pages/validation-detail'
 import { HolderAccessPage } from '@/pages/HolderAccess'
+import { InvitationAcceptancePage } from '@/pages/invitation'
 import { consumeHolderTokenFromLocation, isHolderAccessPath } from '@/lib/holder-access-url'
+import { consumeInvitationTokenFromLocation } from '@/lib/invitation-url'
 import { DirectionProvider } from '@/components/foundations/direction/direction'
 
 type Route =
@@ -74,6 +76,10 @@ function AuthedApp() {
   const organizationsRef = useRef(organizations)
   organizationsRef.current = organizations
   const [loading, setLoading] = useState(true)
+  /** Token do e-mail capturado uma única vez; exige sessão antes do aceite. */
+  const [invitationToken, setInvitationToken] = useState<string | null>(() =>
+    consumeInvitationTokenFromLocation(),
+  )
   /** Validação selecionada na listagem para o detalhe (PR #74). */
   const [selectedValidationId, setSelectedValidationId] = useState<string | null>(null)
 
@@ -143,6 +149,16 @@ function AuthedApp() {
   const handleAuthSuccess = useCallback(() => {
     resolveRoute()
   }, [resolveRoute])
+
+  const handleInvitationAccepted = useCallback(
+    async (tenantId: string) => {
+      setInvitationToken(null)
+      setActiveOrgId(tenantId)
+      activeOrgIdRef.current = tenantId
+      await resolveRoute()
+    },
+    [resolveRoute],
+  )
 
   /** Adiciona uma organização recém-criada ao estado local e a define como ativa. */
   const handleOrganizationCreated = useCallback(
@@ -225,6 +241,13 @@ function AuthedApp() {
         <LoginPage onSuccess={handleAuthSuccess} />
       ) : !user ? (
         <LoginPage onSuccess={handleAuthSuccess} />
+      ) : invitationToken !== null ? (
+        <InvitationAcceptancePage
+          token={invitationToken}
+          userEmail={user.email}
+          onAccepted={handleInvitationAccepted}
+          onLogout={handleLogout}
+        />
       ) : (
         <Layout
           user={user}

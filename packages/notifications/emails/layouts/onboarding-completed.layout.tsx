@@ -21,9 +21,9 @@ export const PreviewProps: OnboardingCompletedData = {
 }
 
 export default function OnboardingCompletedEmail({
-  organizationName,
+  organizationName = PreviewProps.organizationName,
   recipientName,
-  actionUrl,
+  actionUrl = PreviewProps.actionUrl,
   supportEmail,
 }: OnboardingCompletedData) {
   return (
@@ -51,3 +51,5 @@ export default function OnboardingCompletedEmail({
     </BaseLayout>
   )
 }
+
+Object.assign(OnboardingCompletedEmail, { PreviewProps })

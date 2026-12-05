@@ -65,15 +65,14 @@ export default function SubscriptionActivatedEmail({
           </Text>
         ) : null}
       </EmailCard>
-      <EmailText>
-        O acesso operacional ao Verifier está liberado conforme as regras da organização. Você pode acompanhar
-        consumo, faturas e dados da assinatura no painel.
-      </EmailText>
+      <EmailText>O acesso operacional ao Verifier está liberado conforme as regras da organização.</EmailText>
       <EmailButton href={actionUrl}>Acessar o Verifier</EmailButton>
       <EmailText muted size="sm">
-        A confirmação reflete o estado efetivo da assinatura no momento do envio. Alterações posteriores são
-        comunicadas em mensagens próprias.
+        A confirmação descreve a assinatura no momento em que a ativação foi registrada. Alterações
+        posteriores são comunicadas em mensagens próprias.
       </EmailText>
     </BaseLayout>
   )
 }
+
+Object.assign(SubscriptionActivatedEmail, { PreviewProps })

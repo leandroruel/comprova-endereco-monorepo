@@ -66,3 +66,5 @@ export default function SubscriptionCancelledEmail({
     </BaseLayout>
   )
 }
+
+Object.assign(SubscriptionCancelledEmail, { PreviewProps })

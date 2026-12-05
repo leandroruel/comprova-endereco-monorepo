@@ -841,10 +841,14 @@ export class SubscriptionService {
       current.status !== refreshed.status
     ) {
       await this.emitNotification(async () => {
-        await this.notifications?.onSubscriptionActivated?.({
-          tenantId,
-          subscriptionId: refreshed.id,
-          db: this.db,
+        // O dispatcher lê organization_member sob RLS: o handle base não
+        // carrega escopo de tenant, então o hook recebe uma transação escopada.
+        await withTenant(this.db, tenantId, async (db) => {
+          await this.notifications?.onSubscriptionActivated?.({
+            tenantId,
+            subscriptionId: refreshed.id,
+            db,
+          })
         })
       })
     }
@@ -1144,6 +1148,7 @@ export class SubscriptionService {
           await this.emitNotification(async () => {
             await this.notifications?.onSubscriptionCancelled?.({
               tenantId,
+              providerSubscriptionId: event.providerSubscriptionId!,
               idempotencyKey: event.providerSubscriptionId!,
             })
           })
@@ -1256,10 +1261,12 @@ export class SubscriptionService {
       previous?.status !== updated.status
     ) {
       await this.emitNotification(async () => {
-        await this.notifications?.onSubscriptionActivated?.({
-          tenantId,
-          subscriptionId: updated.id,
-          db: this.db,
+        await withTenant(this.db, tenantId, async (db) => {
+          await this.notifications?.onSubscriptionActivated?.({
+            tenantId,
+            subscriptionId: updated.id,
+            db,
+          })
         })
       })
     }

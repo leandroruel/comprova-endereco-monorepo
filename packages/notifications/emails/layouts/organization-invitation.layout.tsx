@@ -34,12 +34,12 @@ export const PreviewProps: OrganizationInvitationData = {
 }
 
 export default function OrganizationInvitationEmail({
-  organizationName,
+  organizationName = PreviewProps.organizationName,
   recipientName,
   inviterName,
-  role,
+  role = PreviewProps.role,
   expiresAtLabel,
-  actionUrl,
+  actionUrl = PreviewProps.actionUrl,
   supportEmail,
 }: OrganizationInvitationData) {
   return (
@@ -80,3 +80,5 @@ export default function OrganizationInvitationEmail({
     </BaseLayout>
   )
 }
+
+Object.assign(OrganizationInvitationEmail, { PreviewProps })

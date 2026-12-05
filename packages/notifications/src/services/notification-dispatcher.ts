@@ -1,4 +1,4 @@
-import { and, desc, eq, type Db, type DbTx } from '@comprova/db'
+import { and, eq, type Db, type DbTx } from '@comprova/db'
 import * as t from '@comprova/db'
 import { withTenant } from '@comprova/db'
 import type { Logger } from '@comprova/observability'
@@ -75,12 +75,18 @@ const dateLabel = (value: Date | string | null | undefined): string | null => {
 const moneyLabel = (micros: number, currency: string): string =>
   new Intl.NumberFormat('pt-BR', { style: 'currency', currency }).format(micros / 1_000_000)
 
+const INTERVAL_LABELS: Record<string, readonly [string, string, string]> = {
+  day: ['por dia', 'dia', 'dias'],
+  week: ['por semana', 'semana', 'semanas'],
+  month: ['por mês', 'mês', 'meses'],
+  year: ['por ano', 'ano', 'anos'],
+}
+
 const intervalLabel = (interval: string, count: number): string => {
-  if (interval === 'month' && count === 1) return 'por mês'
-  if (interval === 'year' && count === 1) return 'por ano'
-  if (interval === 'week' && count === 1) return 'por semana'
-  if (interval === 'day' && count === 1) return 'por dia'
-  return `a cada ${count} ${interval}`
+  const labels = INTERVAL_LABELS[interval]
+  if (!labels) return `a cada ${count} ${interval}`
+  if (count === 1) return labels[0]
+  return `a cada ${count} ${labels[2]}`
 }
 
 const trimBaseUrl = (value: string): string => value.replace(/\/+$/, '')
@@ -100,7 +106,7 @@ export class NotificationDispatcher {
   }
 
   async organizationInvitation(input: OrganizationInvitationNotification, tx?: Db | DbTx): Promise<boolean> {
-    return this.safe('organization-invitation', input.tenantId, () =>
+    return this.safe('organization-invitation', input.tenantId, tx, (db) =>
       this.options.emailService.enqueue(
         {
           templateKey: 'organization-invitation',
@@ -119,14 +125,14 @@ export class NotificationDispatcher {
             actionUrl: `${this.baseUrl}/?invitation=${encodeURIComponent(input.token)}`,
           },
         },
-        tx,
+        db,
       ),
     )
   }
 
   async onboardingCompleted(tenantId: string, tx?: Db | DbTx): Promise<boolean> {
-    return this.safe('onboarding-completed', tenantId, async () => {
-      const context = await this.loadTenantContext(tenantId, tx)
+    return this.safe('onboarding-completed', tenantId, tx, async (db) => {
+      const context = await this.loadTenantContext(tenantId, db)
       if (context === null) return false
       return this.options.emailService.enqueue(
         {
@@ -141,7 +147,7 @@ export class NotificationDispatcher {
           },
           sensitive: { actionUrl: `${this.baseUrl}/` },
         },
-        tx,
+        db,
       )
     })
   }
@@ -150,8 +156,8 @@ export class NotificationDispatcher {
     input: { readonly tenantId: string; readonly subscriptionId: string },
     tx?: Db | DbTx,
   ): Promise<boolean> {
-    return this.safe('subscription-activated', input.tenantId, async () => {
-      const context = await this.loadSubscriptionContext(input.tenantId, input.subscriptionId, tx)
+    return this.safe('subscription-activated', input.tenantId, tx, async (db) => {
+      const context = await this.loadSubscriptionContext(input.tenantId, input.subscriptionId, db)
       if (context === null) return false
       return this.options.emailService.enqueue(
         {
@@ -170,7 +176,7 @@ export class NotificationDispatcher {
           },
           sensitive: { actionUrl: `${this.baseUrl}/` },
         },
-        tx,
+        db,
       )
     })
   }
@@ -179,8 +185,8 @@ export class NotificationDispatcher {
     input: { readonly tenantId: string; readonly idempotencyKey: string },
     tx?: Db | DbTx,
   ): Promise<boolean> {
-    return this.safe('payment-action-required', input.tenantId, async () => {
-      const context = await this.loadTenantContext(input.tenantId, tx)
+    return this.safe('payment-action-required', input.tenantId, tx, async (db) => {
+      const context = await this.loadTenantContext(input.tenantId, db)
       if (context === null) return false
       return this.options.emailService.enqueue(
         {
@@ -195,7 +201,7 @@ export class NotificationDispatcher {
           },
           sensitive: { actionUrl: `${this.baseUrl}/` },
         },
-        tx,
+        db,
       )
     })
   }
@@ -204,8 +210,8 @@ export class NotificationDispatcher {
     input: { readonly tenantId: string; readonly idempotencyKey: string },
     tx?: Db | DbTx,
   ): Promise<boolean> {
-    return this.safe('payment-failed', input.tenantId, async () => {
-      const context = await this.loadTenantContext(input.tenantId, tx)
+    return this.safe('payment-failed', input.tenantId, tx, async (db) => {
+      const context = await this.loadTenantContext(input.tenantId, db)
       if (context === null) return false
       return this.options.emailService.enqueue(
         {
@@ -220,18 +226,26 @@ export class NotificationDispatcher {
           },
           sensitive: { actionUrl: `${this.baseUrl}/` },
         },
-        tx,
+        db,
       )
     })
   }
 
   async subscriptionCancelled(
-    input: { readonly tenantId: string; readonly idempotencyKey: string },
+    input: {
+      readonly tenantId: string
+      readonly providerSubscriptionId: string
+      readonly idempotencyKey: string
+    },
     tx?: Db | DbTx,
   ): Promise<boolean> {
-    return this.safe('subscription-cancelled', input.tenantId, async () => {
-      const subscription = await this.loadLatestSubscription(input.tenantId, tx)
-      const context = await this.loadTenantContext(input.tenantId, tx)
+    return this.safe('subscription-cancelled', input.tenantId, tx, async (db) => {
+      const subscription = await this.loadCancelledSubscription(
+        input.tenantId,
+        input.providerSubscriptionId,
+        db,
+      )
+      const context = await this.loadTenantContext(input.tenantId, db)
       if (context === null) return false
       return this.options.emailService.enqueue(
         {
@@ -248,7 +262,7 @@ export class NotificationDispatcher {
           },
           sensitive: { actionUrl: `${this.baseUrl}/` },
         },
-        tx,
+        db,
       )
     })
   }
@@ -259,8 +273,8 @@ export class NotificationDispatcher {
    * chama este método hoje; o template e o contrato já estão prontos.
    */
   async planChanged(input: PlanChangedNotification, tx?: Db | DbTx): Promise<boolean> {
-    return this.safe('plan-changed', input.tenantId, async () => {
-      const context = await this.loadTenantContext(input.tenantId, tx)
+    return this.safe('plan-changed', input.tenantId, tx, async (db) => {
+      const context = await this.loadTenantContext(input.tenantId, db)
       if (context === null) return false
       return this.options.emailService.enqueue(
         {
@@ -278,7 +292,7 @@ export class NotificationDispatcher {
           },
           sensitive: { actionUrl: `${this.baseUrl}/` },
         },
-        tx,
+        db,
       )
     })
   }
@@ -289,7 +303,7 @@ export class NotificationDispatcher {
    * dispara este layout hoje.
    */
   async accountActivation(input: AccountActivationNotification): Promise<boolean> {
-    return this.safe('account-activation', null, () =>
+    return this.safe('account-activation', null, undefined, () =>
       this.options.emailService.enqueue({
         templateKey: 'account-activation',
         recipient: { email: input.email, name: input.recipientName ?? null },
@@ -310,9 +324,15 @@ export class NotificationDispatcher {
   private async safe(
     template: string,
     tenantId: string | null,
-    action: () => Promise<boolean>,
+    tx: Db | DbTx | undefined,
+    action: (db?: Db | DbTx) => Promise<boolean>,
   ): Promise<boolean> {
     try {
+      if (tx !== undefined) {
+        // Em um DbTx o Drizzle usa SAVEPOINT: o rollback fica restrito à
+        // notificação e a transação comercial externa continua utilizável.
+        return await tx.transaction((savepoint) => action(savepoint))
+      }
       return await action()
     } catch (error) {
       this.options.logger.warn(
@@ -356,8 +376,9 @@ export class NotificationDispatcher {
     return tx !== undefined ? read(tx) : withTenant(this.options.db, tenantId, read)
   }
 
-  private async loadLatestSubscription(
+  private async loadCancelledSubscription(
     tenantId: string,
+    providerSubscriptionId: string,
     tx?: Db | DbTx,
   ): Promise<{ planName: string | null; effectiveAtLabel: string | null } | null> {
     const read = async (
@@ -372,8 +393,12 @@ export class NotificationDispatcher {
         })
         .from(t.tenantSubscription)
         .leftJoin(t.billingPlan, eq(t.tenantSubscription.planId, t.billingPlan.id))
-        .where(eq(t.tenantSubscription.tenantId, tenantId))
-        .orderBy(desc(t.tenantSubscription.createdAt))
+        .where(
+          and(
+            eq(t.tenantSubscription.tenantId, tenantId),
+            eq(t.tenantSubscription.providerSubscriptionId, providerSubscriptionId),
+          ),
+        )
         .limit(1)
       if (!row) return null
       return {
@@ -402,18 +427,29 @@ export class NotificationDispatcher {
           interval: t.billingPlan.interval,
           intervalCount: t.billingPlan.intervalCount,
           trialEnd: t.tenantSubscription.trialEnd,
+          commercialSnapshot: t.tenantPlanAssignment.commercialSnapshot,
         })
         .from(t.tenantSubscription)
         .innerJoin(t.billingPlan, eq(t.tenantSubscription.planId, t.billingPlan.id))
+        .leftJoin(t.tenantPlanAssignment, eq(t.tenantPlanAssignment.subscriptionId, t.tenantSubscription.id))
         .where(and(eq(t.tenantSubscription.tenantId, tenantId), eq(t.tenantSubscription.id, subscriptionId)))
         .limit(1)
       if (!subscription) return null
 
+      // O e-mail apresenta a oferta aceita, não uma alteração posterior do
+      // catálogo. O fallback cobre assinaturas anteriores ao vínculo com a
+      // atribuição.
+      const snapshot = subscription.commercialSnapshot
+      const amountMicros = snapshot?.agreedPriceMicros ?? subscription.monthlyPriceMicros
+      const currency = snapshot?.currency ?? subscription.currency
+      const interval = snapshot?.interval ?? subscription.interval
+      const intervalCount = snapshot?.intervalCount ?? subscription.intervalCount
+
       return {
         ...context,
-        planName: subscription.planName,
-        amountLabel: moneyLabel(subscription.monthlyPriceMicros, subscription.currency),
-        intervalLabel: intervalLabel(subscription.interval, subscription.intervalCount),
+        planName: snapshot?.planName ?? subscription.planName,
+        amountLabel: moneyLabel(amountMicros, currency),
+        intervalLabel: intervalLabel(interval, intervalCount),
         trialEndLabel: dateLabel(subscription.trialEnd),
         effectiveAtLabel: null,
       }

@@ -34,6 +34,7 @@ export interface SubscriptionNotificationHooks {
   /** Cancelamento definitivo sincronizado do provedor. */
   readonly onSubscriptionCancelled?: (input: {
     readonly tenantId: string
+    readonly providerSubscriptionId: string
     readonly idempotencyKey: string
   }) => Promise<void>
   /**

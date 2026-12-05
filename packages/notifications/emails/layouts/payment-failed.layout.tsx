@@ -37,10 +37,12 @@ export default function PaymentFailedEmail({
         <strong>{organizationName}</strong> não foi concluída pelo emissor do cartão.
       </EmailText>
       <EmailText>
-        Para regularizar, acesse o Verifier e atualize a forma de pagamento. Uma nova cobrança será tentada
-        pelo fluxo seguro do provedor.
+        Para regularizar, entre em contato com o suporte. Uma nova cobrança será tentada pelo fluxo seguro do
+        provedor.
       </EmailText>
-      <EmailButton href={actionUrl}>Atualizar forma de pagamento</EmailButton>
+      <EmailButton href={supportEmail ? `mailto:${supportEmail}` : actionUrl}>
+        Falar com o suporte
+      </EmailButton>
       <EmailCard tone="warning">
         <EmailText size="sm">
           Por segurança, não enviamos detalhes do cartão nem códigos de autenticação por e-mail. Se a falha
@@ -54,3 +56,5 @@ export default function PaymentFailedEmail({
     </BaseLayout>
   )
 }
+
+Object.assign(PaymentFailedEmail, { PreviewProps })

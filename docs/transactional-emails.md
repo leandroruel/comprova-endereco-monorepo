@@ -25,16 +25,16 @@ reverte contratação, convite, onboarding ou webhook.
 
 ### Templates e eventos
 
-| Chave | Evento atual |
-| --- | --- |
-| `organization-invitation` | Convite criado pelo admin ou pelo owner/admin da organização |
-| `onboarding-completed` | Transição efetiva `pending → completed` |
-| `subscription-activated` | Assinatura confirmada `active`/`trialing`, inclusive após retry |
-| `payment-failed` | `invoice.payment_failed` / `payment_intent.payment_failed` já processados |
-| `subscription-cancelled` | `subscription.canceled` sincronizado do provedor |
+| Chave                     | Evento atual                                                                       |
+| ------------------------- | ---------------------------------------------------------------------------------- |
+| `organization-invitation` | Convite criado pelo admin ou pelo owner/admin da organização                       |
+| `onboarding-completed`    | Transição efetiva `pending → completed`                                            |
+| `subscription-activated`  | Assinatura confirmada `active`/`trialing`, inclusive após retry                    |
+| `payment-failed`          | `invoice.payment_failed` / `payment_intent.payment_failed` já processados          |
+| `subscription-cancelled`  | `subscription.canceled` sincronizado do provedor                                   |
 | `payment-action-required` | `payment_intent.requires_action` sincronizado; a autenticação continua no Verifier |
-| `plan-changed` | Layout/contrato prontos; troca de plano pós-contratação ainda não existe |
-| `account-activation` | Layout/contrato prontos; signup e verificação Better Auth seguem desabilitados |
+| `plan-changed`            | Layout/contrato prontos; troca de plano pós-contratação ainda não existe           |
+| `account-activation`      | Layout/contrato prontos; signup e verificação Better Auth seguem desabilitados     |
 
 Os dois últimos eventos não são disparados artificialmente: o produto ainda não
 tem um fato de domínio que os torne verdadeiros. `plan-changed` nunca deve ser
