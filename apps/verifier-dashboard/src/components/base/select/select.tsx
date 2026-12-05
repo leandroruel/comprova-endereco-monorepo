@@ -112,8 +112,13 @@ export function Select<T extends object>({
   // date-picker family (see utils/use-dismiss-on-outside-press.ts).
   const triggerRef = useRef<HTMLButtonElement>(null)
   const popoverRef = useRef<HTMLElement>(null)
-  const [isOpen, setIsOpen] = useState(false)
-  useDismissOnOutsidePress(isOpen, () => setIsOpen(false), [triggerRef, popoverRef])
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(props.defaultOpen ?? false)
+  const isOpen = props.isOpen ?? uncontrolledOpen
+  const setOpen = (next: boolean) => {
+    setUncontrolledOpen(next)
+    props.onOpenChange?.(next)
+  }
+  useDismissOnOutsidePress(isOpen, () => setOpen(false), [triggerRef, popoverRef])
   // Pressing the trigger while open closes the popover instead of reopening
   const allowOpenChange = useTriggerToggle(isOpen, triggerRef)
   const compact = variant === 'compact'
@@ -123,7 +128,7 @@ export function Select<T extends object>({
       ref={ref}
       {...props}
       isOpen={isOpen}
-      onOpenChange={(o) => allowOpenChange(o) && setIsOpen(o)}
+      onOpenChange={(o) => allowOpenChange(o) && setOpen(o)}
       className={cx('group flex flex-col', label ? 'gap-1' : undefined, className)}
     >
       {({ isOpen, isRequired }) => (

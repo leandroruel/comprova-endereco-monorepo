@@ -52,11 +52,15 @@ export function useTriggerToggle(isOpen: boolean, triggerRef: RefObject<HTMLElem
     const handlePointerDown = (event: PointerEvent) => {
       if (!triggerRef.current?.contains(event.target as Node)) return
       suppressReopenRef.current = true
-      // Safety valve: only the very next open within this click may be
-      // swallowed; never leave a stale suppression behind.
-      setTimeout(() => {
+      // Suppress only until this press completes; a long press cannot clear
+      // the guard before its release-triggered reopen request arrives.
+      const clearSuppression = () => {
         suppressReopenRef.current = false
-      }, 400)
+        document.removeEventListener('pointerup', clearSuppression, true)
+        document.removeEventListener('pointercancel', clearSuppression, true)
+      }
+      document.addEventListener('pointerup', clearSuppression, true)
+      document.addEventListener('pointercancel', clearSuppression, true)
     }
 
     document.addEventListener('pointerdown', handlePointerDown, true)

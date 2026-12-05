@@ -196,7 +196,7 @@ export function ValidationsPage({
                           onClick={() => onSelectValidation(validation.validation_id)}
                           className="font-mono text-xs text-foreground underline-offset-2 hover:underline"
                         >
-                          {validation.validation_id.slice(0, 8)}…
+                          <bdi dir="ltr">{validation.validation_id.slice(0, 8)}…</bdi>
                         </Button>
                       </TableCell>
                       <TableCell>

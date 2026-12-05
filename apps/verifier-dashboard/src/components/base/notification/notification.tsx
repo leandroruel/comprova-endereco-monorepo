@@ -193,6 +193,11 @@ export function Notification({
   const remaining = useRef((autoDismissDuration ?? 0) + introDelayMs)
 
   useEffect(() => {
+    // Duração alterada reseta o tempo restante junto com a barra de progresso.
+    remaining.current = (autoDismissDuration ?? 0) + introDelayMs
+  }, [autoDismissDuration, introDelayMs])
+
+  useEffect(() => {
     const element = barRef.current
     if (!timed || !element) return
     bar.current = element.animate([{ transform: 'scaleX(1)' }, { transform: 'scaleX(0)' }], {

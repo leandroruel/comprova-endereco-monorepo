@@ -453,13 +453,14 @@ export function OnboardingPage({
                 onChange={termsApproved && termsDocumentHash ? setTermsAccepted : undefined}
                 isDisabled={!termsApproved || !termsDocumentHash}
                 className="items-start"
-              />
-              <span className="text-body-regular text-text-primary">
-                Li e concordo com os termos e políticas aplicáveis (versão{' '}
-                <span className="font-medium">{termsVersion}</span>)
-                {!termsApproved && ' — pendente de aprovação jurídica'}
-                {!termsDocumentHash && ' — sem documento oficial'}
-              </span>
+              >
+                <span className="text-body-regular text-text-primary">
+                  Li e concordo com os termos e políticas aplicáveis (versão{' '}
+                  <span className="font-medium">{termsVersion}</span>)
+                  {!termsApproved && ' — pendente de aprovação jurídica'}
+                  {!termsDocumentHash && ' — sem documento oficial'}
+                </span>
+              </Checkbox>
             </div>
 
             <div className="flex items-center justify-between">

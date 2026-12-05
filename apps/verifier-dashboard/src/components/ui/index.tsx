@@ -42,9 +42,7 @@ type InputProps = Omit<ComponentProps<typeof BoardInput>, 'isRequired' | 'isDisa
 }
 
 export function Input({ required, disabled, readOnly, ...props }: InputProps) {
-  const ariaLabel = props.label
-    ? undefined
-    : (props['aria-label'] ?? props.id ?? props.name ?? props.placeholder)
+  const ariaLabel = props.label ? undefined : (props['aria-label'] ?? props.placeholder)
   return (
     <BoardInput
       aria-label={ariaLabel}

@@ -27,6 +27,7 @@ import {
 } from '@/components/base/dropdown/menu-styles'
 import { cx } from '@/utils/cx'
 import { useDismissOnOutsidePress, useTriggerToggle } from '@/utils/use-dismiss-on-outside-press'
+import { ScrollFade, useScrollFade } from '@/components/foundations/scroll-fade/scroll-fade'
 
 /**
  * Dropdown — the BoardUI popover-menu recipe as composable primitives, built
@@ -167,6 +168,7 @@ export function DropdownPopover({
   children,
 }: DropdownPopoverProps) {
   const context = useContext(DropdownContext)
+  const fade = useScrollFade()
   return (
     <AriaPopover
       ref={context?.popoverRef}
@@ -183,7 +185,15 @@ export function DropdownPopover({
     >
       {/* gap-1 keeps bare DropdownItems 4px apart, the same rhythm as the
           Select listbox; DropdownDivider's margins are sized to absorb it. */}
-      <AriaDialog aria-label={ariaLabel} className={cx('flex flex-col gap-1 outline-none', dialogClassName)}>
+      <AriaDialog
+        aria-label={ariaLabel}
+        onScroll={fade.onScroll}
+        className={cx(
+          'relative flex max-h-[60vh] flex-col gap-1 overflow-y-auto outline-none',
+          dialogClassName,
+        )}
+      >
+        <ScrollFade progress={fade.progress} />
         <DropdownVariantContext.Provider value={variant}>{children}</DropdownVariantContext.Provider>
       </AriaDialog>
     </AriaPopover>

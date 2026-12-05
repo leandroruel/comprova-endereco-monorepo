@@ -155,9 +155,18 @@ export function FileUpload({
     return () => observer.disconnect()
   }, [])
 
+  const rejectionTimeout = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const scheduleRejectionClear = () => {
+    if (rejectionTimeout.current) clearTimeout(rejectionTimeout.current)
+    rejectionTimeout.current = setTimeout(() => setRejection(null), 2600)
+  }
+
   useEffect(() => {
     const pending = timers.current
-    return () => pending.forEach(clearTimeout)
+    return () => {
+      pending.forEach(clearTimeout)
+      if (rejectionTimeout.current) clearTimeout(rejectionTimeout.current)
+    }
   }, [])
 
   const startUpload = (nextFile: File) => {
@@ -166,12 +175,12 @@ export function FileUpload({
       setRejection(
         `Only ${allowedExtensions.map((value) => value.toUpperCase()).join(', ')} files are supported`,
       )
-      timers.current.push(setTimeout(() => setRejection(null), 2600))
+      scheduleRejectionClear()
       return
     }
     if (nextFile.size > maxBytes) {
       setRejection(`That file is larger than ${formatFileSize(maxBytes)}`)
-      timers.current.push(setTimeout(() => setRejection(null), 2600))
+      scheduleRejectionClear()
       return
     }
 

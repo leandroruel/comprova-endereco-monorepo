@@ -192,8 +192,8 @@ export function inputFieldClassName(
     hasAddon ? inputStyles.fieldWithAddonSize[size] : inputStyles.fieldSize[size],
     // Hover: idle, no focus, no disabled, no invalid
     isHovered && !isFocusWithin && !isDisabled && !isInvalid && 'ring-border-button-hover',
-    // Focus wins over hover
-    isFocusWithin && !isDisabled && !isInvalid && 'ring-border-button-active',
+    // Focus wins over hover and remains visible on invalid fields
+    isFocusWithin && !isDisabled && 'outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring',
     // Disabled
     isDisabled && 'bg-input-disabled-background text-input-disabled-foreground',
     // Invalid
