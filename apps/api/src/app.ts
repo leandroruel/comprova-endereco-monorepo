@@ -86,6 +86,11 @@ import { requireWriteScope } from './plugins/scope.js'
 import { docHmacKeyFromPepper, type FastPathDeps } from './services/fastpath.js'
 import { makeSigningKeyProvider } from './services/signing-key-provider.factory.js'
 import { readPolicyFile } from './policy-loader.js'
+import {
+  makeNotificationRuntime,
+  type NotificationRuntime,
+} from './modules/notifications/notifications.factory.js'
+import { registerResendWebhookRoutes } from './modules/notifications/resend-webhook.routes.js'
 
 export const buildFastPathDeps = (
   db: Db,
@@ -143,6 +148,11 @@ export interface AppDeps {
    * Opcional: testes podem omitir; se ausente, rotas de billing não são registradas.
    */
   readonly providerRegistry?: import('@comprova/billing-core').ProviderRegistry
+  /**
+   * Infra de e-mail transacional. `null` desabilita explicitamente (testes);
+   * ausente resolve pela configuração Resend.
+   */
+  readonly notificationRuntime?: NotificationRuntime | null
 }
 
 const resolveObjectStore = (config: AppConfig): ObjectStore => {
@@ -221,6 +231,16 @@ export const buildApp = async (deps: AppDeps): Promise<FastifyInstance> => {
   const adminOrigins = parseOriginList(deps.config.DASHBOARD_ADMIN_ORIGINS) ?? DEFAULT_ADMIN_ORIGINS
   const verifierOrigins = parseOriginList(deps.config.DASHBOARD_VERIFIER_ORIGINS) ?? DEFAULT_VERIFIER_ORIGINS
   const allowedOrigins = [...new Set([...adminOrigins, ...verifierOrigins, 'http://localhost:3000'])]
+  const notificationRuntime =
+    deps.notificationRuntime !== undefined
+      ? deps.notificationRuntime
+      : makeNotificationRuntime({
+          config: deps.config,
+          db: deps.db,
+          logger: deps.logger,
+          verifierOrigins,
+        })
+  const notifications = notificationRuntime?.dispatcher
 
   await app.register(cors, {
     origin: allowedOrigins,
@@ -470,8 +490,14 @@ export const buildApp = async (deps: AppDeps): Promise<FastifyInstance> => {
         termsVersion,
         termsApproved,
         termsDocumentHash,
+        ...(notifications !== undefined ? { notifications } : {}),
       })
-      registerAdminOrganizationsRoutes(v1, { ...deps, termsVersion, termsDocumentHash })
+      registerAdminOrganizationsRoutes(v1, {
+        ...deps,
+        termsVersion,
+        termsDocumentHash,
+        ...(notifications !== undefined ? { notifications } : {}),
+      })
       registerPlanAssignmentRoutes(v1, deps)
       registerM2MRoutes(v1, { db: deps.db, apiKeyPepper: deps.config.API_KEY_PEPPER })
       registerHolderRoutes(v1, { db: deps.db })
@@ -517,16 +543,29 @@ export const buildApp = async (deps: AppDeps): Promise<FastifyInstance> => {
           db: deps.db,
           providerRegistry: deps.providerRegistry,
           termsVersion,
+          ...(notifications !== undefined ? { notifications } : {}),
         })
         registerVerifierBillingRoutes(v1, {
           db: deps.db,
           providerRegistry: deps.providerRegistry,
           termsVersion,
+          ...(notifications !== undefined ? { notifications } : {}),
         })
         registerBillingPlanRoutes(v1, {
           db: deps.db,
           providerRegistry: deps.providerRegistry,
           termsVersion,
+        })
+      }
+      if (
+        notificationRuntime !== null &&
+        notificationRuntime !== undefined &&
+        deps.config.RESEND_WEBHOOK_SECRET
+      ) {
+        registerResendWebhookRoutes(v1, {
+          emailService: notificationRuntime.emailService,
+          secret: deps.config.RESEND_WEBHOOK_SECRET,
+          logger: deps.logger,
         })
       }
       // Catálogo comercial: rotas administrativas (sessão admin obrigatória).

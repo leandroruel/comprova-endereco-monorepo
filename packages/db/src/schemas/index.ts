@@ -77,6 +77,8 @@ import { holderInformationRequestDocument } from './holder-information-request-d
 import { holderSubmissionProcessing } from './holder-submission-processing.js'
 import { holderConsent } from './holder-consent.js'
 import { kycProcess, kycEvent } from './kyc.js'
+import { emailDelivery, emailProviderEvent } from './notifications.js'
+export * from './notifications.js'
 export * from './enums.js'
 export * from './holder-submission-processing.js'
 export * from './tenancy.js'
@@ -183,4 +185,7 @@ export const schema = {
   // Atribuição de plano e operações de contratação (migrations 0098/0099)
   tenantPlanAssignment,
   tenantBillingOperation,
+  // Notificações transacionais (migration 0104)
+  emailDelivery,
+  emailProviderEvent,
 } as const

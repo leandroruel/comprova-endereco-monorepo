@@ -1,0 +1,11 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "jsx": "react-jsx",
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "rootDir": ".",
+    "noEmit": true
+  },
+  "include": ["src/**/*", "emails/**/*"],
+  "exclude": ["node_modules", "dist", "emails/.preview", "**/*.test.ts", "**/*.test.tsx"]
+}

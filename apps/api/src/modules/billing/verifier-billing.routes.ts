@@ -16,6 +16,7 @@ import {
   type BillingContact,
 } from '@comprova/billing-core'
 import { makeOrganizationsService } from '../organizations/organizations.service.js'
+import { makeBillingNotificationHooks } from './billing-notifications.js'
 import { requireOrganizationAccess, requireOwner } from '../../plugins/organization.js'
 import type { BillingServiceDeps } from './billing.service.js'
 import { VerifierPlanAssignment } from '../organizations/organizations.schema.js'
@@ -88,7 +89,14 @@ const makeSubscriptionService = (deps: BillingServiceDeps): SubscriptionService 
   const customerService = new CustomerService(deps.db, deps.providerRegistry)
   const invoiceService = new InvoiceService(deps.db, deps.providerRegistry, customerService)
   const planService = new BillingPlanService(deps.db, deps.providerRegistry)
-  return new SubscriptionService(deps.db, deps.providerRegistry, planService, customerService, invoiceService)
+  return new SubscriptionService(
+    deps.db,
+    deps.providerRegistry,
+    planService,
+    customerService,
+    invoiceService,
+    makeBillingNotificationHooks(deps.notifications),
+  )
 }
 
 const presentState = async (

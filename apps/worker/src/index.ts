@@ -6,10 +6,12 @@ import {
   makeDocumentIntelligenceClient,
   makeNf3eFiscalAdapter,
 } from '@comprova/providers'
+import { EmailService, ResendEmailProvider, emailTick } from '@comprova/notifications'
 import { workerEnvFromProcess, type WorkerEnv } from './config.js'
 import { buildWorkerContext, hasStorageConfig, makeObjectStore } from './context.js'
 import { runWorkerLifecycle } from './lifecycle.js'
 import {
+  startLoop,
   startEvidenceAnalysisLoop,
   startEvidenceRetentionLoop,
   startEvidenceVerificationLoop,
@@ -226,6 +228,29 @@ const main = async (): Promise<void> => {
         logger.warn(
           { reason: 'HOLDER_SUBMISSION_PROCESSING_ADMIN_URL_MISSING' },
           'holder submission processing loop disabled: DATABASE_ADMIN_URL not configured',
+        )
+      }
+
+      // E-mails transacionais: consome a fila durável `email_delivery`. A
+      // tabela não tem RLS (fila global), então o pool do app é suficiente.
+      if (env.resendApiKey && env.emailFrom && env.emailPayloadEncryptionKey) {
+        const emailService = new EmailService({
+          db: ctx.pool.db,
+          provider: new ResendEmailProvider({ apiKey: env.resendApiKey }),
+          from: env.emailFrom,
+          ...(env.emailReplyTo !== undefined ? { replyTo: env.emailReplyTo } : {}),
+          payloadEncryptionKey: env.emailPayloadEncryptionKey,
+          logger,
+        })
+        track(startLoop(() => emailTick(emailService, logger), env.emailPollIntervalMs, logger))
+        logger.info(
+          { event: 'email.processor_started', interval_ms: env.emailPollIntervalMs },
+          'email delivery loop enabled',
+        )
+      } else {
+        logger.warn(
+          { reason: 'EMAIL_CONFIG_MISSING' },
+          'email delivery loop disabled: RESEND_API_KEY, EMAIL_FROM and EMAIL_PAYLOAD_ENCRYPTION_KEY are required',
         )
       }
 

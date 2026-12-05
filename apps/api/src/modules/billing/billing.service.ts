@@ -5,11 +5,14 @@ import { BillingPlanService } from '@comprova/billing-core'
 import { CustomerService } from '@comprova/billing-core'
 import { InvoiceService } from '@comprova/billing-core'
 import { SubscriptionService } from '@comprova/billing-core'
+import type { NotificationDispatcher } from '@comprova/notifications'
+import { makeBillingNotificationHooks } from './billing-notifications.js'
 
 export interface BillingServiceDeps {
   readonly db: Db
   readonly providerRegistry: ProviderRegistry
   readonly termsVersion?: string | null
+  readonly notifications?: NotificationDispatcher
 }
 
 /** Erro de verificação de assinatura Stripe — HTTP 400, sem retry do Stripe. */
@@ -49,6 +52,7 @@ export const processStripeWebhook = async (
     planService,
     customerService,
     invoiceService,
+    makeBillingNotificationHooks(deps.notifications),
   )
 
   await subscriptionService.handleWebhookEvent(normalizedEvent, {

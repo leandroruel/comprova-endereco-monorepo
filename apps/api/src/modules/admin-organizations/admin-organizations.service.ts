@@ -3,6 +3,7 @@ import { and, eq, isNull, sql, SOFT_THRESHOLD_PERCENT } from '@comprova/db'
 import * as t from '@comprova/db'
 import type { Db } from '@comprova/db'
 import { makeAssignmentService } from '@comprova/billing-core'
+import type { NotificationDispatcher } from '@comprova/notifications'
 import { hashInviteToken } from '../organizations/organizations.service.js'
 import { presentPlanAssignment } from './plan-assignment.presenter.js'
 import type {
@@ -23,6 +24,7 @@ export interface AdminOrganizationsDeps {
   readonly adminDb: Db
   readonly termsVersion: string | null
   readonly termsDocumentHash: string | null
+  readonly notifications?: NotificationDispatcher
 }
 
 export class AdminOrganizationRegistrationError extends Error {
@@ -539,6 +541,7 @@ export const makeAdminOrganizationsService = ({
   adminDb,
   termsVersion,
   termsDocumentHash,
+  notifications,
 }: AdminOrganizationsDeps) => ({
   create: async (
     input: CreateAdminOrganizationBody,
@@ -562,6 +565,7 @@ export const makeAdminOrganizationsService = ({
     const token = randomUUID()
     const expiresAt = new Date(Date.now() + OWNER_INVITATION_DAYS * 24 * 60 * 60 * 1000)
     const tenantId = randomUUID()
+    const invitationId = ownerUser ? null : randomUUID()
     const assignmentService = makeAssignmentService({ db: adminDb })
 
     const assignment = await adminDb.transaction(async (tx) => {
@@ -589,7 +593,7 @@ export const makeAdminOrganizationsService = ({
         // Sem conta Verifier: somente convite owner, com hash do token. O
         // responsável escolhe sua senha no signup e aceita o convite depois.
         await tx.insert(t.organizationInvitation).values({
-          organizationInvitationId: randomUUID(),
+          organizationInvitationId: invitationId!,
           tenantId,
           email,
           tokenHash: hashInviteToken(token),
@@ -600,10 +604,29 @@ export const makeAdminOrganizationsService = ({
 
       // Falha de plano/validação aborta a transação inteira: não fica tenant,
       // membership ou convite parcialmente cadastrado.
-      return assignmentService.assignPlan(
+      const assigned = await assignmentService.assignPlan(
         { tenantId, planId: input.planId, adminUserId, reason: input.reason },
         tx,
       )
+      if (!ownerUser && invitationId !== null) {
+        // O token só existe neste retorno; a fila o guarda cifrado. O insert
+        // acontece na mesma transação do convite (outbox), sem bloquear a
+        // resposta com uma chamada ao Resend.
+        await notifications?.organizationInvitation(
+          {
+            tenantId,
+            invitationId,
+            email,
+            role: 'owner',
+            token,
+            expiresAt,
+            organizationName: input.name,
+            recipientName: input.owner.name,
+          },
+          tx,
+        )
+      }
+      return assigned
     })
 
     return {
@@ -675,8 +698,9 @@ export const makeAdminOrganizationsService = ({
             isNull(t.organizationInvitation.acceptedAt),
           ),
         )
+      const invitationId = randomUUID()
       await tx.insert(t.organizationInvitation).values({
-        organizationInvitationId: randomUUID(),
+        organizationInvitationId: invitationId,
         tenantId,
         email,
         tokenHash: hashInviteToken(token),
@@ -691,6 +715,23 @@ export const makeAdminOrganizationsService = ({
         targetId: tenantId,
         details: { email },
       })
+      const [tenantRow] = await tx
+        .select({ name: t.tenant.name })
+        .from(t.tenant)
+        .where(eq(t.tenant.tenantId, tenantId))
+        .limit(1)
+      await notifications?.organizationInvitation(
+        {
+          tenantId,
+          invitationId,
+          email,
+          role: 'owner',
+          token,
+          expiresAt,
+          organizationName: tenantRow?.name ?? tenantId,
+        },
+        tx,
+      )
 
       return {
         owner: { email, state: 'invited' as const },

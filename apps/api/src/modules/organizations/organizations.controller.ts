@@ -1,12 +1,11 @@
 import type { FastifyReply } from 'fastify'
-import type { Db } from '@comprova/db'
 import type {
   OrganizationMemberResponseType,
   OrganizationResponseType,
   OrganizationInvitationCreatedResponseType,
 } from './organizations.schema.js'
 import { PROBLEM_CONTENT_TYPE, problem } from '@comprova/contracts'
-import { makeOrganizationsService } from './organizations.service.js'
+import { makeOrganizationsService, type OrganizationsServiceDeps } from './organizations.service.js'
 
 const sendProblem = (
   reply: FastifyReply,
@@ -64,18 +63,8 @@ const onboardingProblem = (error: unknown, reply: FastifyReply): FastifyReply =>
   return sendProblem(reply, 500, 'INTERNAL_ERROR', 'Erro ao processar onboarding')
 }
 
-export const makeOrganizationsController = (deps: {
-  readonly db: Db
-  readonly termsVersion: string | null
-  readonly termsApproved: boolean
-  readonly termsDocumentHash: string | null
-}) => {
-  const service = makeOrganizationsService({
-    db: deps.db,
-    termsVersion: deps.termsVersion,
-    termsApproved: deps.termsApproved,
-    termsDocumentHash: deps.termsDocumentHash,
-  })
+export const makeOrganizationsController = (deps: OrganizationsServiceDeps) => {
+  const service = makeOrganizationsService(deps)
 
   type CreateOrgInput = {
     name: string

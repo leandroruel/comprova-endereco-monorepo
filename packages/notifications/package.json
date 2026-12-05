@@ -1,0 +1,32 @@
+{
+  "name": "@comprova/notifications",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./emails": "./emails/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "email:dev": "email dev --dir emails/layouts --port 3010",
+    "email:export": "email export --dir emails/layouts --outDir emails/.preview"
+  },
+  "dependencies": {
+    "@comprova/billing-core": "workspace:*",
+    "@comprova/db": "workspace:*",
+    "@comprova/observability": "workspace:*",
+    "@react-email/render": "^2.3.1",
+    "react": "^19.2.8",
+    "react-dom": "^19.2.8",
+    "react-email": "^6.11.17",
+    "resend": "^6.41.0",
+    "zod": "^4.6.5"
+  },
+  "devDependencies": {
+    "@comprova/testing": "workspace:*",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "typescript": "^5.5.0",
+    "vitest": "^2.0.0"
+  }
+}

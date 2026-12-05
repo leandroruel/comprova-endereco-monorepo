@@ -21,6 +21,7 @@
     "@comprova/core": "workspace:*",
     "@comprova/credential": "workspace:*",
     "@comprova/db": "workspace:*",
+    "@comprova/notifications": "workspace:*",
     "@comprova/observability": "workspace:*",
     "@comprova/providers": "workspace:*",
     "@fastify/cookie": "^11.1.5",
