@@ -44,34 +44,28 @@ export function CompanyStep({
           }}
         >
           <div className="space-y-2">
-            <label className="text-sm font-medium" htmlFor="company-name">
-              Nome fantasia
-            </label>
             <Input
               id="company-name"
+              label="Nome fantasia"
               value={name}
-              onChange={(event) => setName(event.target.value)}
+              onChange={(value) => setName(value)}
               required
             />
           </div>
           <div className="space-y-2">
-            <label className="text-sm font-medium" htmlFor="company-legal-name">
-              Razão social
-            </label>
             <Input
               id="company-legal-name"
+              label="Razão social"
               value={legalName}
-              onChange={(event) => setLegalName(event.target.value)}
+              onChange={(value) => setLegalName(value)}
             />
           </div>
           <div className="space-y-2">
-            <label className="text-sm font-medium" htmlFor="company-document">
-              Documento empresarial
-            </label>
             <Input
               id="company-document"
+              label="Documento empresarial"
               value={document}
-              onChange={(event) => setDocument(event.target.value)}
+              onChange={(value) => setDocument(value)}
             />
           </div>
           <div className="rounded-lg bg-muted p-3 text-sm text-muted-foreground">

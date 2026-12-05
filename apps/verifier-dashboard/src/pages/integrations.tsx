@@ -12,7 +12,16 @@ import {
   Badge,
   Spinner,
 } from '@/components/ui'
-import { FileKey, AlertCircle, CheckCircle2, Trash2, Copy, Clock, Link } from 'lucide-react'
+import {
+  RiKey2Line as FileKey,
+  RiErrorWarningLine as AlertCircle,
+  RiCheckboxCircleLine as CheckCircle2,
+  RiDeleteBinLine as Trash2,
+  RiFileCopyLine as Copy,
+  RiTimeLine as Clock,
+  RiLink as Link,
+} from '@remixicon/react'
+import { Checkbox } from '@/components/base/checkbox/checkbox'
 
 interface IntegrationsPageProps {
   tenantId: string
@@ -173,8 +182,10 @@ export function IntegrationsPage({ tenantId }: IntegrationsPageProps) {
                           size="sm"
                           onClick={() => handleCopy(key.keyPrefix)}
                           title="Copiar prefixo"
+                          aria-label="Copiar prefixo"
+                          iconOnly
+                          leadingIcon={Copy}
                         >
-                          <Copy className="h-3 w-3" />
                         </Button>
                       </div>
                       <p className="text-xs text-muted-foreground">
@@ -196,12 +207,12 @@ export function IntegrationsPage({ tenantId }: IntegrationsPageProps) {
                         size="sm"
                         onClick={() => handleRevoke(key.apiKeyId)}
                         disabled={revokeMutation.isPending}
+                        iconOnly={!revokeMutation.isPending}
+                        leadingIcon={revokeMutation.isPending ? undefined : Trash2}
                       >
                         {revokeMutation.isPending ? (
                           <Spinner className="mr-1 h-3 w-3" />
-                        ) : (
-                          <Trash2 className="h-3 w-3" />
-                        )}
+                        ) : null}
                       </Button>
                     </div>
                   </div>
@@ -228,7 +239,7 @@ export function IntegrationsPage({ tenantId }: IntegrationsPageProps) {
                   <Input
                     id="key-name"
                     value={name}
-                    onChange={(e) => setName(e.target.value)}
+                    onChange={(value) => setName(value)}
                     placeholder="Ex: ERP produção"
                     required
                   />
@@ -237,58 +248,49 @@ export function IntegrationsPage({ tenantId }: IntegrationsPageProps) {
                 <div className="space-y-1.5">
                   <label className="text-xs font-medium text-muted-foreground">Escopos</label>
                   <div className="flex items-center gap-2">
-                    <input
-                      id="scope-read"
-                      type="checkbox"
-                      checked={scopes.includes('validate:read')}
-                      onChange={(e) => {
-                        if (e.target.checked) {
+                    <Checkbox
+                      isSelected={scopes.includes('validate:read')}
+                      onChange={(checked) => {
+                        if (checked) {
                           setScopes([...scopes, 'validate:read'])
                         } else {
                           setScopes(scopes.filter((s) => s !== 'validate:read'))
                         }
                       }}
-                      className="w-4 h-4 rounded border border-input bg-card text-primary focus:ring-0"
-                    />
-                    <label htmlFor="scope-read" className="text-xs text-muted-foreground cursor-pointer">
+                      className="text-body-2-regular text-text-secondary"
+                    >
                       validate:read
-                    </label>
+                    </Checkbox>
                   </div>
                   <div className="flex items-center gap-2">
-                    <input
-                      id="scope-write"
-                      type="checkbox"
-                      checked={scopes.includes('validate:write')}
-                      onChange={(e) => {
-                        if (e.target.checked) {
+                    <Checkbox
+                      isSelected={scopes.includes('validate:write')}
+                      onChange={(checked) => {
+                        if (checked) {
                           setScopes([...scopes, 'validate:write'])
                         } else {
                           setScopes(scopes.filter((s) => s !== 'validate:write'))
                         }
                       }}
-                      className="w-4 h-4 rounded border border-input bg-card text-primary focus:ring-0"
-                    />
-                    <label htmlFor="scope-write" className="text-xs text-muted-foreground cursor-pointer">
+                      className="text-body-2-regular text-text-secondary"
+                    >
                       validate:write
-                    </label>
+                    </Checkbox>
                   </div>
                   <div className="flex items-center gap-2">
-                    <input
-                      id="scope-m2m"
-                      type="checkbox"
-                      checked={scopes.includes('verify:m2m')}
-                      onChange={(e) => {
-                        if (e.target.checked) {
+                    <Checkbox
+                      isSelected={scopes.includes('verify:m2m')}
+                      onChange={(checked) => {
+                        if (checked) {
                           setScopes([...scopes, 'verify:m2m'])
                         } else {
                           setScopes(scopes.filter((s) => s !== 'verify:m2m'))
                         }
                       }}
-                      className="w-4 h-4 rounded border border-input bg-card text-primary focus:ring-0"
-                    />
-                    <label htmlFor="scope-m2m" className="text-xs text-muted-foreground cursor-pointer">
+                      className="text-body-2-regular text-text-secondary"
+                    >
                       verify:m2m
-                    </label>
+                    </Checkbox>
                   </div>
                   <p className="text-[10px] text-muted-foreground">
                     O escopo <span className="font-medium">verify:m2m</span> é necessário para operações M2M
@@ -297,12 +299,15 @@ export function IntegrationsPage({ tenantId }: IntegrationsPageProps) {
                 </div>
               </div>
 
-              <Button type="submit" disabled={createKeyMutation.isPending || !name.trim()} className="w-full">
+              <Button
+                type="submit"
+                disabled={createKeyMutation.isPending || !name.trim()}
+                className="w-full"
+                leadingIcon={createKeyMutation.isPending ? undefined : FileKey}
+              >
                 {createKeyMutation.isPending ? (
                   <Spinner className="mr-2" />
-                ) : (
-                  <FileKey className="mr-2 h-4 w-4" />
-                )}
+                ) : null}
                 Criar credencial
               </Button>
             </form>
@@ -333,8 +338,12 @@ export function IntegrationsPage({ tenantId }: IntegrationsPageProps) {
                     {showSecret.secret}
                   </div>
                   <div className="flex items-center gap-2">
-                    <Button variant="outline" size="sm" onClick={() => handleCopy(showSecret.secret)}>
-                      <Copy className="h-3 w-3 mr-1" />
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => handleCopy(showSecret.secret)}
+                      leadingIcon={Copy}
+                    >
                       Copiar segredo
                     </Button>
                     <Button variant="outline" size="sm" onClick={() => setShowSecret(null)}>

@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { completeOnboarding, getTermsVersion, type OnboardingState } from '../../api/client'
+import { Checkbox } from '@/components/base/checkbox/checkbox'
 import { Badge, Button, Card, CardContent, CardDescription, CardHeader, CardTitle } from '../../components/ui'
 
 const formatMoney = (micros: number, currency: string): string =>
@@ -167,17 +168,13 @@ export function ReviewStep({
                   Leia o documento oficial dos termos antes de confirmar o aceite. Versão{' '}
                   {currentTermsVersion}.
                 </p>
-                <label className="flex items-start gap-3 text-sm">
-                  <input
-                    type="checkbox"
-                    checked={checkedTermsVersion === currentTermsVersion}
-                    onChange={(event) =>
-                      setCheckedTermsVersion(event.target.checked ? currentTermsVersion : null)
-                    }
-                    disabled={termsPending}
-                  />
-                  <span>Li e concordo com os termos e políticas aplicáveis.</span>
-                </label>
+                <Checkbox
+                  isSelected={checkedTermsVersion === currentTermsVersion}
+                  onChange={(checked) => setCheckedTermsVersion(checked ? currentTermsVersion : null)}
+                  isDisabled={termsPending}
+                >
+                  Li e concordo com os termos e políticas aplicáveis.
+                </Checkbox>
                 <Button
                   type="button"
                   variant="outline"

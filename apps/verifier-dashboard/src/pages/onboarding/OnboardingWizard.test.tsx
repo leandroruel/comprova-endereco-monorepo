@@ -147,11 +147,13 @@ describe('OnboardingWizard', () => {
     mockWizardFetch()
 
     const { onComplete } = renderWizard()
-    await expect.element(page.getByLabelText('Nome fantasia')).toHaveValue('Empresa Wizard')
+    await expect
+      .element(page.getByRole('textbox', { name: 'Nome fantasia' }))
+      .toHaveValue('Empresa Wizard')
     await page.getByRole('button', { name: 'Salvar e continuar' }).click()
 
-    await expect.element(page.getByLabelText('URL do site')).toBeVisible()
-    await page.getByLabelText('URL do site').fill('https://empresa.test')
+    await expect.element(page.getByRole('textbox', { name: 'URL do site' })).toBeVisible()
+    await page.getByRole('textbox', { name: 'URL do site' }).fill('https://empresa.test')
     await page.getByRole('button', { name: 'Salvar e continuar' }).click()
 
     await expect.element(page.getByText('Convites pendentes')).toBeVisible()
@@ -159,7 +161,9 @@ describe('OnboardingWizard', () => {
 
     await expect.element(page.getByText('Plano Pro', { exact: true })).toBeVisible()
     await expect.element(page.getByText('R$ 149,90 / mês')).toBeVisible()
-    await page.getByLabelText('Li e concordo com os termos e políticas aplicáveis.').click()
+    const termsCheckbox = page.getByRole('checkbox')
+    await expect.element(termsCheckbox).toBeVisible()
+    termsCheckbox.element().click()
     await page.getByRole('button', { name: 'Registrar aceite dos termos' }).click()
     await expect.element(page.getByText('Termos da versão 1.0.0 já aceitos.')).toBeVisible()
     await page.getByRole('button', { name: 'Continuar para contratação' }).click()
@@ -184,8 +188,8 @@ describe('OnboardingWizard', () => {
     mockWizardFetch()
 
     renderWizard()
-    await expect.element(page.getByLabelText('URL do site')).toBeVisible()
-    await page.getByLabelText('URL do site').fill('url-invalida')
+    await expect.element(page.getByRole('textbox', { name: 'URL do site' })).toBeVisible()
+    await page.getByRole('textbox', { name: 'URL do site' }).fill('url-invalida')
     await page.getByRole('button', { name: 'Salvar e continuar' }).click()
 
     await expect
@@ -252,7 +256,7 @@ describe('OnboardingWizard', () => {
     await expect.element(page.getByText('Empresa com Termos Antigos')).toBeVisible()
     await expect.element(page.getByText(/Versão 2\.0\.0/)).toBeVisible()
     await expect
-      .element(page.getByLabelText('Li e concordo com os termos e políticas aplicáveis.'))
+      .element(page.getByRole('checkbox'))
       .toBeVisible()
   })
 
@@ -268,8 +272,9 @@ describe('OnboardingWizard', () => {
     mockWizardFetch()
 
     const { queryClient } = renderWizard()
-    const termsCheckbox = page.getByLabelText('Li e concordo com os termos e políticas aplicáveis.')
-    await termsCheckbox.click()
+    const termsCheckbox = page.getByRole('checkbox')
+    await expect.element(termsCheckbox).toBeVisible()
+    termsCheckbox.element().click()
 
     configuredTermsVersion = '2.0.0'
     await queryClient.invalidateQueries({ queryKey: ['terms-version'] })
@@ -293,7 +298,9 @@ describe('OnboardingWizard', () => {
 
     renderWizard()
     await expect.element(page.getByText('Empresa Sem Plano')).toBeVisible()
-    await page.getByLabelText('Li e concordo com os termos e políticas aplicáveis.').click()
+    const termsCheckbox = page.getByRole('checkbox')
+    await expect.element(termsCheckbox).toBeVisible()
+    termsCheckbox.element().click()
     await page.getByRole('button', { name: 'Registrar aceite dos termos' }).click()
     await expect.element(page.getByText('Termos da versão 1.0.0 já aceitos.')).toBeVisible()
     await page.getByRole('button', { name: 'Continuar para contratação' }).click()

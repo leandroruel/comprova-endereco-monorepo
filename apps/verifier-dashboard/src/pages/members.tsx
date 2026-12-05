@@ -18,7 +18,15 @@ import {
   Badge,
   Spinner,
 } from '@/components/ui'
-import { Users, Plus, Mail, Key, AlertTriangle } from 'lucide-react'
+import {
+  RiGroupLine as Users,
+  RiAddLine as Plus,
+  RiMailLine as Mail,
+  RiKey2Line as Key,
+  RiErrorWarningLine as AlertTriangle,
+} from '@remixicon/react'
+import { Avatar } from '@/components/base/avatar/avatar'
+import { Select, SelectItem } from '@/components/base/select/select'
 
 interface MembersPageProps {
   user: { id: string; email: string; name: string; role: string }
@@ -123,23 +131,19 @@ export function MembersPage({ user, activeOrgId }: MembersPageProps) {
               <p className="text-sm text-muted-foreground text-center py-4">Nenhum membro cadastrado</p>
             ) : (
               <div className="overflow-auto">
-                <Table>
+                <Table aria-label="Membros da organização">
                   <TableHeader>
-                    <TableRow>
-                      <TableHead>Usuário</TableHead>
-                      <TableHead>E-mail</TableHead>
-                      <TableHead>Papel</TableHead>
-                      <TableHead>Desde</TableHead>
-                    </TableRow>
+                    <TableHead isRowHeader>Usuário</TableHead>
+                    <TableHead>E-mail</TableHead>
+                    <TableHead>Papel</TableHead>
+                    <TableHead>Desde</TableHead>
                   </TableHeader>
                   <TableBody>
                     {(members ?? []).map((m) => (
                       <TableRow key={m.organizationMemberId}>
                         <TableCell>
                           <div className="flex items-center gap-2">
-                            <div className="h-8 w-8 rounded-full bg-muted flex items-center justify-center text-xs font-medium overflow-hidden">
-                              {m.userName.charAt(0).toUpperCase()}
-                            </div>
+                            <Avatar size="sm" initials={m.userName.charAt(0).toUpperCase()} aria-label={m.userName} />
                             <span className="text-sm text-foreground">{m.userName}</span>
                           </div>
                         </TableCell>
@@ -189,12 +193,7 @@ export function MembersPage({ user, activeOrgId }: MembersPageProps) {
                       enviado automaticamente.
                     </p>
                     <div className="flex items-center gap-2">
-                      <input
-                        type="text"
-                        value={pendingInvite.token}
-                        readOnly
-                        className="flex-1 p-2 text-sm font-mono text-foreground bg-input border border-input rounded-lg"
-                      />
+                      <Input aria-label="Token do convite" value={pendingInvite.token} readOnly className="flex-1" />
                       <Button
                         variant="outline"
                         size="sm"
@@ -238,7 +237,7 @@ export function MembersPage({ user, activeOrgId }: MembersPageProps) {
                       id="invite-email"
                       type="email"
                       value={newEmail}
-                      onChange={(e) => setNewEmail(e.target.value)}
+                      onChange={(value) => setNewEmail(value)}
                       placeholder="membro@exemplo.com"
                       required
                     />
@@ -248,15 +247,16 @@ export function MembersPage({ user, activeOrgId }: MembersPageProps) {
                     <label className="text-xs font-medium text-muted-foreground" htmlFor="invite-role">
                       Papel
                     </label>
-                    <select
+                    <Select
                       id="invite-role"
-                      value={newRole}
-                      onChange={(e) => setNewRole(e.target.value as 'owner' | 'admin' | 'member')}
-                      className="flex h-10 w-full rounded-lg border border-input bg-card px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      aria-label="Papel do convidado"
+                      selectedKey={newRole}
+                      onSelectionChange={(key) => setNewRole(String(key) as 'owner' | 'admin' | 'member')}
+                      className="w-full"
                     >
-                      <option value="member">Membro</option>
-                      <option value="admin">Administrador</option>
-                    </select>
+                      <SelectItem id="member">Membro</SelectItem>
+                      <SelectItem id="admin">Administrador</SelectItem>
+                    </Select>
                   </div>
 
                   <p className="text-[10px] text-muted-foreground">
@@ -275,12 +275,11 @@ export function MembersPage({ user, activeOrgId }: MembersPageProps) {
                     type="submit"
                     disabled={createInvitationMutation.isPending || !newEmail.trim()}
                     className="w-full"
+                    leadingIcon={createInvitationMutation.isPending ? undefined : Plus}
                   >
                     {createInvitationMutation.isPending ? (
                       <Spinner className="mr-2" />
-                    ) : (
-                      <Plus className="mr-2 h-4 w-4" />
-                    )}
+                    ) : null}
                     Convidar
                   </Button>
                 </div>

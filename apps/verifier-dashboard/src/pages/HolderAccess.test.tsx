@@ -164,7 +164,7 @@ describe('HolderAccessPage', () => {
 
     const accept = page.getByRole('button', { name: 'Aceitar e continuar' })
     expect(accept.element()).toBeDisabled()
-    await userEvent.click(page.getByRole('checkbox'))
+    page.getByRole('checkbox').element().click()
     await userEvent.click(accept)
 
     await expect

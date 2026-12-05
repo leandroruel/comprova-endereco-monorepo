@@ -1,45 +1,60 @@
-import { cn } from '@/lib/utils'
-import { cva, type VariantProps } from 'class-variance-authority'
-import type { ButtonHTMLAttributes, InputHTMLAttributes, HTMLAttributes, ReactNode } from 'react'
+import type { ComponentProps, HTMLAttributes } from 'react'
+import { Badge as BoardBadge } from '@/components/base/badges/badge'
+import { Chip } from '@/components/base/badges/chip'
+import { Button as BoardButton } from '@/components/base/buttons/button'
+import { Divider } from '@/components/base/divider/divider'
+import { Input as BoardInput } from '@/components/base/input/input'
+import { Spinner } from '@/components/base/spinner/spinner'
+import { cx } from '@/utils/cx'
 
-const buttonVariants = cva(
-  'inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50',
-  {
-    variants: {
-      variant: {
-        default: 'bg-primary text-primary-foreground hover:bg-primary/90',
-        secondary: 'bg-secondary text-secondary-foreground hover:bg-secondary/80',
-        outline: 'border border-border bg-card hover:bg-accent',
-        ghost: 'hover:bg-accent',
-        destructive: 'bg-destructive text-destructive-foreground hover:bg-destructive/90',
-      },
-      size: {
-        default: 'h-10 px-4 py-2',
-        sm: 'h-8 px-3 text-xs',
-        lg: 'h-12 px-6 text-base',
-        icon: 'h-9 w-9',
-      },
-    },
-    defaultVariants: { variant: 'default', size: 'default' },
-  },
-)
+type ButtonVariant = 'default' | 'secondary' | 'outline' | 'ghost' | 'destructive'
+type ButtonSize = 'default' | 'sm' | 'lg' | 'icon' | 'xs'
 
-export function Button({
-  className,
-  variant,
-  size,
-  ...props
-}: ButtonHTMLAttributes<HTMLButtonElement> & VariantProps<typeof buttonVariants>) {
-  return <button className={cn(buttonVariants({ variant, size }), className)} {...props} />
+const buttonVariants: Record<ButtonVariant, 'primary' | 'secondary' | 'ghost' | 'danger'> = {
+  default: 'primary',
+  secondary: 'secondary',
+  outline: 'secondary',
+  ghost: 'ghost',
+  destructive: 'danger',
 }
 
-export function Input({ className, ...props }: InputHTMLAttributes<HTMLInputElement>) {
+const buttonSizes: Record<ButtonSize, 'medium' | 'small' | 'xs'> = {
+  default: 'medium',
+  sm: 'small',
+  lg: 'medium',
+  icon: 'small',
+  xs: 'xs',
+}
+
+type ButtonProps = Omit<ComponentProps<typeof BoardButton>, 'variant' | 'size'> & {
+  variant?: ButtonVariant
+  size?: ButtonSize
+}
+
+export function Button({
+  variant = 'default',
+  size = 'default',
+  ...props
+}: ButtonProps) {
+  return <BoardButton variant={buttonVariants[variant]} size={buttonSizes[size]} {...props} />
+}
+
+type InputProps = Omit<ComponentProps<typeof BoardInput>, 'isRequired' | 'isDisabled' | 'isReadOnly'> & {
+  required?: boolean
+  disabled?: boolean
+  readOnly?: boolean
+}
+
+export function Input({ required, disabled, readOnly, ...props }: InputProps) {
+  const ariaLabel = props.label
+    ? undefined
+    : props['aria-label'] ?? props.id ?? props.name ?? props.placeholder
   return (
-    <input
-      className={cn(
-        'flex h-10 w-full rounded-lg border border-input bg-card px-3 py-2 text-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50',
-        className,
-      )}
+    <BoardInput
+      aria-label={ariaLabel}
+      isRequired={required}
+      isDisabled={disabled}
+      isReadOnly={readOnly}
       {...props}
     />
   )
@@ -47,98 +62,60 @@ export function Input({ className, ...props }: InputHTMLAttributes<HTMLInputElem
 
 export function Card({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
   return (
-    <div
-      className={cn('rounded-xl border border-border bg-card text-card-foreground shadow-sm', className)}
+    <section
+      className={cx(
+        'rounded-3xl border border-border-button-default bg-background-primary-default text-text-primary shadow-xs',
+        className,
+      )}
       {...props}
     />
   )
 }
 
 export function CardHeader({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
-  return <div className={cn('flex flex-col space-y-1.5 p-6', className)} {...props} />
+  return <div className={cx('flex flex-col gap-1.5 p-6', className)} {...props} />
 }
 
 export function CardTitle({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
-  return <div className={cn('font-semibold leading-none tracking-tight', className)} {...props} />
+  return <div className={cx('text-headline-semibold', className)} {...props} />
 }
 
 export function CardDescription({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
-  return <div className={cn('text-sm text-muted-foreground', className)} {...props} />
+  return <div className={cx('text-body-regular text-text-secondary', className)} {...props} />
 }
 
 export function CardContent({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
-  return <div className={cn('p-6 pt-0', className)} {...props} />
+  return <div className={cx('p-6 pt-0', className)} {...props} />
 }
 
-const badgeVariants = cva(
-  'inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold transition-colors',
-  {
-    variants: {
-      variant: {
-        default: 'border-transparent bg-primary text-primary-foreground',
-        secondary: 'border-transparent bg-secondary text-secondary-foreground',
-        success: 'border-transparent bg-emerald-100 text-emerald-800',
-        warning: 'border-transparent bg-amber-100 text-amber-800',
-        destructive: 'border-transparent bg-red-100 text-red-800',
-        info: 'border-transparent bg-blue-100 text-blue-800',
-        outline: 'text-foreground',
-      },
-    },
-    defaultVariants: { variant: 'default' },
-  },
-)
+type BadgeVariant = 'default' | 'secondary' | 'success' | 'warning' | 'destructive' | 'info' | 'outline'
+
+const badgeStyles: Record<BadgeVariant, string> = {
+  default: 'bg-status-blue-background text-status-blue-text',
+  secondary: 'bg-background-secondary-default text-text-secondary',
+  success: 'bg-status-lime-background text-status-lime-text',
+  warning: 'bg-status-yellow-background text-status-yellow-text',
+  destructive: 'bg-status-rose-background text-status-rose-text',
+  info: 'bg-status-cyan-background text-status-cyan-text',
+  outline: 'border border-border-button-default bg-background-primary-default text-text-primary',
+}
 
 export function Badge({
+  variant = 'default',
   className,
-  variant,
   ...props
-}: HTMLAttributes<HTMLSpanElement> & VariantProps<typeof badgeVariants>) {
-  return <span className={cn(badgeVariants({ variant }), className)} {...props} />
+}: Omit<HTMLAttributes<HTMLSpanElement>, 'color'> & { variant?: BadgeVariant }) {
+  return <Chip variant="caption" className={cx(badgeStyles[variant], className)} {...props} />
 }
 
-export function Table({ children }: { children: ReactNode }) {
-  return (
-    <div className="w-full overflow-auto">
-      <table className="w-full caption-bottom text-sm">{children}</table>
-    </div>
-  )
-}
-
-export function TableHeader({ children }: { children: ReactNode }) {
-  return <thead className="[&_tr]:border-b [&_tr]:border-border">{children}</thead>
-}
-
-export function TableBody({ children }: { children: ReactNode }) {
-  return <tbody className="[&_tr:last-child]:border-0">{children}</tbody>
-}
-
-export function TableRow({ children }: { children: ReactNode }) {
-  return <tr className="border-b border-border transition-colors hover:bg-muted/50">{children}</tr>
-}
-
-export function TableHead({ children, className }: { children: ReactNode; className?: string }) {
-  return (
-    <th className={cn('h-12 px-4 text-left align-middle font-medium text-muted-foreground', className)}>
-      {children}
-    </th>
-  )
-}
-
-export function TableCell({ children, className }: { children: ReactNode; className?: string }) {
-  return <td className={cn('p-4 align-middle', className)}>{children}</td>
-}
-
-export function Spinner({ className }: { className?: string }) {
-  return (
-    <div
-      className={cn(
-        'inline-block h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent',
-        className,
-      )}
-    />
-  )
-}
-
-export function Separator({ className, ...props }: HTMLAttributes<HTMLHRElement>) {
-  return <hr className={cn('my-4 h-px bg-border', className)} {...props} />
-}
+export { BoardBadge as Counter, Spinner }
+export { Checkbox } from '@/components/base/checkbox/checkbox'
+export {
+  Table,
+  TableHeader,
+  TableBody,
+  TableRow,
+  TableCell,
+  TableColumn as TableHead,
+} from '@/components/base/table/table'
+export { Divider as Separator }

@@ -1,6 +1,13 @@
 import { useMemo, useState, type ReactNode } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { AlertTriangle, CheckCircle2, Clock, FileText, Send, Trash2, Upload } from 'lucide-react'
+import {
+  RiCheckboxCircleLine as CheckCircle2,
+  RiTimeLine as Clock,
+  RiFileTextLine as FileText,
+  RiSendPlaneLine as Send,
+  RiDeleteBinLine as Trash2,
+  RiUploadCloud2Line as Upload,
+} from '@remixicon/react'
 import {
   deleteHolderDocument,
   getHolderAccess,
@@ -20,38 +27,15 @@ import {
   CardDescription,
   CardHeader,
   CardTitle,
+  Badge,
+  Checkbox,
   Input,
   Spinner,
 } from '../components/ui'
-import { cn } from '../lib/utils'
+import { FileUpload } from '@/components/base/file-upload/file-upload'
+import { Notification } from '@/components/base/notification/notification'
 
 type BadgeVariant = 'default' | 'secondary' | 'success' | 'warning' | 'destructive' | 'info' | 'outline'
-
-function Badge({
-  className,
-  variant = 'default',
-  ...props
-}: React.ComponentPropsWithRef<'span'> & { variant?: BadgeVariant }) {
-  const variants: Record<BadgeVariant, string> = {
-    default: 'bg-primary text-primary-foreground',
-    secondary: 'bg-secondary text-secondary-foreground',
-    success: 'bg-emerald-100 text-emerald-800',
-    warning: 'bg-amber-100 text-amber-800',
-    destructive: 'bg-red-100 text-red-800',
-    info: 'bg-blue-100 text-blue-800',
-    outline: 'border border-border text-foreground',
-  }
-  return (
-    <span
-      className={cn(
-        'inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold transition-colors',
-        variants[variant],
-        className,
-      )}
-      {...props}
-    />
-  )
-}
 
 const STATUS: Record<string, { label: string; variant: BadgeVariant; description: string }> = {
   aguardando_consentimento: {
@@ -362,18 +346,13 @@ export function HolderAccessPage({ token = null }: HolderAccessPageProps) {
                       </div>
                     </>
                   ) : null}
-                  <label className="flex items-start gap-2 text-sm">
-                    <input
-                      type="checkbox"
-                      className="mt-1"
-                      checked={acceptedTerms}
-                      onChange={(event) => setAcceptedTerms(event.target.checked)}
-                      disabled={consentMutation.isPending}
-                    />
-                    <span>
-                      Li e aceito a versão {view.terms.version} dos termos aplicáveis a esta solicitação.
-                    </span>
-                  </label>
+                  <Checkbox
+                    isSelected={acceptedTerms}
+                    onChange={setAcceptedTerms}
+                    isDisabled={consentMutation.isPending}
+                  >
+                    Li e aceito a versão {view.terms.version} dos termos aplicáveis a esta solicitação.
+                  </Checkbox>
                   <Button
                     type="button"
                     disabled={!acceptedTerms || !canConsent || consentMutation.isPending}
@@ -449,8 +428,8 @@ export function HolderAccessPage({ token = null }: HolderAccessPageProps) {
                   saveValueMutation.isPending
                 }
                 onClick={() => submitMutation.mutate()}
+                leadingIcon={Send}
               >
-                <Send className="h-4 w-4" />
                 {submitMutation.isPending ? 'Enviando…' : 'Enviar solicitação'}
               </Button>
             </section>
@@ -532,21 +511,12 @@ function Notice({
   readonly variant: 'success' | 'warning' | 'destructive'
   message: string
 }) {
-  const Icon = variant === 'success' ? CheckCircle2 : AlertTriangle
   return (
-    <div
-      role="status"
-      className={
-        variant === 'destructive'
-          ? 'flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800'
-          : variant === 'warning'
-            ? 'flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800'
-            : 'flex items-start gap-2 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800'
-      }
-    >
-      <Icon className="mt-0.5 h-4 w-4 shrink-0" />
-      <span>{message}</span>
-    </div>
+    <Notification
+      status={variant === 'destructive' ? 'error' : variant === 'warning' ? 'information' : 'success'}
+      title={message}
+      dismissible={false}
+    />
   )
 }
 
@@ -614,8 +584,9 @@ function ItemCard({
                     disabled={disabled || busy}
                     onClick={() => onDelete(document.documentId)}
                     aria-label={`Remover ${document.originalFilename}`}
+                    iconOnly
+                    leadingIcon={Trash2}
                   >
-                    <Trash2 className="h-3.5 w-3.5" />
                   </Button>
                 </li>
               ))}
@@ -625,16 +596,15 @@ function ItemCard({
           )}
 
           <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-            <label className="sr-only" htmlFor={inputId}>
-              Selecionar arquivo para {item.description}
-            </label>
-            <Input
-              id={inputId}
-              type="file"
-              accept="application/pdf,image/jpeg,image/png"
-              disabled={disabled || busy}
-              onChange={(event) => onFileChange(event.target.files?.[0])}
-              className="file:mr-3 file:rounded-md file:border-0 file:bg-secondary file:px-3 file:py-1 file:text-xs"
+            <FileUpload
+              className="min-w-0 flex-1"
+              allowedExtensions={['pdf', 'jpg', 'jpeg', 'png']}
+              selectionOnly
+              selectedFile={file}
+              isDisabled={disabled || busy}
+              aria-label={`Selecionar arquivo para ${item.description}`}
+              selectionButtonLabel="Selecionar arquivo"
+              onUploadComplete={onFileChange}
             />
             <Button
               type="button"
@@ -642,8 +612,9 @@ function ItemCard({
               size="sm"
               disabled={disabled || busy || file === undefined}
               onClick={onUpload}
+              leadingIcon={Upload}
             >
-              <Upload className="h-3.5 w-3.5" /> Enviar
+              Enviar
             </Button>
           </div>
         </>
@@ -657,7 +628,7 @@ function ItemCard({
             value={valueDraft}
             disabled={disabled || busy}
             maxLength={5000}
-            onChange={(event) => onValueChange(event.target.value)}
+            onChange={(value) => onValueChange(value)}
           />
           <Button
             type="button"

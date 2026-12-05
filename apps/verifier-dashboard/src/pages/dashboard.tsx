@@ -17,7 +17,8 @@ import {
   Button,
   Spinner,
 } from '@/components/ui'
-import { Users, FileKey, RefreshCw } from 'lucide-react'
+import { RiGroupLine as Users, RiKey2Line as FileKey, RiRefreshLine as RefreshCw } from '@remixicon/react'
+import { Avatar } from '@/components/base/avatar/avatar'
 
 interface DashboardPageProps {
   user: { id: string; email: string; name: string; role: string }
@@ -121,8 +122,8 @@ export function DashboardPage({ user, setRoute, activeOrgId }: DashboardPageProp
           </p>
         </div>
         <div className="flex gap-2">
-          <Button onClick={handleRefresh}>
-            <RefreshCw className="mr-2 h-4 w-4" /> Atualizar
+          <Button onClick={handleRefresh} leadingIcon={RefreshCw}>
+            Atualizar
           </Button>
         </div>
       </div>
@@ -212,22 +213,18 @@ export function DashboardPage({ user, setRoute, activeOrgId }: DashboardPageProp
             {membersData?.length === 0 ? (
               <p className="text-sm text-muted-foreground text-center py-4">Nenhum membro cadastrado</p>
             ) : (
-              <Table>
+              <Table aria-label="Membros da organização">
                 <TableHeader>
-                  <TableRow>
-                    <TableHead>Usuário</TableHead>
-                    <TableHead>Papel</TableHead>
-                    <TableHead>Desde</TableHead>
-                  </TableRow>
+                  <TableHead isRowHeader>Usuário</TableHead>
+                  <TableHead>Papel</TableHead>
+                  <TableHead>Desde</TableHead>
                 </TableHeader>
                 <TableBody>
                   {(membersData ?? []).map((m) => (
                     <TableRow key={m.organizationMemberId}>
                       <TableCell>
                         <div className="flex items-center gap-2">
-                          <div className="h-8 w-8 rounded-full bg-muted flex items-center justify-center text-xs font-medium overflow-hidden">
-                            {m.userName.charAt(0).toUpperCase()}
-                          </div>
+                          <Avatar size="sm" initials={m.userName.charAt(0).toUpperCase()} aria-label={m.userName} />
                           <span className="text-sm text-foreground">{m.userName}</span>
                         </div>
                       </TableCell>
@@ -245,8 +242,7 @@ export function DashboardPage({ user, setRoute, activeOrgId }: DashboardPageProp
               </Table>
             )}
             <div className="mt-4">
-              <Button variant="outline" size="sm" onClick={() => setRoute('members')}>
-                <Users className="mr-2 h-4 w-4" />
+              <Button variant="outline" size="sm" onClick={() => setRoute('members')} leadingIcon={Users}>
                 Gerenciar membros
               </Button>
             </div>
@@ -264,8 +260,7 @@ export function DashboardPage({ user, setRoute, activeOrgId }: DashboardPageProp
             {m2mKeys.length === 0 ? (
               <div className="space-y-3 text-center py-6">
                 <p className="text-sm text-muted-foreground">Nenhuma credencial de API criada</p>
-                <Button variant="outline" size="sm" onClick={() => setRoute('integrations')}>
-                  <FileKey className="mr-2 h-4 w-4" />
+                <Button variant="outline" size="sm" onClick={() => setRoute('integrations')} leadingIcon={FileKey}>
                   Criar primeira credencial
                 </Button>
               </div>

@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
-import { Copy } from 'lucide-react'
+import { RiFileCopyLine as Copy } from '@remixicon/react'
+import { Select, SelectItem } from '@/components/base/select/select'
 import {
   Badge,
   Button,
@@ -96,17 +97,16 @@ export function MembersStep({
                 type="email"
                 placeholder="membro@empresa.com.br"
                 value={email}
-                onChange={(event) => setEmail(event.target.value)}
+                onChange={(value) => setEmail(value)}
               />
-              <select
+              <Select
                 aria-label="Papel do convidado"
-                className="h-10 rounded-lg border border-input bg-card px-3 text-sm"
-                value={role}
-                onChange={(event) => setRole(event.target.value as 'admin' | 'member')}
+                selectedKey={role}
+                onSelectionChange={(key) => setRole(String(key) as 'admin' | 'member')}
               >
-                <option value="member">member</option>
-                <option value="admin">admin</option>
-              </select>
+                <SelectItem id="member">Membro</SelectItem>
+                <SelectItem id="admin">Administrador</SelectItem>
+              </Select>
               <Button type="submit" variant="secondary" disabled={invitePending}>
                 {inviteMutation.isPending ? 'Convidando…' : 'Convidar'}
               </Button>
@@ -130,8 +130,9 @@ export function MembersStep({
                   size="sm"
                   variant="outline"
                   onClick={() => void navigator.clipboard.writeText(token)}
+                  leadingIcon={Copy}
                 >
-                  <Copy className="size-4" /> Copiar
+                  Copiar
                 </Button>
               </div>
             </div>

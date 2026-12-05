@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { createOrganization, completeOnboarding, getTermsVersion } from '@/api/client'
+import { Checkbox } from '@/components/base/checkbox/checkbox'
 import { OnboardingWizard } from './onboarding/OnboardingWizard'
 import {
   Button,
@@ -14,14 +15,14 @@ import {
   Spinner,
 } from '@/components/ui'
 import {
-  Mail,
-  FileText,
-  ShieldCheck,
-  AlertCircle,
-  CheckCircle2,
-  ArrowRight,
-  LayoutDashboard,
-} from 'lucide-react'
+  RiMailLine as Mail,
+  RiFileTextLine as FileText,
+  RiShieldCheckLine as ShieldCheck,
+  RiErrorWarningLine as AlertCircle,
+  RiCheckboxCircleLine as CheckCircle2,
+  RiArrowRightLine as ArrowRight,
+  RiDashboardLine as LayoutDashboard,
+} from '@remixicon/react'
 
 interface OrganizationSummary {
   tenantId: string
@@ -216,8 +217,13 @@ export function OnboardingPage({
               </div>
             </div>
             <Separator />
-            <Button onClick={() => setStep('create')} className="w-full" disabled={loading}>
-              {loading ? <Spinner className="mr-2" /> : <ArrowRight className="mr-2 h-4 w-4" />}
+            <Button
+              onClick={() => setStep('create')}
+              className="w-full"
+              disabled={loading}
+              leadingIcon={loading ? undefined : ArrowRight}
+            >
+              {loading ? <Spinner className="mr-2" /> : null}
               Criar organização
             </Button>
           </CardContent>
@@ -316,7 +322,7 @@ export function OnboardingPage({
                   <Input
                     id="name"
                     value={name}
-                    onChange={(e) => setName(e.target.value)}
+                    onChange={(value) => setName(value)}
                     placeholder="Ex: Banco Exemplo S.A."
                     required
                   />
@@ -329,7 +335,7 @@ export function OnboardingPage({
                   <Input
                     id="legalName"
                     value={legalName}
-                    onChange={(e) => setLegalName(e.target.value)}
+                    onChange={(value) => setLegalName(value)}
                     placeholder="Ex: Banco Exemplo S.A."
                   />
                 </div>
@@ -341,7 +347,7 @@ export function OnboardingPage({
                   <Input
                     id="document"
                     value={document}
-                    onChange={(e) => setDocument(e.target.value.replace(/\D/g, ''))}
+                    onChange={(value) => setDocument(value.replace(/\D/g, ''))}
                     placeholder="Ex: 12345678000199"
                     maxLength={20}
                   />
@@ -365,8 +371,13 @@ export function OnboardingPage({
                 <Button type="button" variant="outline" onClick={() => setStep('welcome')}>
                   Voltar
                 </Button>
-                <Button type="submit" className="w-auto" disabled={loading || !name.trim()}>
-                  {loading ? <Spinner className="mr-2" /> : <ArrowRight className="mr-2 h-4 w-4" />}
+                <Button
+                  type="submit"
+                  className="w-auto"
+                  disabled={loading || !name.trim()}
+                  leadingIcon={loading ? undefined : ArrowRight}
+                >
+                  {loading ? <Spinner className="mr-2" /> : null}
                   Próximo
                 </Button>
               </div>
@@ -436,23 +447,19 @@ export function OnboardingPage({
               </div>
             )}
 
-            <div className="flex items-start gap-3">
-              <input
-                id="terms"
-                type="checkbox"
-                checked={termsAccepted && termsApproved && termsDocumentHash !== null}
-                onChange={
-                  termsApproved && termsDocumentHash ? (e) => setTermsAccepted(e.target.checked) : undefined
-                }
-                className="w-4 h-4 rounded border border-input bg-card text-primary focus:ring-0"
-                disabled={!termsApproved || !termsDocumentHash}
+            <div>
+              <Checkbox
+                isSelected={termsAccepted && termsApproved && termsDocumentHash !== null}
+                onChange={termsApproved && termsDocumentHash ? setTermsAccepted : undefined}
+                isDisabled={!termsApproved || !termsDocumentHash}
+                className="items-start"
               />
-              <label htmlFor="terms" className="text-sm text-foreground cursor-pointer select-none">
+              <span className="text-body-regular text-text-primary">
                 Li e concordo com os termos e políticas aplicáveis (versão{' '}
                 <span className="font-medium">{termsVersion}</span>)
                 {!termsApproved && ' — pendente de aprovação jurídica'}
                 {!termsDocumentHash && ' — sem documento oficial'}
-              </label>
+              </span>
             </div>
 
             <div className="flex items-center justify-between">
@@ -463,8 +470,9 @@ export function OnboardingPage({
                 onClick={handleComplete}
                 disabled={loading || !termsAccepted || !termsApproved || !termsDocumentHash}
                 className="w-auto"
+                leadingIcon={loading ? undefined : CheckCircle2}
               >
-                {loading ? <Spinner className="mr-2" /> : <CheckCircle2 className="mr-2 h-4 w-4" />}
+                {loading ? <Spinner className="mr-2" /> : null}
                 Registrar aceite e continuar
               </Button>
             </div>
@@ -498,8 +506,8 @@ export function OnboardingPage({
                   setStep('welcome')
                   onComplete()
                 }}
+                leadingIcon={LayoutDashboard}
               >
-                <LayoutDashboard className="mr-2 h-4 w-4" />
                 Ir para o painel
               </Button>
             </div>

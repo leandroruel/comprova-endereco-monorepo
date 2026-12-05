@@ -13,6 +13,7 @@ import { ValidationsPage } from '@/pages/validations'
 import { ValidationDetailPage } from '@/pages/validation-detail'
 import { HolderAccessPage } from '@/pages/HolderAccess'
 import { consumeHolderTokenFromLocation, isHolderAccessPath } from '@/lib/holder-access-url'
+import { DirectionProvider } from '@/components/foundations/direction/direction'
 
 type Route =
   'login' | 'onboarding' | 'dashboard' | 'members' | 'integrations' | 'validations' | 'validation-detail'
@@ -35,14 +36,17 @@ const holderAccessRoute = typeof window !== 'undefined' && isHolderAccessPath(wi
 const holderAccessToken = holderAccessRoute ? consumeHolderTokenFromLocation() : null
 
 export default function App() {
-  if (holderAccessRoute) {
-    return (
-      <QueryClientProvider client={queryClient}>
-        <HolderAccessPage token={holderAccessToken} />
-      </QueryClientProvider>
-    )
-  }
-  return <AuthedApp />
+  return (
+    <DirectionProvider locale="pt-BR">
+      {holderAccessRoute ? (
+        <QueryClientProvider client={queryClient}>
+          <HolderAccessPage token={holderAccessToken} />
+        </QueryClientProvider>
+      ) : (
+        <AuthedApp />
+      )}
+    </DirectionProvider>
+  )
 }
 
 function AuthedApp() {
