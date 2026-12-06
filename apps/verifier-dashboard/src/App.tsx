@@ -1,11 +1,12 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { authClient } from '@/api/auth'
-import { getMe, listOrganizations } from '@/api/client'
+import { getMe, getTermsVersion, listOrganizations } from '@/api/client'
 import { Layout } from '@/components/layout'
 import { Button, Card, CardContent } from '@/components/ui'
 import { LoginPage } from '@/pages/login'
 import { OnboardingPage } from '@/pages/onboarding'
+import { TermsRenewalPage } from '@/pages/terms-renewal'
 import { DashboardPage } from '@/pages/dashboard'
 import { MembersPage } from '@/pages/members'
 import { IntegrationsPage } from '@/pages/integrations'
@@ -18,7 +19,14 @@ import { consumeInvitationTokenFromLocation } from '@/lib/invitation-url'
 import { DirectionProvider } from '@/components/foundations/direction/direction'
 
 type Route =
-  'login' | 'onboarding' | 'dashboard' | 'members' | 'integrations' | 'validations' | 'validation-detail'
+  | 'login'
+  | 'onboarding'
+  | 'terms'
+  | 'dashboard'
+  | 'members'
+  | 'integrations'
+  | 'validations'
+  | 'validation-detail'
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -36,6 +44,21 @@ const queryClient = new QueryClient({
  */
 const holderAccessRoute = typeof window !== 'undefined' && isHolderAccessPath(window.location.pathname)
 const holderAccessToken = holderAccessRoute ? consumeHolderTokenFromLocation() : null
+
+/**
+ * Uma organização concluída cujo aceite ficou para trás em relação à versão
+ * vigente dos termos precisa renovar o aceite antes de operar. Sem a versão
+ * vigente conhecida, o roteamento não muda (evita bloqueio por configuração
+ * incompleta ou falha temporária do endpoint).
+ */
+const needsTermsRenewal = (
+  org: { onboardingStatus: string; termsVersion: string | null } | undefined,
+  currentVersion: string | null,
+): boolean =>
+  currentVersion !== null &&
+  org !== undefined &&
+  org.onboardingStatus === 'completed' &&
+  org.termsVersion !== currentVersion
 
 export default function App() {
   return (
@@ -75,6 +98,9 @@ function AuthedApp() {
   activeOrgIdRef.current = activeOrgId
   const organizationsRef = useRef(organizations)
   organizationsRef.current = organizations
+  /** Versão vigente dos termos informada pelo servidor (null = desconhecida). */
+  const [currentTermsVersion, setCurrentTermsVersion] = useState<string | null>(null)
+  const currentTermsVersionRef = useRef<string | null>(null)
   const [loading, setLoading] = useState(true)
   /** Token do e-mail capturado uma única vez; exige sessão antes do aceite. */
   const [invitationToken, setInvitationToken] = useState<string | null>(() =>
@@ -111,6 +137,13 @@ function AuthedApp() {
         setOrganizations(list)
         setOrganizationsError(null)
 
+        // A versão vigente dos termos vem do servidor. Se o endpoint falhar,
+        // o aceite desatualizado não altera o roteamento.
+        const terms = await getTermsVersion().catch(() => null)
+        const version = terms?.version ?? null
+        currentTermsVersionRef.current = version
+        setCurrentTermsVersion(version)
+
         // O estado de onboarding é determinado pela organização ativa
         // selecionada, e não pelo primeiro item da lista. Se nenhuma
         // organização estiver selecionada, o usuário deve escolher uma no
@@ -127,6 +160,8 @@ function AuthedApp() {
           setRoute('dashboard')
         } else if (!completed) {
           setRoute('onboarding')
+        } else if (needsTermsRenewal(activeOrg, version)) {
+          setRoute('terms')
         } else {
           setRoute('dashboard')
         }
@@ -201,7 +236,11 @@ function AuthedApp() {
     setActiveOrgId(id)
     setSelectedValidationId(null)
     const organization = organizationsRef.current.find((org) => org.tenantId === id)
-    setRoute(organization && organization.onboardingStatus !== 'completed' ? 'onboarding' : 'dashboard')
+    if (organization && organization.onboardingStatus !== 'completed') {
+      setRoute('onboarding')
+      return
+    }
+    setRoute(needsTermsRenewal(organization, currentTermsVersionRef.current) ? 'terms' : 'dashboard')
   }, [])
 
   // Guard de navegação: uma organização pendente não acessa páginas
@@ -212,8 +251,14 @@ function AuthedApp() {
       setRoute('onboarding')
       return
     }
+    if (needsTermsRenewal(active, currentTermsVersionRef.current) && next !== 'terms') {
+      setRoute('terms')
+      return
+    }
     setRoute(next)
   }, [])
+
+  const activeOrganization = organizations.find((org) => org.tenantId === activeOrgId)
 
   return (
     <QueryClientProvider client={queryClient}>
@@ -265,6 +310,15 @@ function AuthedApp() {
               activeOrgId={activeOrgId}
               onOrganizationCreated={handleOrganizationCreated}
               onComplete={resolveRoute}
+            />
+          ) : route === 'terms' && activeOrganization && currentTermsVersion ? (
+            <TermsRenewalPage
+              tenantId={activeOrganization.tenantId}
+              organizationName={activeOrganization.name}
+              acceptedVersion={activeOrganization.termsVersion}
+              currentVersion={currentTermsVersion}
+              isOwner={activeOrganization.role === 'owner'}
+              onAccepted={resolveRoute}
             />
           ) : route === 'members' ? (
             <MembersPage user={user} activeOrgId={activeOrgId} />

@@ -23,7 +23,7 @@ interface LayoutProps {
   children: React.ReactNode
 }
 
-type Route = 'login' | 'onboarding' | 'dashboard' | 'members' | 'integrations' | 'validations'
+type Route = 'login' | 'onboarding' | 'terms' | 'dashboard' | 'members' | 'integrations' | 'validations'
 type NavIcon = ComponentType<{ className?: string; 'aria-hidden'?: boolean | 'true' | 'false' }>
 
 const navItems: Array<{ label: string; route: Route; icon: NavIcon }> = [
