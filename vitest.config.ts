@@ -67,12 +67,29 @@ export default defineConfig({
         // descubra o runtime React no meio da execução e invalide o module graph
         // em cache frio no CI, causando imports dinâmicos intermitentes.
         optimizeDeps: {
+          // Escaneia os próprios testes do dashboard como entradas. Sem isso,
+          // o Vite descobre dependências sob demanda durante a execução,
+          // re-otimiza o module graph e o browser falha ao importar o próximo
+          // arquivo ("Failed to fetch dynamically imported module").
+          entries: ['apps/dashboard/src/**/*.test.tsx'],
           include: [
             'react',
             'react-dom',
             'react/jsx-dev-runtime',
             'vitest-browser-react',
+            'better-auth',
             'better-auth/react',
+            '@internationalized/date',
+            '@remixicon/react',
+            'react-aria-components',
+            'motion/react',
+            '@tanstack/react-query',
+            '@tanstack/react-router',
+            '@tanstack/react-table',
+            'class-variance-authority',
+            'clsx',
+            'recharts',
+            'tailwind-merge',
           ].map(dashboardDependency),
         },
         test: {
