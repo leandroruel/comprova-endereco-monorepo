@@ -421,7 +421,7 @@ describe('Verifier onboarding wizard', () => {
     ).not.toBeNull()
   })
 
-  it('bloqueia operações com onboarding pendente e libera somente após concluído', async () => {
+  it('bloqueia operações com onboarding pendente e exige termos + assinatura ativa após onboarding concluído', async () => {
     const tenantId = await makeOrganization({ name: 'Empresa Operacional' })
     const pending = await request('GET', `/v1/validations?tenantId=${tenantId}`)
     expect(pending.statusCode).toBe(403)
@@ -430,8 +430,23 @@ describe('Verifier onboarding wizard', () => {
     await adminPool.db.execute(sql`
       UPDATE tenant SET onboarding_status = 'completed' WHERE tenant_id = ${tenantId}
     `)
-    const allowed = await request('GET', `/v1/validations?tenantId=${tenantId}`)
-    expect(allowed.statusCode).toBe(200)
+    // Onboarding concluído e plano atribuído, mas sem aceite de termos.
+    const noTerms = await request('GET', `/v1/validations?tenantId=${tenantId}`)
+    expect(noTerms.statusCode).toBe(403)
+    expect(noTerms.json()).toMatchObject({ code: 'TERMS_ACCEPTANCE_REQUIRED' })
+
+    await adminPool.db.execute(sql`
+      UPDATE tenant
+      SET terms_accepted_at = now(),
+          terms_accepted_by = ${ownerId},
+          terms_version = '1.0.0',
+          terms_document_hash = 'sha256:abc123def456'
+      WHERE tenant_id = ${tenantId}
+    `)
+    // Termos aceitos e plano atribuído, mas ainda sem assinatura contratada.
+    const noSubscription = await request('GET', `/v1/validations?tenantId=${tenantId}`)
+    expect(noSubscription.statusCode).toBe(403)
+    expect(noSubscription.json()).toMatchObject({ code: 'SUBSCRIPTION_NOT_FOUND' })
   })
 
   it('owner contrata com a atribuição vigente, conclui o onboarding e não duplica no replay', async () => {

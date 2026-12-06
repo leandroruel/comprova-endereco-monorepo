@@ -26,6 +26,11 @@ Dados empresariais continuam em `tenant`; membros e convites continuam nas tabel
 
 `requireCompletedOnboarding` é aplicado somente às rotas operacionais de validações/evidências/consumo, para sessão e M2M. Não é um guard global: organização, onboarding, convites, administração, `/v1/meta` e webhooks não são afetados. No frontend, seleção e navegação para organização pendente retornam ao onboarding.
 
+> A partir da Etapa 7, a liberação operacional foi ampliada e centralizada no
+> `AuthorizationService` (`requireOperationalAccess`), incluindo termos,
+> atribuição, contratação em andamento e ciclo de vida da assinatura. Ver
+> ADR-0050.
+
 ### 5. Wizard retomável
 
 O frontend lê o passo do backend e o atualiza após cada persistência. Dados, convites e plano são recarregados na retomada; o token de convite continua sendo exibido apenas na criação.

@@ -1,4 +1,4 @@
-import { PROBLEM_CONTENT_TYPE, problem, problems } from '@comprova/contracts'
+import { PROBLEM_CONTENT_TYPE, problems } from '@comprova/contracts'
 import { and, eq, withTenant } from '@comprova/db'
 import * as t from '@comprova/db'
 import type { FastifyReply, FastifyRequest } from 'fastify'
@@ -94,33 +94,8 @@ export const requireOrgRole =
 export const requireOwner = requireOrgRole(['owner'])
 export const requireAdminOrOwner = requireOrgRole(['admin', 'owner'])
 
-/**
- * Bloqueio operacional explícito, aplicado somente às rotas operacionais que o
- * declaram (validações/evidências/consumo). Não é um guard global: rotas de
- * organização, onboarding, convites, administração e webhooks não são afetadas.
- * O tenant já foi resolvido pela autenticação de sessão ou API key.
- */
-export const requireCompletedOnboarding =
-  (db: t.Db) =>
-  async (request: FastifyRequest, reply: FastifyReply): Promise<FastifyReply | void> => {
-    const tenantId = request.tenant?.tenantId
-    if (!tenantId) return forbidden(reply)
-
-    const [organization] = await db
-      .select({ onboardingStatus: t.tenant.onboardingStatus })
-      .from(t.tenant)
-      .where(eq(t.tenant.tenantId, tenantId))
-      .limit(1)
-    if (!organization || organization.onboardingStatus !== 'completed') {
-      return reply
-        .code(403)
-        .type(PROBLEM_CONTENT_TYPE)
-        .send(
-          problem(
-            403,
-            'ONBOARDING_INCOMPLETE',
-            'Conclua o onboarding e os requisitos comerciais antes de usar funcionalidades operacionais',
-          ),
-        )
-    }
-  }
+export { requireOperationalAccess } from '../modules/authorization/authorization.middleware.js'
+export type {
+  OperationalAuthorizationResult,
+  OperationalBlockedReason,
+} from '../modules/authorization/authorization.service.js'

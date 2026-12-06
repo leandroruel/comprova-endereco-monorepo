@@ -97,6 +97,8 @@ export interface AssignmentBlock {
     | 'SUBSCRIPTION_INCOMPLETE'
     | 'SUBSCRIPTION_EFFECTIVE'
   readonly operationId?: string
+  /** Classificação da falha quando `code = 'CONTRACTING_RECONCILIATION'`. */
+  readonly failureClass?: t.BillingFailureClass
   readonly subscriptionId?: string
   readonly subscriptionStatus?: t.TenantSubscription['status']
 }
@@ -230,6 +232,7 @@ export const makeAssignmentService = (deps: AssignmentServiceDeps) => {
       .select({
         operationId: t.tenantBillingOperation.operationId,
         status: t.tenantBillingOperation.status,
+        failureClass: t.tenantBillingOperation.failureClass,
       })
       .from(t.tenantBillingOperation)
       .where(
@@ -259,6 +262,7 @@ export const makeAssignmentService = (deps: AssignmentServiceDeps) => {
       return {
         code: operation.status === 'failed' ? 'CONTRACTING_RECONCILIATION' : 'CONTRACTING_IN_PROGRESS',
         operationId: operation.operationId,
+        failureClass: operation.failureClass ?? undefined,
       }
     }
 

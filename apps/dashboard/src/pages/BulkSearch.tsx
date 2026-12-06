@@ -85,8 +85,26 @@ function parseDocuments(text: string): Array<{ type: 'CPF' | 'CNPJ'; value: stri
     }))
 }
 
-function exportBatch(id: string, format: 'csv' | 'json') {
-  window.open(`${API_BASE}/v1/batches/${id}/export?format=${format}`, '_blank')
+/**
+ * Exporta via `fetch` com a mesma credencial usada no restante da página.
+ * `window.open` não envia o header `Authorization` e, com sessão de usuário,
+ * ainda precisaria de `tenantId` na query para o guard de tenant.
+ */
+async function exportBatch(id: string, format: 'csv' | 'json'): Promise<void> {
+  const res = await fetch(`${API_BASE}/v1/batches/${id}/export?format=${format}`, {
+    credentials: 'include',
+    headers: { Authorization: `Bearer ${API_KEY}` },
+  })
+  if (!res.ok) throw new Error(`HTTP ${res.status}`)
+  const blob = await res.blob()
+  const url = URL.createObjectURL(blob)
+  const anchor = document.createElement('a')
+  anchor.href = url
+  anchor.download = `batch-${id}.${format}`
+  document.body.appendChild(anchor)
+  anchor.click()
+  anchor.remove()
+  URL.revokeObjectURL(url)
 }
 
 const panelClassName =
@@ -269,7 +287,18 @@ export function BulkSearchPage({
 
 function BatchRow({ batch }: { batch: Batch }) {
   const [expanded, setExpanded] = useState(false)
+  const { add } = useAlerts()
   const detailsFade = useScrollFade()
+
+  const handleExport = (format: 'csv' | 'json') => {
+    void exportBatch(batch.batch_id, format).catch((error: unknown) => {
+      add({
+        variant: 'error',
+        title: 'Falha ao exportar lote',
+        message: error instanceof Error ? error.message : 'Erro desconhecido',
+      })
+    })
+  }
   const items = useQuery({
     queryKey: ['batch-items', batch.batch_id],
     queryFn: () => getBatchItems(batch.batch_id),
@@ -337,7 +366,7 @@ function BatchRow({ batch }: { batch: Batch }) {
                   size="small"
                   variant="ghost"
                   leadingIcon={RiDownloadLine}
-                  onClick={() => exportBatch(batch.batch_id, 'csv')}
+                  onClick={() => handleExport('csv')}
                 >
                   CSV
                 </Button>
@@ -345,7 +374,7 @@ function BatchRow({ batch }: { batch: Batch }) {
                   size="small"
                   variant="ghost"
                   leadingIcon={RiDownloadLine}
-                  onClick={() => exportBatch(batch.batch_id, 'json')}
+                  onClick={() => handleExport('json')}
                 >
                   JSON
                 </Button>
