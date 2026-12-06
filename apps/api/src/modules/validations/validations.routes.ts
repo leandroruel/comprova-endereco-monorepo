@@ -33,7 +33,8 @@ import {
   ValidationDtoSchema,
 } from './validations.schema.js'
 
-export type ValidationRoutesDeps = ValidationControllerDeps & EvidenceIntakeControllerDeps
+export type ValidationRoutesDeps = ValidationControllerDeps &
+  EvidenceIntakeControllerDeps & { readonly termsVersion?: string | null }
 
 export const registerValidationRoutes = (instance: FastifyInstance, deps: ValidationRoutesDeps): void => {
   const app = instance.withTypeProvider<ZodTypeProvider>()
@@ -47,7 +48,7 @@ export const registerValidationRoutes = (instance: FastifyInstance, deps: Valida
         requireSessionOrM2MVerify(deps.db),
         requireReadScope,
         requireTenantMatch,
-        requireOperationalAccess(deps.db),
+        requireOperationalAccess(deps),
       ],
       schema: {
         querystring: ListValidationsQuerySchema,
@@ -60,7 +61,7 @@ export const registerValidationRoutes = (instance: FastifyInstance, deps: Valida
   app.get(
     '/validations/:id',
     {
-      preHandler: [requireSessionOrM2MVerify(deps.db), requireReadScope, requireOperationalAccess(deps.db)],
+      preHandler: [requireSessionOrM2MVerify(deps.db), requireReadScope, requireOperationalAccess(deps)],
       schema: {
         params: GetValidationParams,
         response: { 200: ValidationDtoSchema, 304: NotModifiedResponse, 404: ProblemSchema },
@@ -73,7 +74,7 @@ export const registerValidationRoutes = (instance: FastifyInstance, deps: Valida
   app.post(
     '/validations',
     {
-      preHandler: [requireSessionOrM2MVerify(deps.db), requireWriteScope, requireOperationalAccess(deps.db)],
+      preHandler: [requireSessionOrM2MVerify(deps.db), requireWriteScope, requireOperationalAccess(deps)],
       schema: {
         headers: CreateValidationHeaders,
         body: CreateValidationRequestSchema,
@@ -98,7 +99,7 @@ export const registerValidationRoutes = (instance: FastifyInstance, deps: Valida
   app.post(
     '/validations/:id/contest',
     {
-      preHandler: [requireSessionOrM2MVerify(deps.db), requireWriteScope, requireOperationalAccess(deps.db)],
+      preHandler: [requireSessionOrM2MVerify(deps.db), requireWriteScope, requireOperationalAccess(deps)],
       schema: {
         params: GetValidationParams,
         body: ContestValidationRequest,
@@ -122,7 +123,7 @@ export const registerValidationRoutes = (instance: FastifyInstance, deps: Valida
   app.post(
     '/validations/:id/credential',
     {
-      preHandler: [requireSessionOrM2MVerify(deps.db), requireWriteScope, requireOperationalAccess(deps.db)],
+      preHandler: [requireSessionOrM2MVerify(deps.db), requireWriteScope, requireOperationalAccess(deps)],
       schema: {
         params: GetValidationParams,
         response: {
@@ -138,7 +139,7 @@ export const registerValidationRoutes = (instance: FastifyInstance, deps: Valida
   app.post(
     '/validations/:id/evidence',
     {
-      preHandler: [requireSessionOrM2MVerify(deps.db), requireWriteScope, requireOperationalAccess(deps.db)],
+      preHandler: [requireSessionOrM2MVerify(deps.db), requireWriteScope, requireOperationalAccess(deps)],
       // O parser de multipart tem seu próprio `fileSize`, mas o bodyLimit da
       // rota evita que o Fastify rejeite o envelope antes do parser. O overhead
       // cobre boundaries/headers, não o arquivo.

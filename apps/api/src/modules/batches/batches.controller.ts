@@ -6,6 +6,7 @@ import type { CreateBatchBody } from './batches.schema.js'
 
 export interface BatchControllerDeps {
   readonly db: Db
+  readonly termsVersion?: string | null
 }
 
 export const makeBatchController = (deps: BatchControllerDeps) => ({

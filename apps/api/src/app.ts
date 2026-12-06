@@ -439,8 +439,13 @@ export const buildApp = async (deps: AppDeps): Promise<FastifyInstance> => {
   await app.register(
     async (v1) => {
       v1.addHook('preHandler', rateLimit)
+      // TERMS_VERSION é opcional no boot: a validação da versão ocorre apenas
+      // quando o fluxo de onboarding é acessado. Sem ela, o endpoint de
+      // onboarding retorna erro, mas o restante da API segue funcional.
+      const termsVersion = deps.config.TERMS_VERSION ?? null
       registerValidationRoutes(v1, {
         db: deps.db,
+        termsVersion,
         fastPath,
         credentialIssuer,
         objectStore,
@@ -459,12 +464,9 @@ export const buildApp = async (deps: AppDeps): Promise<FastifyInstance> => {
         maxBytes: documentIntelligenceMaxBytes,
         logger: deps.logger,
         db: deps.db,
+        termsVersion,
       })
       registerMeRoute(v1, requireWriteScope)
-      // TERMS_VERSION é opcional no boot: a validação da versão ocorre apenas
-      // quando o fluxo de onboarding é acessado. Sem ela, o endpoint de
-      // onboarding retorna erro, mas o restante da API segue funcional.
-      const termsVersion = deps.config.TERMS_VERSION ?? null
       const termsApproved = deps.config.TERMS_APPROVED === 'true'
       const termsDocumentHash = deps.config.TERMS_DOCUMENT_HASH ?? null
       const termsDocumentContent = deps.config.TERMS_DOCUMENT_CONTENT ?? null
@@ -501,7 +503,7 @@ export const buildApp = async (deps: AppDeps): Promise<FastifyInstance> => {
       })
       registerPlanAssignmentRoutes(v1, deps)
       registerM2MRoutes(v1, { db: deps.db, apiKeyPepper: deps.config.API_KEY_PEPPER })
-      registerHolderRoutes(v1, { db: deps.db })
+      registerHolderRoutes(v1, { db: deps.db, termsVersion })
       registerHolderInformationRequestRoutes(v1, {
         db: deps.db,
         pepper: deps.config.API_KEY_PEPPER,
@@ -571,9 +573,9 @@ export const buildApp = async (deps: AppDeps): Promise<FastifyInstance> => {
       }
       // Catálogo comercial: rotas administrativas (sessão admin obrigatória).
       registerCatalogRoutes(v1, { db: deps.db })
-      registerBatchRoutes(v1, { db: deps.db })
+      registerBatchRoutes(v1, { db: deps.db, termsVersion })
       registerStatsRoutes(v1, { db: deps.db })
-      registerUsageRoutes(v1, { db: deps.db })
+      registerUsageRoutes(v1, { db: deps.db, termsVersion })
       registerMetaRoutes(v1, { db: deps.db, cache, referenceDb: deps.referenceDb })
       registerSubjectRoutes(v1, { db: deps.db })
     },

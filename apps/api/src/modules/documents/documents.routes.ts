@@ -24,6 +24,7 @@ export interface DocumentRoutesDeps {
   readonly maxBytes: number
   readonly logger: Logger
   readonly db: import('@comprova/db').Db
+  readonly termsVersion?: string | null
 }
 
 const sendProblem = (reply: FastifyReply, value: Problem): FastifyReply =>
@@ -92,7 +93,7 @@ export const registerDocumentRoutes = (instance: FastifyInstance, deps: Document
   app.post(
     '/documents/parse',
     {
-      preHandler: [requireSessionOrM2MVerify(deps.db), requireWriteScope, requireOperationalAccess(deps.db)],
+      preHandler: [requireSessionOrM2MVerify(deps.db), requireWriteScope, requireOperationalAccess(deps)],
       schema: {
         response: {
           200: DocumentIntelligenceResponseSchema,

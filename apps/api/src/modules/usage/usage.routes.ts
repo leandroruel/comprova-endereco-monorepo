@@ -14,7 +14,10 @@ import {
   UsageReconciliationResponseSchema,
 } from './usage.schema.js'
 
-export type UsageRoutesDeps = UsageControllerDeps & { readonly db: Db }
+export type UsageRoutesDeps = UsageControllerDeps & {
+  readonly db: Db
+  readonly termsVersion?: string | null
+}
 
 export const registerUsageRoutes = (instance: FastifyInstance, deps: UsageRoutesDeps): void => {
   const app = instance.withTypeProvider<ZodTypeProvider>()
@@ -24,7 +27,7 @@ export const registerUsageRoutes = (instance: FastifyInstance, deps: UsageRoutes
   app.get(
     '/usage/consumption',
     {
-      preHandler: [authSessionOrM2M, requireReadScope, requireTenantMatch, requireOperationalAccess(deps.db)],
+      preHandler: [authSessionOrM2M, requireReadScope, requireTenantMatch, requireOperationalAccess(deps)],
       schema: {
         querystring: UsageConsumptionQuerySchema,
         response: { 200: UsageConsumptionResponseSchema },
@@ -39,7 +42,7 @@ export const registerUsageRoutes = (instance: FastifyInstance, deps: UsageRoutes
   app.get(
     '/usage/quota',
     {
-      preHandler: [authSessionOrM2M, requireReadScope, requireTenantMatch, requireOperationalAccess(deps.db)],
+      preHandler: [authSessionOrM2M, requireReadScope, requireTenantMatch, requireOperationalAccess(deps)],
       schema: {
         // `tenantId` no querystring é exigido pelo fluxo de SESSÃO (o tenant
         // é validado contra a associação do usuário); para M2M o tenant vem
@@ -58,7 +61,7 @@ export const registerUsageRoutes = (instance: FastifyInstance, deps: UsageRoutes
   app.get(
     '/usage/events',
     {
-      preHandler: [authSessionOrM2M, requireReadScope, requireTenantMatch, requireOperationalAccess(deps.db)],
+      preHandler: [authSessionOrM2M, requireReadScope, requireTenantMatch, requireOperationalAccess(deps)],
       schema: {
         querystring: UsageEventsQuerySchema,
         response: { 200: UsageEventsResponseSchema },
@@ -73,7 +76,7 @@ export const registerUsageRoutes = (instance: FastifyInstance, deps: UsageRoutes
   app.get(
     '/usage/reconcile',
     {
-      preHandler: [authSessionOrM2M, requireReadScope, requireTenantMatch, requireOperationalAccess(deps.db)],
+      preHandler: [authSessionOrM2M, requireReadScope, requireTenantMatch, requireOperationalAccess(deps)],
       schema: {
         querystring: UsageConsumptionQuerySchema,
         response: { 200: UsageReconciliationResponseSchema },

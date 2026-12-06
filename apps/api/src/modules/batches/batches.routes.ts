@@ -23,7 +23,7 @@ export const registerBatchRoutes = (instance: FastifyInstance, deps: BatchRoutes
   app.post(
     '/batches',
     {
-      preHandler: [requireSessionOrM2MVerify(deps.db), requireWriteScope, requireOperationalAccess(deps.db)],
+      preHandler: [requireSessionOrM2MVerify(deps.db), requireWriteScope, requireOperationalAccess(deps)],
       schema: {
         body: CreateBatchRequest,
         response: { 202: CreateBatchResponse, 422: BatchProblemResponse },
@@ -37,7 +37,7 @@ export const registerBatchRoutes = (instance: FastifyInstance, deps: BatchRoutes
   app.get(
     '/batches',
     {
-      preHandler: [requireSessionOrM2MVerify(deps.db), requireReadScope, requireOperationalAccess(deps.db)],
+      preHandler: [requireSessionOrM2MVerify(deps.db), requireReadScope, requireOperationalAccess(deps)],
       schema: { response: { 200: BatchListResponse } },
     },
     async (request) => controller.list(request.tenant?.tenantId, verifierUserId(request) ?? undefined),
@@ -46,7 +46,7 @@ export const registerBatchRoutes = (instance: FastifyInstance, deps: BatchRoutes
   app.get(
     '/batches/:id',
     {
-      preHandler: [requireSessionOrM2MVerify(deps.db), requireReadScope, requireOperationalAccess(deps.db)],
+      preHandler: [requireSessionOrM2MVerify(deps.db), requireReadScope, requireOperationalAccess(deps)],
       schema: {
         params: BatchIdParams,
         response: { 200: BatchDetailsResponse, 404: BatchProblemResponse },
@@ -58,7 +58,7 @@ export const registerBatchRoutes = (instance: FastifyInstance, deps: BatchRoutes
   app.get(
     '/batches/:id/export',
     {
-      preHandler: [requireSessionOrM2MVerify(deps.db), requireReadScope, requireOperationalAccess(deps.db)],
+      preHandler: [requireSessionOrM2MVerify(deps.db), requireReadScope, requireOperationalAccess(deps)],
       schema: { params: BatchIdParams, querystring: BatchExportQuery },
     },
     async (request, reply) =>

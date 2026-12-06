@@ -1,4 +1,4 @@
-import { and, desc, eq, isNotNull, or, withTenant, type Db, type DbTx } from '@comprova/db'
+import { and, desc, eq, withTenant, type Db, type DbTx } from '@comprova/db'
 import * as t from '@comprova/db'
 import { makeAssignmentService, type AssignmentBlock } from '@comprova/billing-core'
 
@@ -39,6 +39,11 @@ export type OperationalBlockedReason =
 
 export interface AuthorizationServiceDeps {
   readonly db: Db
+  /**
+   * Versão vigente dos termos (`TERMS_VERSION`). Quando configurada, o aceite
+   * precisa ter sido feito exatamente nessa versão; sem ela, basta o timestamp.
+   */
+  readonly termsVersion?: string | null
 }
 
 /**
@@ -78,6 +83,7 @@ export class AuthorizationService {
       .select({
         onboardingStatus: t.tenant.onboardingStatus,
         termsAcceptedAt: t.tenant.termsAcceptedAt,
+        termsVersion: t.tenant.termsVersion,
       })
       .from(t.tenant)
       .where(eq(t.tenant.tenantId, tenantId))
@@ -110,8 +116,12 @@ export class AuthorizationService {
       }
     }
 
-    // 3. Termos devem ter sido aceitos
-    if (!tenant.termsAcceptedAt) {
+    // 3. Termos devem ter sido aceitos na versão vigente (quando configurada)
+    const currentTermsVersion = this.deps.termsVersion ?? null
+    const hasCurrentTerms = Boolean(
+      tenant.termsAcceptedAt && (!currentTermsVersion || tenant.termsVersion === currentTermsVersion),
+    )
+    if (!hasCurrentTerms) {
       return {
         authorized: false,
         blockedReason: 'TERMS_ACCEPTANCE_REQUIRED',
@@ -128,24 +138,34 @@ export class AuthorizationService {
       return this.mapContractingBlockToResult(block)
     }
 
-    // 5. Deve ter assinatura efetiva (active ou trialing) com provider_subscription_id
+    // 5. A assinatura precisa ser a vinculada à atribuição vigente. Quando o
+    // vínculo existe, outra assinatura ativa do mesmo plano não libera a
+    // operação (a vinculada pode estar pausada/cancelada). Atribuições legadas
+    // sem `subscription_id` continuam avaliadas pelo plano.
+    const linkedSubscriptionId = activeAssignment.assignment.subscriptionId
     const [subscription] = await client
       .select({
         status: t.tenantSubscription.status,
+        providerSubscriptionId: t.tenantSubscription.providerSubscriptionId,
       })
       .from(t.tenantSubscription)
       .where(
-        and(
-          eq(t.tenantSubscription.tenantId, tenantId),
-          eq(t.tenantSubscription.planId, activeAssignment.assignment.planId),
-          or(eq(t.tenantSubscription.status, 'active'), eq(t.tenantSubscription.status, 'trialing')),
-          isNotNull(t.tenantSubscription.providerSubscriptionId),
-        ),
+        linkedSubscriptionId
+          ? eq(t.tenantSubscription.id, linkedSubscriptionId)
+          : and(
+              eq(t.tenantSubscription.tenantId, tenantId),
+              eq(t.tenantSubscription.planId, activeAssignment.assignment.planId),
+            ),
       )
       .orderBy(desc(t.tenantSubscription.createdAt))
       .limit(1)
 
-    if (subscription) {
+    const effective =
+      subscription !== undefined &&
+      (subscription.status === 'active' || subscription.status === 'trialing') &&
+      subscription.providerSubscriptionId !== null
+
+    if (effective && subscription) {
       // Tudo ok - acesso autorizado
       return {
         authorized: true,
@@ -159,22 +179,10 @@ export class AuthorizationService {
       }
     }
 
-    // 6. Sem assinatura efetiva: classifica o motivo pelo estado persistido da
-    // assinatura correspondente à atribuição vigente (incomplete, past_due,
-    // paused, unpaid, canceled, incomplete_expired) ou ausência total.
-    const [latestSubscription] = await client
-      .select({ status: t.tenantSubscription.status })
-      .from(t.tenantSubscription)
-      .where(
-        and(
-          eq(t.tenantSubscription.tenantId, tenantId),
-          eq(t.tenantSubscription.planId, activeAssignment.assignment.planId),
-        ),
-      )
-      .orderBy(desc(t.tenantSubscription.createdAt))
-      .limit(1)
-
-    if (!latestSubscription) {
+    // 6. Sem assinatura efetiva: classifica o motivo pelo estado persistido
+    // (incomplete, past_due, paused, unpaid, canceled, incomplete_expired) ou
+    // pela ausência total de assinatura.
+    if (!subscription) {
       return {
         authorized: false,
         blockedReason: 'SUBSCRIPTION_NOT_FOUND',
@@ -184,11 +192,11 @@ export class AuthorizationService {
 
     return {
       authorized: false,
-      blockedReason: this.mapSubscriptionStatusToBlockedReason(latestSubscription.status),
+      blockedReason: this.mapSubscriptionStatusToBlockedReason(subscription.status),
       details: {
         hasAssignment: true,
         hasSubscription: true,
-        subscriptionStatus: latestSubscription.status,
+        subscriptionStatus: subscription.status,
       },
     }
   }

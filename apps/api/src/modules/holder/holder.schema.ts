@@ -116,6 +116,7 @@ export type KycEventResponseType = z.infer<typeof KycEventResponse>
 
 export interface HolderRoutesDeps {
   readonly db: Db
+  readonly termsVersion?: string | null
 }
 
 export const sendProblem = (

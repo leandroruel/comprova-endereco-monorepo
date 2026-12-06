@@ -13,8 +13,14 @@ import type { Db } from '@comprova/db'
  * Para sessão de usuário: request.organization.tenantId
  * Para M2M: request.tenant.tenantId
  */
+export interface OperationalAccessDeps {
+  readonly db: Db
+  /** Versão vigente dos termos; exigida no aceite quando configurada. */
+  readonly termsVersion?: string | null
+}
+
 export const requireOperationalAccess =
-  (db: Db) =>
+  (deps: OperationalAccessDeps) =>
   async (request: FastifyRequest, reply: FastifyReply): Promise<FastifyReply | void> => {
     const tenantId = (request.organization?.tenantId ?? request.tenant?.tenantId) as string | undefined
     if (tenantId === undefined) {
@@ -24,7 +30,7 @@ export const requireOperationalAccess =
         .send(problem(401, 'UNAUTHORIZED', 'Tenant não resolvido'))
     }
 
-    const authService = makeAuthorizationService({ db })
+    const authService = makeAuthorizationService({ db: deps.db, termsVersion: deps.termsVersion })
     const result = await authService.checkOperationalAccess(tenantId)
 
     if (!result.authorized) {
