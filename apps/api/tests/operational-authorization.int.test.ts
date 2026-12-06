@@ -387,9 +387,11 @@ describe('rotas operacionais — sessão de usuário', () => {
     await setOnboarding(pendingTenantId, 'pending')
 
     outdatedTermsTenantId = await operationalTenant('authz-http-session-terms')
+    // Organização Verifier real (a policy de UPDATE em tenant exige
+    // type = 'organization'; o fixture padrão cria tenants técnicos de API).
     await adminPool.db
       .update(t.tenant)
-      .set({ termsVersion: '0.9.0' })
+      .set({ type: 'organization', termsVersion: '0.9.0' })
       .where(eq(t.tenant.tenantId, outdatedTermsTenantId))
 
     pastDueTenantId = await operationalTenant('authz-http-session-past-due')
@@ -451,6 +453,37 @@ describe('rotas operacionais — sessão de usuário', () => {
     })
     expect(res.statusCode).toBe(403)
     expect(res.json()).toMatchObject({ code: 'TERMS_ACCEPTANCE_REQUIRED' })
+  })
+
+  it('renova o aceite de uma organização concluída e restaura o acesso operacional', async () => {
+    const blocked = await app.inject({
+      method: 'GET',
+      url: `/v1/validations?tenantId=${outdatedTermsTenantId}`,
+      headers: { cookie, origin: 'http://verifier.localhost:5174' },
+    })
+    expect(blocked.statusCode).toBe(403)
+    expect(blocked.json()).toMatchObject({ code: 'TERMS_ACCEPTANCE_REQUIRED' })
+
+    // O endpoint de aceite já existente também serve a renovação: a
+    // organização continua concluída, apenas os termos são atualizados.
+    const accepted = await app.inject({
+      method: 'POST',
+      url: `/v1/organizations/${outdatedTermsTenantId}/onboarding/complete`,
+      headers: { cookie, origin: 'http://verifier.localhost:5174' },
+      body: { termsVersion: '1.0.0' },
+    })
+    expect(accepted.statusCode).toBe(200)
+    expect(accepted.json()).toMatchObject({
+      onboardingStatus: 'completed',
+      termsVersion: '1.0.0',
+    })
+
+    const authorized = await app.inject({
+      method: 'GET',
+      url: `/v1/validations?tenantId=${outdatedTermsTenantId}`,
+      headers: { cookie, origin: 'http://verifier.localhost:5174' },
+    })
+    expect(authorized.statusCode).toBe(200)
   })
 
   it('billing state apresenta a mesma decisão do guard operacional', async () => {
