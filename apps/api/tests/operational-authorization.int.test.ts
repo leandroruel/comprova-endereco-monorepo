@@ -103,6 +103,8 @@ const app = await buildApp({
 })
 
 const authorization = makeAuthorizationService({ db: appPool.db })
+/** Mesma configuração usada pelo app (`TERMS_VERSION = 1.0.0`). */
+const authorizationWithTerms = makeAuthorizationService({ db: appPool.db, termsVersion: '1.0.0' })
 
 /** Tenant já operacional (onboarding, termos, plano e assinatura ativa). */
 const operationalTenant = async (name: string): Promise<string> => createTenant(adminPool.db, { name })
@@ -312,6 +314,48 @@ describe('AuthorizationService — matriz de estados comerciais', () => {
     })
   })
 
+  it('exige aceite na versão vigente dos termos quando ela está configurada', async () => {
+    const tenantId = await operationalTenant('authz-outdated-terms')
+    await adminPool.db.update(t.tenant).set({ termsVersion: '0.9.0' }).where(eq(t.tenant.tenantId, tenantId))
+
+    const result = await authorizationWithTerms.checkOperationalAccess(tenantId)
+    expect(result).toMatchObject({
+      authorized: false,
+      blockedReason: 'TERMS_ACCEPTANCE_REQUIRED',
+    })
+  })
+
+  it('não libera por outra assinatura ativa quando a vinculada à atribuição está pausada', async () => {
+    const tenantId = await operationalTenant('authz-linked-subscription')
+    const assignment = await activeAssignmentOf(tenantId)
+    const now = new Date()
+
+    // Segunda assinatura ativa no mesmo plano, não vinculada à atribuição.
+    await adminPool.db.insert(t.tenantSubscription).values({
+      id: randomUUID(),
+      tenantId,
+      planId: assignment.planId,
+      periodStart: now,
+      periodEnd: new Date(now.getTime() + 30 * 86_400_000),
+      billingCycleAnchor: now,
+      status: 'active',
+      providerName: 'stripe',
+      providerSubscriptionId: `test_sub_extra_${tenantId}`,
+    })
+    // Pausa somente a assinatura vinculada; a extra continua ativa.
+    await adminPool.db
+      .update(t.tenantSubscription)
+      .set({ status: 'paused' })
+      .where(eq(t.tenantSubscription.id, assignment.subscriptionId!))
+
+    const result = await authorization.checkOperationalAccess(tenantId)
+    expect(result).toMatchObject({
+      authorized: false,
+      blockedReason: 'SUBSCRIPTION_PAUSED',
+      details: { subscriptionStatus: 'paused' },
+    })
+  })
+
   it('isola tenants: assinatura de um tenant não autoriza outro', async () => {
     const authorizedTenant = await operationalTenant('authz-isolation-ok')
     const blockedTenant = await operationalTenant('authz-isolation-blocked')
@@ -333,12 +377,25 @@ describe('AuthorizationService — matriz de estados comerciais', () => {
 describe('rotas operacionais — sessão de usuário', () => {
   let operationalTenantId: string
   let pendingTenantId: string
+  let outdatedTermsTenantId: string
+  let pastDueTenantId: string
   let cookie: string
 
   beforeAll(async () => {
     operationalTenantId = await operationalTenant('authz-http-session-ok')
     pendingTenantId = await operationalTenant('authz-http-session-pending')
     await setOnboarding(pendingTenantId, 'pending')
+
+    outdatedTermsTenantId = await operationalTenant('authz-http-session-terms')
+    await adminPool.db
+      .update(t.tenant)
+      .set({ termsVersion: '0.9.0' })
+      .where(eq(t.tenant.tenantId, outdatedTermsTenantId))
+
+    pastDueTenantId = await operationalTenant('authz-http-session-past-due')
+    await setSubscriptionStatus(pastDueTenantId, 'past_due')
+    // Sem vínculo com o provider o refresh do billing não reescreve o status.
+    await clearProviderSubscriptionId(pastDueTenantId)
 
     const { userId, cookie: sessionCookie } = await signUpAndLogin(
       'authz-session@exemplo.com',
@@ -347,6 +404,8 @@ describe('rotas operacionais — sessão de usuário', () => {
     cookie = sessionCookie
     await addMember(operationalTenantId, userId)
     await addMember(pendingTenantId, userId)
+    await addMember(outdatedTermsTenantId, userId)
+    await addMember(pastDueTenantId, userId)
   })
 
   it('permite rota operacional para organização autorizada', async () => {
@@ -382,6 +441,57 @@ describe('rotas operacionais — sessão de usuário', () => {
       headers: { cookie, origin: 'http://verifier.localhost:5174' },
     })
     expect(billing.statusCode).toBe(200)
+  })
+
+  it('aplica a versão vigente dos termos também na rota operacional', async () => {
+    const res = await app.inject({
+      method: 'GET',
+      url: `/v1/validations?tenantId=${outdatedTermsTenantId}`,
+      headers: { cookie, origin: 'http://verifier.localhost:5174' },
+    })
+    expect(res.statusCode).toBe(403)
+    expect(res.json()).toMatchObject({ code: 'TERMS_ACCEPTANCE_REQUIRED' })
+  })
+
+  it('billing state apresenta a mesma decisão do guard operacional', async () => {
+    const billing = await app.inject({
+      method: 'GET',
+      url: `/v1/organizations/${pastDueTenantId}/billing`,
+      headers: { cookie, origin: 'http://verifier.localhost:5174' },
+    })
+    expect(billing.statusCode).toBe(200)
+    expect(billing.json()).toMatchObject({
+      onboardingStatus: 'completed',
+      accessAuthorized: false,
+      blockedReason: 'SUBSCRIPTION_PAST_DUE',
+    })
+
+    const operational = await app.inject({
+      method: 'GET',
+      url: `/v1/validations?tenantId=${pastDueTenantId}`,
+      headers: { cookie, origin: 'http://verifier.localhost:5174' },
+    })
+    expect(operational.statusCode).toBe(403)
+    expect(operational.json()).toMatchObject({ code: 'SUBSCRIPTION_PAST_DUE' })
+  })
+
+  it('export de lote aceita tenantId na query da sessão', async () => {
+    const withTenant = await app.inject({
+      method: 'GET',
+      url: `/v1/batches/${randomUUID()}/export?tenantId=${operationalTenantId}`,
+      headers: { cookie, origin: 'http://verifier.localhost:5174' },
+    })
+    // 404 (lote inexistente) e não 400: o tenantId sobrevive à validação da
+    // querystring e o guard resolve a organização da sessão.
+    expect(withTenant.statusCode).toBe(404)
+
+    const withoutTenant = await app.inject({
+      method: 'GET',
+      url: `/v1/batches/${randomUUID()}/export`,
+      headers: { cookie, origin: 'http://verifier.localhost:5174' },
+    })
+    expect(withoutTenant.statusCode).toBe(400)
+    expect(withoutTenant.json()).toMatchObject({ code: 'MISSING_TENANT_ID' })
   })
 })
 
