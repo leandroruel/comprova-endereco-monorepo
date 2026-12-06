@@ -1,7 +1,7 @@
 import { useCallback, useState } from 'react'
 import { completeOnboarding } from '@/api/client'
 import { Button, Card, CardContent, Spinner } from '@/components/ui'
-import { RiErrorWarningLine as AlertCircle } from '@remixicon/react'
+import { Notification } from '@/components/base/notification/notification'
 
 interface TermsRenewalPageProps {
   tenantId: string
@@ -67,12 +67,7 @@ export function TermsRenewalPage({
             </p>
           )}
 
-          {error && (
-            <div className="flex items-start gap-2 rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-              <span>{error}</span>
-            </div>
-          )}
+          {error && <Notification status="error" title={error} dismissible={false} />}
 
           <Button onClick={handleAccept} disabled={!isOwner || submitting} className="w-full">
             {submitting ? <Spinner className="h-4 w-4" /> : `Aceitar os termos da versão ${currentVersion}`}

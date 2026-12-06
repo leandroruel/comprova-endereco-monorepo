@@ -313,6 +313,7 @@ function AuthedApp() {
             />
           ) : route === 'terms' && activeOrganization && currentTermsVersion ? (
             <TermsRenewalPage
+              key={activeOrganization.tenantId}
               tenantId={activeOrganization.tenantId}
               organizationName={activeOrganization.name}
               acceptedVersion={activeOrganization.termsVersion}
