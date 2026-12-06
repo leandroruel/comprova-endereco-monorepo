@@ -15,6 +15,7 @@ import {
   SubscriptionService,
   type BillingContact,
 } from '@comprova/billing-core'
+import { makeAuthorizationService } from '../authorization/authorization.service.js'
 import { makeOrganizationsService } from '../organizations/organizations.service.js'
 import { makeBillingNotificationHooks } from './billing-notifications.js'
 import { requireOrganizationAccess, requireOwner } from '../../plugins/organization.js'
@@ -154,16 +155,13 @@ const presentState = async (
     }
   }
 
-  const hasCurrentTerms = Boolean(
-    data.tenant.termsAcceptedAt && deps.termsVersion && data.tenant.termsVersion === deps.termsVersion,
-  )
-  let blockedReason: string | null = null
-  if (!assignment) blockedReason = 'PLAN_ASSIGNMENT_REQUIRED'
-  else if (!hasCurrentTerms) blockedReason = 'TERMS_ACCEPTANCE_REQUIRED'
-  else if (data.operation?.status === 'in_progress') blockedReason = 'CONTRACTING_IN_PROGRESS'
-  else if (data.subscription && !['active', 'trialing'].includes(data.subscription.status)) {
-    blockedReason = `SUBSCRIPTION_${data.subscription.status.toUpperCase()}`
-  }
+  // O estado apresentado ao Verifier vem da mesma política do guard
+  // operacional: exibir "liberado" aqui e negar a rota logo em seguida seria
+  // contraditório (ex.: assinatura past_due com onboarding concluído).
+  const authorization = await makeAuthorizationService({
+    db: deps.db,
+    termsVersion: deps.termsVersion,
+  }).checkOperationalAccess(tenantId)
 
   return {
     assignment,
@@ -178,8 +176,8 @@ const presentState = async (
     subscription: data.subscription ? { status: data.subscription.status } : null,
     paymentIntent,
     onboardingStatus: data.tenant.onboardingStatus,
-    accessAuthorized: data.tenant.onboardingStatus === 'completed',
-    blockedReason,
+    accessAuthorized: authorization.authorized,
+    blockedReason: authorization.blockedReason,
   }
 }
 
