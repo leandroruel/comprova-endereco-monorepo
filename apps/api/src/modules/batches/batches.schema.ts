@@ -55,5 +55,12 @@ export const BatchDetailsResponse = z.object({
   ),
 })
 
-export const BatchExportQuery = z.object({ format: z.enum(['csv', 'json']).default('csv') })
+// `tenantId` precisa ser declarado: o Zod descarta chaves não listadas na
+// validação da querystring, que roda antes do preHandler. Sem o campo, uma
+// sessão de usuário não consegue informar a organização e o guard de tenant
+// responde 400 MISSING_TENANT_ID.
+export const BatchExportQuery = z.object({
+  format: z.enum(['csv', 'json']).default('csv'),
+  tenantId: z.string().uuid().optional(),
+})
 export const BatchProblemResponse = ProblemSchema
