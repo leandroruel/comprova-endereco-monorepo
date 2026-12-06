@@ -47,6 +47,10 @@ overrides:
   'seroval-plugins>seroval': '>=1.6.12'
   # Corrige CVEs glob e minimatch (dependências transitivas de testcontainers)
   'glob@*': 14.0.6
+  # glob 14.0.6 puxava minimatch 11.0.9, vulnerável a CVE-2026-141514
+  # (bypass de controles via cache de matcher). 11.0.10 é o patch da mesma
+  # linha e mantém compatibilidade com o glob fixado acima.
+  'glob>minimatch': 11.0.10
 permissions:
   '@tanstack/react-table':
     skills: false
