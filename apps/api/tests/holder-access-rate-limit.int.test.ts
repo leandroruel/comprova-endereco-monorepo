@@ -3,7 +3,13 @@ import { createDbPool, eq, runMigrations, withTenant } from '@comprova/db'
 import * as t from '@comprova/db'
 import { sha256Of, type ObjectStore, type StoredObject } from '@comprova/providers'
 import { createLogger, createMetrics } from '@comprova/observability'
-import { createVerifierUser, startTestDb, startTestRedis, TEST_APP_DB_PASSWORD } from '@comprova/testing'
+import {
+  createVerifierUser,
+  makeTenantOperational,
+  startTestDb,
+  startTestRedis,
+  TEST_APP_DB_PASSWORD,
+} from '@comprova/testing'
 import Redis from 'ioredis'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { buildApp } from '../src/app.js'
@@ -188,6 +194,7 @@ beforeAll(async () => {
   })
   expect(org.statusCode).toBe(201)
   tenantId = org.json().tenantId
+  await makeTenantOperational(adminPool.db, tenantId)
   await injectWithSession('POST', `/v1/organizations/${tenantId}/members`, {
     email: 'owner-rl@exemplo.com',
     role: 'admin',

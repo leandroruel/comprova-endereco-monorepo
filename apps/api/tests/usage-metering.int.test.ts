@@ -18,6 +18,7 @@ import {
   createApiKey,
   createTenant,
   createVerifierUser,
+  makeTenantOperational,
 } from '@comprova/testing'
 import Redis from 'ioredis'
 // eslint-disable-next-line @typescript-eslint/no-unused-vars -- beforeEach é usado em vários describes abaixo
@@ -1068,6 +1069,12 @@ describe('usage metering — identidade comercial (uma unidade faturável por va
       .delete(t.usageEventIdempotency)
       .where(eq(t.usageEventIdempotency.tenantId, otherTenantId))
     await adminPool.db.delete(t.usageBillingUnit).where(eq(t.usageBillingUnit.tenantId, otherTenantId))
+    // O tenant auxiliar agora nasce com estado comercial (fixture operacional),
+    // então removemos atribuição e assinatura antes do tenant.
+    await adminPool.db
+      .delete(t.tenantPlanAssignment)
+      .where(eq(t.tenantPlanAssignment.tenantId, otherTenantId))
+    await adminPool.db.delete(t.tenantSubscription).where(eq(t.tenantSubscription.tenantId, otherTenantId))
     await adminPool.db.delete(t.tenant).where(eq(t.tenant.tenantId, otherTenantId))
   })
 
@@ -1211,10 +1218,7 @@ describe('usage metering — autenticação por sessão e M2M', () => {
     // Estas rotas são operacionais e este helper testa apenas autenticação.
     // Simula uma organização cuja conclusão comercial já ocorreu; o endpoint
     // legado de aceite de termos não deve ser usado para criar esse estado.
-    await adminPool.db
-      .update(t.tenant)
-      .set({ onboardingStatus: 'completed' })
-      .where(eq(t.tenant.tenantId, tenantId))
+    await makeTenantOperational(adminPool.db, tenantId)
     return tenantId
   }
 

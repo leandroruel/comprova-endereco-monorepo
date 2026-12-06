@@ -1,4 +1,4 @@
-import { type Db, makeApiKeyHasher, newApiKey, keyPrefixOf } from '@comprova/db'
+import { type Db, and, eq, isNull, makeApiKeyHasher, newApiKey, keyPrefixOf } from '@comprova/db'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { hashPassword } from 'better-auth/crypto'
 import * as t from '@comprova/db'
@@ -49,6 +49,15 @@ export interface CreateTenantOptions {
   readonly name?: string
   readonly rateLimitRps?: number
   readonly burst?: number
+  /**
+   * Quando `true` (default), o tenant nasce com o estado comercial completo
+   * exigido pela autorização operacional: onboarding concluído, termos aceitos,
+   * plano atribuído e assinatura `active` com `provider_subscription_id`.
+   *
+   * Testes que precisam exercitar os bloqueios da política (onboarding pendente,
+   * ausência de plano/assinatura) devem passar `operational: false`.
+   */
+  readonly operational?: boolean
 }
 
 export const createTenant = async (db: Db, opts: CreateTenantOptions = {}): Promise<string> => {
@@ -60,7 +69,116 @@ export const createTenant = async (db: Db, opts: CreateTenantOptions = {}): Prom
     rateLimitRps: opts.rateLimitRps ?? 50,
     burst: opts.burst ?? 100,
   })
+  if (opts.operational ?? true) {
+    await makeTenantOperational(db, tenantId)
+  }
   return tenantId
+}
+
+/**
+ * Plano compartilhado usado pelos fixtures de teste.
+ *
+ * Um único plano `active` atende todos os tenants; o slug garante idempotência
+ * entre chamadas de `makeTenantOperational`.
+ */
+const TEST_OPERATIONAL_PLAN_SLUG = 'test-operational-plan'
+
+/**
+ * Leva um tenant ao estado comercial mínimo para acessar rotas operacionais.
+ *
+ * Reutiliza o mesmo modelo persistido que a produção (tenant + billing_plan +
+ * tenant_subscription + tenant_plan_assignment), sem chamar provider externo.
+ * A operação é idempotente: se já houver atribuição vigente, apenas garante o
+ * onboarding/termos e retorna.
+ */
+export const makeTenantOperational = async (db: Db, tenantId: string): Promise<void> => {
+  const now = new Date()
+
+  await db
+    .update(t.tenant)
+    .set({
+      onboardingStatus: 'completed',
+      onboardingStep: 'billing',
+      termsAcceptedAt: now,
+      termsVersion: '1.0.0',
+      termsDocumentHash: 'sha256:test-operational-terms',
+    })
+    .where(eq(t.tenant.tenantId, tenantId))
+
+  const [existingAssignment] = await db
+    .select({ assignmentId: t.tenantPlanAssignment.assignmentId })
+    .from(t.tenantPlanAssignment)
+    .where(and(eq(t.tenantPlanAssignment.tenantId, tenantId), isNull(t.tenantPlanAssignment.endedAt)))
+    .limit(1)
+  if (existingAssignment) return
+
+  await db
+    .insert(t.billingPlan)
+    .values({
+      name: 'Plano Operacional (teste)',
+      slug: TEST_OPERATIONAL_PLAN_SLUG,
+      billingModel: 'postpaid',
+      currency: 'BRL',
+      status: 'active',
+      isActive: true,
+    })
+    .onConflictDoNothing()
+
+  const [plan] = await db
+    .select()
+    .from(t.billingPlan)
+    .where(eq(t.billingPlan.slug, TEST_OPERATIONAL_PLAN_SLUG))
+    .limit(1)
+  if (!plan) throw new Error('makeTenantOperational: falha ao criar o plano de teste')
+
+  const subscriptionId = randomUUID()
+  await db.insert(t.tenantSubscription).values({
+    id: subscriptionId,
+    tenantId,
+    planId: plan.id,
+    periodStart: now,
+    periodEnd: new Date(now.getTime() + 30 * 86_400_000),
+    billingCycleAnchor: now,
+    status: 'active',
+    providerName: 'stripe',
+    providerSubscriptionId: `test_sub_${tenantId}`,
+  })
+
+  // Snapshot comercial completo: a projeção de onboarding/plano lê estes
+  // campos, e um snapshot vazio faria a resposta falhar na validação de schema.
+  const commercialSnapshot = {
+    version: 1 as const,
+    planName: plan.name,
+    planSlug: plan.slug,
+    billingModel: plan.billingModel,
+    currency: plan.currency,
+    planMonthlyPriceMicros: plan.monthlyPriceMicros,
+    agreedPriceMicros: 0,
+    includedValidations: plan.includedValidations,
+    includedCredentials: plan.includedCredentials,
+    pricePerValidationMicros: plan.pricePerValidationMicros,
+    pricePerCredentialMicros: plan.pricePerCredentialMicros,
+    maxValidationsPerMonth: plan.maxValidationsPerMonth,
+    maxCredentialsPerMonth: plan.maxCredentialsPerMonth,
+    maxApiKeys: plan.maxApiKeys,
+    maxWebhooks: plan.maxWebhooks,
+    features: (plan.features ?? {}) as Record<string, unknown>,
+    interval: plan.interval,
+    intervalCount: plan.intervalCount,
+    trialPeriodDays: plan.trialPeriodDays,
+    services: [],
+  }
+
+  await db.insert(t.tenantPlanAssignment).values({
+    tenantId,
+    planId: plan.id,
+    subscriptionId,
+    agreedPriceMicros: 0,
+    currency: 'BRL',
+    commercialSnapshot,
+    source: 'admin',
+    providerSyncStatus: 'synced',
+  })
 }
 
 export interface CreateApiKeyOptions {

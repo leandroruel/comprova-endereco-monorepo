@@ -56,10 +56,12 @@ const insertLegacyAssignment = async (input: {
 }
 
 beforeAll(async () => {
-  tenantBadReason = await createTenant(adminPool.db, { name: 'legacy-bad-reason' })
-  tenantBadPrice = await createTenant(adminPool.db, { name: 'legacy-bad-price' })
-  tenantBadSnapshot = await createTenant(adminPool.db, { name: 'legacy-bad-snapshot' })
-  tenantCompatible = await createTenant(adminPool.db, { name: 'legacy-compatible' })
+  // Este teste reconstrói o schema legado e insere atribuições históricas
+  // diretamente; os tenants não devem nascer com atribuição ativa.
+  tenantBadReason = await createTenant(adminPool.db, { name: 'legacy-bad-reason', operational: false })
+  tenantBadPrice = await createTenant(adminPool.db, { name: 'legacy-bad-price', operational: false })
+  tenantBadSnapshot = await createTenant(adminPool.db, { name: 'legacy-bad-snapshot', operational: false })
+  tenantCompatible = await createTenant(adminPool.db, { name: 'legacy-compatible', operational: false })
 
   planId = randomUUID()
   await adminPool.db.insert(t.billingPlan).values({

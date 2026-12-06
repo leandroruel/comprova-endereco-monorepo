@@ -3,7 +3,13 @@ import { createDbPool, eq, runMigrations, sql, withTenant } from '@comprova/db'
 import * as t from '@comprova/db'
 import { sha256Of } from '@comprova/providers'
 import { createLogger, createMetrics } from '@comprova/observability'
-import { createVerifierUser, startTestDb, startTestRedis, TEST_APP_DB_PASSWORD } from '@comprova/testing'
+import {
+  createVerifierUser,
+  makeTenantOperational,
+  startTestDb,
+  startTestRedis,
+  TEST_APP_DB_PASSWORD,
+} from '@comprova/testing'
 import Redis from 'ioredis'
 import postgres from 'postgres'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -167,7 +173,9 @@ const createOrganization = async (_sessionCookie: string, name: string, email: s
     termsVersion: '1.0.0',
   })
   expect(res.statusCode).toBe(201)
-  return res.json().tenantId
+  const tenantId = res.json().tenantId as string
+  await makeTenantOperational(adminPool.db, tenantId)
+  return tenantId
 }
 
 const addMember = async (

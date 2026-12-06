@@ -2,7 +2,13 @@ import { createHmac, randomUUID } from 'node:crypto'
 import { createDbPool, eq, inArray, runMigrations, withTenant } from '@comprova/db'
 import * as t from '@comprova/db'
 import { createLogger, createMetrics } from '@comprova/observability'
-import { createVerifierUser, startTestDb, startTestRedis, TEST_APP_DB_PASSWORD } from '@comprova/testing'
+import {
+  createVerifierUser,
+  makeTenantOperational,
+  startTestDb,
+  startTestRedis,
+  TEST_APP_DB_PASSWORD,
+} from '@comprova/testing'
 import Redis from 'ioredis'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { buildApp } from '../src/app.js'
@@ -112,7 +118,9 @@ const createOrganization = async (sessionCookie: string, name: string, email: st
     sessionCookie,
   )
   expect(res.statusCode).toBe(201)
-  return res.json().tenantId
+  const tenantId = res.json().tenantId as string
+  await makeTenantOperational(adminPool.db, tenantId)
+  return tenantId
 }
 
 const addMember = async (
