@@ -46,6 +46,15 @@ export {
   PlanMismatchError,
   AssignmentLockedError,
 } from './assignment.service.js'
+export { makeOverageSettingsService, OverageSettingsError } from './overage-settings.service.js'
+export type {
+  OverageSettingsService,
+  OverageSettingsInput,
+  OverageSettingsOutput,
+  OverageSettingsErrorCode,
+  CommercialEligibility,
+  OverageLimitType,
+} from './overage-settings.service.js'
 export type {
   AssignmentService,
   AssignmentServiceDeps,
