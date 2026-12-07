@@ -2,18 +2,21 @@ import {
   and,
   desc,
   eq,
+  gte,
   inArray,
+  lt,
   sql,
   withTenant,
   type Db,
+  type DbTx,
   SOFT_THRESHOLD_PERCENT,
-  defaultPeriod,
   recordUsageEventInTx,
   type UsageEventRecorded,
 } from '@comprova/db'
 import * as t from '@comprova/db'
 import type { UsageEventType } from '@comprova/contracts'
 import type { UsageConsumptionQuery, UsageEventsQuery } from './usage.schema.js'
+import { getActiveBillingPeriod } from '@comprova/billing-core'
 
 const parseDate = (value: string | undefined): Date | undefined => {
   if (!value) return undefined
@@ -27,6 +30,36 @@ interface UsageServiceDeps {
 
 export const makeUsageService = (deps: UsageServiceDeps) => {
   const { db } = deps
+
+  /**
+   * Resolve os bounds de uma consulta.
+   *
+   * - Dois bounds explícitos são usados como vieram.
+   * - Caso contrário, usa integralmente o período de cobrança vigente (dados
+   *   persistidos localmente), sem misturar um bound explícito com um bound
+   *   do período.
+   * - Sem período vigente, devolve um intervalo vazio (`now, now`): não
+   *   inventa uma janela a partir de mês-calendário nem de um único bound.
+   */
+  const resolvePeriodBounds = async (
+    tx: DbTx,
+    tenantId: string,
+    periodStart?: string,
+    periodEnd?: string,
+  ): Promise<{ readonly start: Date; readonly end: Date }> => {
+    const explicitStart = parseDate(periodStart)
+    const explicitEnd = parseDate(periodEnd)
+    if (explicitStart && explicitEnd) {
+      return { start: explicitStart, end: explicitEnd }
+    }
+
+    const now = new Date()
+    const activePeriod = await getActiveBillingPeriod(tenantId, now, tx)
+    if (activePeriod) {
+      return { start: activePeriod.periodStart, end: activePeriod.periodEnd }
+    }
+    return { start: now, end: now }
+  }
 
   /**
    * Registra um evento de uso de forma idempotente (nova transação via
@@ -76,11 +109,17 @@ export const makeUsageService = (deps: UsageServiceDeps) => {
     readonly totalCostMicros: number | null
     readonly byEventType: Record<string, number>
   }> => {
-    const { start, end } = defaultPeriod()
-    const periodStart = parseDate(query.periodStart) ?? start
-    const periodEnd = parseDate(query.periodEnd) ?? end
-
     return withTenant(db, tenantId, async (tx) => {
+      // O bound omitido é o período de cobrança vigente (vindo da assinatura
+      // persistida localmente), não o mês-calendário. Sem período vigente, usa
+      // um intervalo vazio para não inventar um ciclo.
+      const { start: periodStart, end: periodEnd } = await resolvePeriodBounds(
+        tx,
+        tenantId,
+        query.periodStart,
+        query.periodEnd,
+      )
+
       const rows = await tx
         .select({
           eventType: t.usageEvent.eventType,
@@ -162,23 +201,38 @@ export const makeUsageService = (deps: UsageServiceDeps) => {
           ? null
           : Number(tenantRow[0].monthlyQuota)
 
-      const { start, end } = defaultPeriod()
-      const startStr = start.toISOString()
-      const endStr = end.toISOString()
-      const consumed = await tx
-        .select({
-          total: sql<number>`COALESCE(sum(units), 0)::int`,
-        })
-        .from(t.usageEvent)
-        .where(
-          and(
-            eq(t.usageEvent.tenantId, tenantId),
-            eq(t.usageEvent.billable, true),
-            sql`usage_event.occurred_at >= ${startStr}`,
-            sql`usage_event.occurred_at < ${endStr}`,
-          ),
-        )
-      const consumedUnits = Number(consumed[0]?.total ?? 0)
+      // Busca o período de cobrança vigente para o tenant no instante atual.
+      // Não usa mês-calendário: o ciclo é definido pelo período da assinatura.
+      const now = new Date()
+      const activePeriod = await getActiveBillingPeriod(tenantId, now, tx)
+
+      let periodStart: Date
+      let periodEnd: Date
+      let consumedUnits = 0
+
+      if (activePeriod) {
+        periodStart = activePeriod.periodStart
+        periodEnd = activePeriod.periodEnd
+
+        const consumed = await tx
+          .select({
+            total: sql<number>`COALESCE(sum(units), 0)::int`,
+          })
+          .from(t.usageEvent)
+          .where(
+            and(
+              eq(t.usageEvent.tenantId, tenantId),
+              eq(t.usageEvent.billable, true),
+              gte(t.usageEvent.occurredAt, activePeriod.periodStart),
+              lt(t.usageEvent.occurredAt, activePeriod.periodEnd),
+            ),
+          )
+        consumedUnits = Number(consumed[0]?.total ?? 0)
+      } else {
+        // Sem período de cobrança vigente: não há consumo a contabilizar.
+        periodStart = now
+        periodEnd = now
+      }
 
       const hasHardLimit = monthlyQuota !== null
       const remainingUnits = hasHardLimit ? Math.max(0, monthlyQuota - consumedUnits) : null
@@ -196,13 +250,11 @@ export const makeUsageService = (deps: UsageServiceDeps) => {
         consumedUnits,
         remainingUnits,
         hasHardLimit,
-        // Percentual constante (80%) — é o limiar configurado, não o valor
-        // convertido em unidades.
         softThresholdPercent: hasHardLimit ? SOFT_THRESHOLD_PERCENT : null,
         isSoftLimitReached,
         isHardLimitReached,
-        periodStart: start.toISOString(),
-        periodEnd: end.toISOString(),
+        periodStart: periodStart.toISOString(),
+        periodEnd: periodEnd.toISOString(),
       }
     })
   }
@@ -241,11 +293,18 @@ export const makeUsageService = (deps: UsageServiceDeps) => {
     readonly offset: number
   }> => {
     const { limit = 50, offset = 0 } = query
-    const { start, end } = defaultPeriod()
-    const periodStart = parseDate(query.periodStart) ?? start
-    const periodEnd = parseDate(query.periodEnd) ?? end
 
     return withTenant(db, tenantId, async (tx) => {
+      // O intervalo omitido é o período de cobrança vigente (vindo da
+      // assinatura persistida localmente), não o mês-calendário. Sem período
+      // vigente, usa um intervalo vazio para não inventar um ciclo.
+      const { start: periodStart, end: periodEnd } = await resolvePeriodBounds(
+        tx,
+        tenantId,
+        query.periodStart,
+        query.periodEnd,
+      )
+
       const conditions = [
         eq(t.usageEvent.tenantId, tenantId),
         sql`usage_event.occurred_at >= ${periodStart.toISOString()}`,
@@ -345,11 +404,12 @@ export const makeUsageService = (deps: UsageServiceDeps) => {
       description: string
     }[]
   }> => {
-    const { start, end } = defaultPeriod()
-    const ps = parseDate(periodStart) ?? start
-    const pe = parseDate(periodEnd) ?? end
-
     return withTenant(db, tenantId, async (tx) => {
+      // O intervalo omitido é o período de cobrança vigente (vindo da
+      // assinatura persistida localmente), não o mês-calendário. Sem período
+      // vigente, usa um intervalo vazio para não inventar um ciclo.
+      const { start: ps, end: pe } = await resolvePeriodBounds(tx, tenantId, periodStart, periodEnd)
+
       // Validações concluídas no período, selecionadas pelo tempo de
       // conclusão (`completed_at`), não pelo `created_at`. Apenas validações
       // que efetivamente atingiram estado terminal dentro do período entram na

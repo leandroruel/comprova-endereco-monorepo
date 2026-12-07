@@ -2,6 +2,7 @@ import {
   bigint,
   bigserial,
   boolean,
+  foreignKey,
   integer,
   jsonb,
   pgTable,
@@ -14,6 +15,7 @@ import {
 import { sql } from 'drizzle-orm'
 import { inet } from './custom-types.js'
 import { tenant } from './tenancy.js'
+import { tenantBillingPeriod } from './billing.js'
 
 /** Contador de uso por tenant (rate limit/quota e custo). */
 export const usageEvent = pgTable(
@@ -21,6 +23,9 @@ export const usageEvent = pgTable(
   {
     eventId: uuid('event_id'),
     tenantId: uuid('tenant_id').notNull(),
+    // A FK é composta (billing_period_id, tenant_id) na migration 0106, para
+    // impedir que um evento aponte para período de outro tenant.
+    billingPeriodId: uuid('billing_period_id'),
     occurredAt: timestamp('occurred_at', { withTimezone: true }).notNull().defaultNow(),
     eventType: text('event_type').notNull().default('technical_execution'),
     kind: text('kind').notNull(),
@@ -32,6 +37,11 @@ export const usageEvent = pgTable(
     source: text('source'),
   },
   (t) => [
+    foreignKey({
+      name: 'fk_usage_event_billing_period',
+      columns: [t.billingPeriodId, t.tenantId],
+      foreignColumns: [tenantBillingPeriod.id, tenantBillingPeriod.tenantId],
+    }),
     // Índice de lookup por idempotência (não único: a unicidade global é
     // garantida pela tabela dedicada `usage_event_idempotency`, não
     // particionada — veja ADR-0044 item 2). A tabela `usage_event` é
@@ -40,6 +50,7 @@ export const usageEvent = pgTable(
     index('idx_usage_event_idempotency_key')
       .on(t.tenantId, t.idempotencyKey)
       .where(sql`idempotency_key IS NOT NULL`),
+    index('idx_usage_event_billing_period').on(t.billingPeriodId, t.tenantId),
   ],
 )
 

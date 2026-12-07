@@ -22,7 +22,7 @@ import {
 } from '@comprova/testing'
 import Redis from 'ioredis'
 // eslint-disable-next-line @typescript-eslint/no-unused-vars -- beforeEach é usado em vários describes abaixo
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { buildApp } from '../src/app.js'
 import { randomUUID } from 'node:crypto'
 import type { UsageReconciliationResponse } from '../src/modules/usage/usage.schema.js'
@@ -77,6 +77,16 @@ const now = new Date()
 
 beforeAll(async () => {
   tenantId = await createTenant(adminPool.db, { name: 'usage-metering-tenant' })
+  // As consultas sem período explícito usam o período de cobrança da assinatura.
+  // Amplia o período criado pelo fixture para cobrir os eventos gravados em
+  // `now` (capturado antes deste beforeAll).
+  await adminPool.db
+    .update(t.tenantBillingPeriod)
+    .set({
+      periodStart: new Date(now.getTime() - 86_400_000),
+      periodEnd: new Date(now.getTime() + 60 * 86_400_000),
+    })
+    .where(eq(t.tenantBillingPeriod.tenantId, tenantId))
   const { plaintext } = await createApiKey(appPool.db, tenantId, PEPPER, {
     keyType: 'm2m',
     scopes: ['validate:read', 'validate:write'],
@@ -374,6 +384,97 @@ describe('usage metering — cotas', () => {
         }),
       ),
     ).rejects.toThrow()
+  })
+})
+
+describe('usage metering — período encerrado e período ausente', () => {
+  const loadPeriod = async () => {
+    const [period] = await adminPool.db
+      .select()
+      .from(t.tenantBillingPeriod)
+      .where(eq(t.tenantBillingPeriod.tenantId, tenantId))
+      .limit(1)
+    if (!period) throw new Error('billing period not found')
+    return period
+  }
+
+  const setPeriodStatus = async (status: 'active' | 'completed') => {
+    const period = await loadPeriod()
+    await adminPool.db
+      .update(t.tenantBillingPeriod)
+      .set({ status })
+      .where(eq(t.tenantBillingPeriod.id, period.id))
+    return period
+  }
+
+  afterEach(async () => {
+    await setPeriodStatus('active')
+    await clearUsage()
+  })
+
+  it('evento em período já completed é associado e a cota usa o mesmo ciclo', async () => {
+    await setQuota(1)
+    await clearUsage()
+    // Renovação concorrente encerrou o ciclo depois do início da transação.
+    const period = await setPeriodStatus('completed')
+    const { makeUsageService } = await import('../src/modules/usage/usage.service.js')
+    const service = makeUsageService({ db: appPool.db })
+
+    const recorded = await withTenant(appPool.db, tenantId, (tx) =>
+      service.recordUsageEventInTx(tx, {
+        tenantId,
+        eventType: 'usage_event',
+        kind: 'fast',
+        units: 1,
+        idempotencyKey: 'completed-period-1',
+        billable: true,
+        source: 'fast',
+      }),
+    )
+    expect(recorded.billingPeriodId).toBe(period.id)
+
+    const [stored] = await adminPool.db
+      .select({ billingPeriodId: t.usageEvent.billingPeriodId })
+      .from(t.usageEvent)
+      .where(eq(t.usageEvent.tenantId, tenantId))
+    expect(stored?.billingPeriodId).toBe(period.id)
+
+    await expect(
+      withTenant(appPool.db, tenantId, (tx) =>
+        service.recordUsageEventInTx(tx, {
+          tenantId,
+          eventType: 'usage_event',
+          kind: 'fast',
+          units: 1,
+          idempotencyKey: 'completed-period-2',
+          billable: true,
+          source: 'fast',
+        }),
+      ),
+    ).rejects.toBeInstanceOf(QuotaExceededError)
+  })
+
+  it('sem período vigente, bound parcial não inventa janela', async () => {
+    await setQuota(100)
+    await clearUsage()
+    await setPeriodStatus('completed')
+    await adminPool.db.insert(t.usageEvent).values({
+      tenantId,
+      eventType: 'usage_event',
+      kind: 'fast',
+      units: 1,
+      billable: true,
+      occurredAt: now,
+    })
+
+    const { makeUsageService } = await import('../src/modules/usage/usage.service.js')
+    const service = makeUsageService({ db: appPool.db })
+    const consumption = await service.getConsumption(tenantId, {
+      periodStart: new Date(now.getTime() - 86_400_000).toISOString(),
+    })
+
+    expect(consumption.totalEvents).toBe(0)
+    expect(consumption.periodStart).toBe(consumption.periodEnd)
   })
 })
 
@@ -810,7 +911,11 @@ describe('usage metering — consumo com fixtures abrangendo o período', () => 
     // fora do período (depois) — deve ser excluído
     await insertEventAt('c-after', randomUUID(), true, 99, 'usage_event', after)
 
-    const res = await injectM2M('GET', '/v1/usage/consumption', apiKeySecret)
+    const res = await injectM2M(
+      'GET',
+      `/v1/usage/consumption?periodStart=${encodeURIComponent(monthStart.toISOString())}&periodEnd=${encodeURIComponent(monthEnd.toISOString())}`,
+      apiKeySecret,
+    )
     expect(res.statusCode).toBe(200)
     const body = res.json()
 

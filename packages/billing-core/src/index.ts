@@ -17,6 +17,17 @@ export { slugify, normalizeSlug } from './slug.js'
 // Domain Services
 export { BillingPlanService, normalizePlanFeatures, normalizePlanPriceMicros } from './plan.service.js'
 export {
+  createBillingPeriod,
+  getActiveBillingPeriod,
+  getBillingPeriods,
+  completeBillingPeriod,
+  cancelBillingPeriod,
+  getOrCreateBillingPeriod,
+  BillingPeriodNotFoundError,
+  NoBillingPeriodError,
+} from './billing-period.service.js'
+export type { BillingPeriodService } from './billing-period.service.js'
+export {
   CatalogService,
   type CreateCatalogServiceInput,
   type UpdateCatalogServiceInput,

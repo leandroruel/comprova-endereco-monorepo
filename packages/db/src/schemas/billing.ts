@@ -7,6 +7,7 @@
 import {
   bigint,
   boolean,
+  foreignKey,
   index,
   integer,
   pgTable,
@@ -301,3 +302,45 @@ export const providerWebhookEvent = pgTable(
 
 export type ProviderWebhookEvent = typeof providerWebhookEvent.$inferSelect
 export type NewProviderWebhookEvent = typeof providerWebhookEvent.$inferInsert
+
+// ============================================================================
+// tenant_billing_period — Períodos de cobrança por assinatura
+// ============================================================================
+
+export const billingPeriodStatusEnum = pgEnum('billing_period_status', ['active', 'completed', 'canceled'])
+
+export const tenantBillingPeriod = pgTable(
+  'tenant_billing_period',
+  {
+    id: uuid('billing_period_id').primaryKey().defaultRandom(),
+    tenantId: uuid('tenant_id')
+      .notNull()
+      .references(() => tenant.tenantId, { onDelete: 'cascade' }),
+    // A FK é composta (subscription_id, tenant_id) na migration 0106, para
+    // impedir que um período aponte para assinatura de outro tenant.
+    subscriptionId: uuid('subscription_id').notNull(),
+    periodStart: timestamp('period_start', { withTimezone: true }).notNull(),
+    periodEnd: timestamp('period_end', { withTimezone: true }).notNull(),
+    status: billingPeriodStatusEnum('status').notNull().default('active'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    foreignKey({
+      name: 'fk_tenant_billing_period_subscription',
+      columns: [t.subscriptionId, t.tenantId],
+      foreignColumns: [tenantSubscription.id, tenantSubscription.tenantId],
+    }).onDelete('cascade'),
+    // Alvo da FK composta de usage_event: garante que o evento e o período
+    // pertençam ao mesmo tenant.
+    unique('uq_tenant_billing_period_id_tenant').on(t.id, t.tenantId),
+    unique('uq_tenant_billing_period_subscription_period').on(t.tenantId, t.subscriptionId, t.periodStart),
+    index('idx_tenant_billing_period_tenant').on(t.tenantId),
+    index('idx_tenant_billing_period_subscription').on(t.subscriptionId),
+    index('idx_tenant_billing_period_period').on(t.periodStart, t.periodEnd),
+    index('idx_tenant_billing_period_status').on(t.status),
+  ],
+)
+
+export type TenantBillingPeriod = typeof tenantBillingPeriod.$inferSelect
+export type NewTenantBillingPeriod = typeof tenantBillingPeriod.$inferInsert
