@@ -584,6 +584,10 @@ export interface PlanDto {
   readonly maxCredentialsPerMonth?: number | null
   readonly maxApiKeys?: number | null
   readonly maxWebhooks?: number | null
+  /** Se o plano permite comercialmente uso excedente de validações. */
+  readonly overageAllowed: boolean
+  /** Teto máximo de unidades excedentes adicionais por ciclo. Null = sem teto quantitativo. */
+  readonly maxOverageUnits: number | null
   readonly features: Record<string, unknown>
   readonly status: string
   readonly metadata: Record<string, unknown>
@@ -1097,6 +1101,10 @@ export interface PlanFeaturesInput {
   readonly debitMode: 'strict' | 'grace'
   readonly trialDays?: number
   readonly features: string[]
+  /** Se o plano permite comercialmente uso excedente de validações. */
+  readonly overageAllowed: boolean
+  /** Teto máximo de unidades excedentes adicionais por ciclo. Null = sem teto quantitativo. */
+  readonly maxOverageUnits: number | null
 }
 
 export interface UpdatePlanInput {

@@ -162,6 +162,8 @@ export const makeTenantOperational = async (db: Db, tenantId: string): Promise<v
     maxCredentialsPerMonth: plan.maxCredentialsPerMonth,
     maxApiKeys: plan.maxApiKeys,
     maxWebhooks: plan.maxWebhooks,
+    overageAllowed: plan.overageAllowed,
+    maxOverageUnits: plan.maxOverageUnits,
     features: (plan.features ?? {}) as Record<string, unknown>,
     interval: plan.interval,
     intervalCount: plan.intervalCount,

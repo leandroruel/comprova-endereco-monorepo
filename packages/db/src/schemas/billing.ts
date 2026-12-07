@@ -78,6 +78,8 @@ export const billingPlan = pgTable(
     maxCredentialsPerMonth: integer('max_credentials_per_month'),
     maxApiKeys: integer('max_api_keys'),
     maxWebhooks: integer('max_webhooks'),
+    overageAllowed: boolean('overage_allowed').notNull().default(false),
+    maxOverageUnits: integer('max_overage_units'),
     features: jsonb('features').notNull().default('{}'),
     status: billingPlanStatusEnum('status').notNull().default('active'),
     metadata: jsonb('metadata').notNull().default('{}'),

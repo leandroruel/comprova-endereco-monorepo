@@ -72,6 +72,13 @@ interface PlanFormState {
   readonly overageReais: string
   readonly debitMode: DebitMode
   readonly featuresText: string
+  /** Se o plano permite comercialmente uso excedente de validações. */
+  readonly overageAllowed: boolean
+  /**
+   * Teto máximo de unidades excedentes adicionais por ciclo.
+   * String vazia = sem teto quantitativo (null).
+   */
+  readonly maxOverageUnits: string
   readonly services: readonly PlanServiceRow[]
   readonly expectedServicesVersion: string
 }
@@ -89,6 +96,8 @@ const EMPTY_FORM: PlanFormState = {
   overageReais: '0.00',
   debitMode: 'grace',
   featuresText: '',
+  overageAllowed: false,
+  maxOverageUnits: '',
   services: [],
   expectedServicesVersion: '',
 }
@@ -135,6 +144,14 @@ const readCurrency = (plan: PlanDto): Currency =>
 
 const readDebitMode = (plan: PlanDto): DebitMode =>
   plan.features['debitMode'] === 'strict' ? 'strict' : 'grace'
+
+const readOverageAllowed = (plan: PlanDto): boolean =>
+  plan.overageAllowed === true
+
+const readMaxOverageUnits = (plan: PlanDto): string =>
+  plan.maxOverageUnits === null || plan.maxOverageUnits === undefined
+    ? ''
+    : String(plan.maxOverageUnits)
 
 const parseFeatures = (value: string): string[] => {
   const unique = new Set(
@@ -225,6 +242,8 @@ const formFromPlan = (
   overageReais: microsToReaisInput(plan.pricePerValidationMicros),
   debitMode: readDebitMode(plan),
   featuresText: readFeatureFlags(plan).join(', '),
+  overageAllowed: readOverageAllowed(plan),
+  maxOverageUnits: readMaxOverageUnits(plan),
   services: buildServiceRows(available, links),
   expectedServicesVersion: servicesVersion,
 })
@@ -276,6 +295,9 @@ const buildFeatures = (form: PlanFormState): PlanFeaturesInput => ({
   debitMode: form.debitMode,
   trialDays: parseInteger(form.trialPeriodDays) ?? 0,
   features: parseFeatures(form.featuresText),
+  overageAllowed: form.overageAllowed,
+  maxOverageUnits:
+    form.maxOverageUnits.trim() === '' ? null : parseInteger(form.maxOverageUnits) ?? null,
 })
 
 const buildServices = (form: PlanFormState): PlanServiceAssociationInput[] =>
@@ -754,6 +776,26 @@ export default function PlansPage(_props: { user?: SessionUser; onNavigate?: (pa
                       placeholder="0,15"
                       value={form.overageReais}
                       onChange={(value) => setForm((prev) => ({ ...prev, overageReais: value }))}
+                    />
+                    <Select
+                      label="Permitir uso excedente"
+                      selectedKey={form.overageAllowed ? 'true' : 'false'}
+                      onSelectionChange={(key) =>
+                        setForm((prev) => ({
+                          ...prev,
+                          overageAllowed: key === 'true',
+                        }))
+                      }
+                    >
+                      <SelectItem id="false">Não — plano sem excedente</SelectItem>
+                      <SelectItem id="true">Sim — cliente pode configurar excedente</SelectItem>
+                    </Select>
+                    <Input
+                      label="Limite máximo adicional (validações)"
+                      placeholder="sem limite"
+                      type="number"
+                      value={form.maxOverageUnits}
+                      onChange={(value) => setForm((prev) => ({ ...prev, maxOverageUnits: value }))}
                     />
                   </div>
                   <Select

@@ -74,6 +74,10 @@ export interface CommercialPlanSnapshotV1 {
   readonly maxCredentialsPerMonth: number | null
   readonly maxApiKeys: number | null
   readonly maxWebhooks: number | null
+  /** Se o plano permite comercialmente uso excedente de validações. */
+  readonly overageAllowed: boolean
+  /** Teto máximo de unidades excedentes adicionais por ciclo. Null = sem teto quantitativo. */
+  readonly maxOverageUnits: number | null
   readonly features: Record<string, unknown>
   readonly interval: string
   readonly intervalCount: number

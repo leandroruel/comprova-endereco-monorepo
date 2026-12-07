@@ -66,6 +66,8 @@ export const makeBillingPlanController = (deps: BillingServiceDeps): BillingPlan
     overagePriceMicros: 0,
     debitMode: 'grace',
     features: [],
+    overageAllowed: false,
+    maxOverageUnits: 0,
     ...features,
   })
 

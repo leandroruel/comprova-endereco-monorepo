@@ -173,6 +173,8 @@ const buildCommercialSnapshot = async (
     maxCredentialsPerMonth: plan.maxCredentialsPerMonth,
     maxApiKeys: plan.maxApiKeys,
     maxWebhooks: plan.maxWebhooks,
+    overageAllowed: plan.overageAllowed,
+    maxOverageUnits: plan.maxOverageUnits,
     features: asRecord(plan.features),
     interval: plan.interval,
     intervalCount: plan.intervalCount,
