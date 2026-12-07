@@ -7,6 +7,8 @@ const validFeatures = {
   overagePriceMicros: 50_000,
   debitMode: 'grace',
   features: [],
+  overageAllowed: false,
+  maxOverageUnits: 0,
 }
 
 describe('PlanFeaturesSchema', () => {
@@ -44,6 +46,49 @@ describe('PlanFeaturesSchema', () => {
     expect(() => PlanFeaturesSchema.parse({ ...validFeatures, debitMode: 'anything' })).toThrow()
   })
 
+  it('aceita overageAllowed false com maxOverageUnits 0', () => {
+    const parsed = PlanFeaturesSchema.parse({
+      ...validFeatures,
+      overageAllowed: false,
+      maxOverageUnits: 0,
+    })
+    expect(parsed.overageAllowed).toBe(false)
+    expect(parsed.maxOverageUnits).toBe(0)
+  })
+
+  it('aceita overageAllowed true com maxOverageUnits positivo', () => {
+    const parsed = PlanFeaturesSchema.parse({
+      ...validFeatures,
+      overageAllowed: true,
+      maxOverageUnits: 100,
+    })
+    expect(parsed.overageAllowed).toBe(true)
+    expect(parsed.maxOverageUnits).toBe(100)
+  })
+
+  it('aceita overageAllowed true com maxOverageUnits null (sem teto)', () => {
+    const parsed = PlanFeaturesSchema.parse({
+      ...validFeatures,
+      overageAllowed: true,
+      maxOverageUnits: null,
+    })
+    expect(parsed.overageAllowed).toBe(true)
+    expect(parsed.maxOverageUnits).toBeNull()
+  })
+
+  it('aceita overageAllowed false com maxOverageUnits ausente (default via controller)', () => {
+    // O controller aplica default maxOverageUnits: null, mas o schema sozinho
+    // exige que, quando overageAllowed é false, maxOverageUnits seja 0.
+    // Este teste verifica que o schema aceita o combo válido false/0.
+    const parsed = PlanFeaturesSchema.parse({
+      ...validFeatures,
+      overageAllowed: false,
+      maxOverageUnits: 0,
+    })
+    expect(parsed.overageAllowed).toBe(false)
+    expect(parsed.maxOverageUnits).toBe(0)
+  })
+
   it('rejeita moeda em minúsculas (domínio usa uppercase)', () => {
     expect(() => PlanFeaturesSchema.parse({ ...validFeatures, currency: 'brl' })).toThrow()
   })
@@ -61,6 +106,42 @@ describe('CreatePlanBody', () => {
     expect(parsed.interval).toBe('month')
     expect(parsed.intervalCount).toBe(1)
     expect(parsed.trialPeriodDays).toBe(0)
+  })
+
+  it('rejeita overageAllowed false com maxOverageUnits null', () => {
+    expect(() =>
+      CreatePlanBody.parse({
+        ...validBody,
+        features: { ...validFeatures, overageAllowed: false, maxOverageUnits: null },
+      }),
+    ).toThrow(/não pode ser null/i)
+  })
+
+  it('rejeita overageAllowed false com maxOverageUnits positivo', () => {
+    expect(() =>
+      CreatePlanBody.parse({
+        ...validBody,
+        features: { ...validFeatures, overageAllowed: false, maxOverageUnits: 50 },
+      }),
+    ).toThrow(/não pode ser/i)
+  })
+
+  it('aceita overageAllowed true com maxOverageUnits positivo', () => {
+    const parsed = CreatePlanBody.parse({
+      ...validBody,
+      features: { ...validFeatures, overageAllowed: true, maxOverageUnits: 100 },
+    })
+    expect(parsed.features?.overageAllowed).toBe(true)
+    expect(parsed.features?.maxOverageUnits).toBe(100)
+  })
+
+  it('aceita overageAllowed true com maxOverageUnits null', () => {
+    const parsed = CreatePlanBody.parse({
+      ...validBody,
+      features: { ...validFeatures, overageAllowed: true, maxOverageUnits: null },
+    })
+    expect(parsed.features?.overageAllowed).toBe(true)
+    expect(parsed.features?.maxOverageUnits).toBeNull()
   })
 
   it('rejeita nome composto apenas por espaços (trim antes de min(1))', () => {

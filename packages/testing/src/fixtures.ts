@@ -147,7 +147,7 @@ export const makeTenantOperational = async (db: Db, tenantId: string): Promise<v
   // Snapshot comercial completo: a projeção de onboarding/plano lê estes
   // campos, e um snapshot vazio faria a resposta falhar na validação de schema.
   const commercialSnapshot = {
-    version: 1 as const,
+    version: 2 as const,
     planName: plan.name,
     planSlug: plan.slug,
     billingModel: plan.billingModel,
@@ -162,6 +162,8 @@ export const makeTenantOperational = async (db: Db, tenantId: string): Promise<v
     maxCredentialsPerMonth: plan.maxCredentialsPerMonth,
     maxApiKeys: plan.maxApiKeys,
     maxWebhooks: plan.maxWebhooks,
+    overageAllowed: plan.overageAllowed,
+    maxOverageUnits: plan.maxOverageUnits,
     features: (plan.features ?? {}) as Record<string, unknown>,
     interval: plan.interval,
     intervalCount: plan.intervalCount,

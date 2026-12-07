@@ -108,6 +108,13 @@ const normalizePlanName = (name: string | undefined): string => {
  * Valida as features em runtime. A API também valida com Zod, mas o serviço
  * é a fronteira de domínio: um chamador interno não deve conseguir levar um
  * valor inválido ao provider nem persistir um plano incompleto.
+ *
+ * Regras de excedente (overage):
+ * - overageAllowed = false: maxOverageUnits deve ser 0 (não null, não positivo).
+ * - overageAllowed = true: maxOverageUnits pode ser 0, positivo ou null
+ *   (sem teto comercial quantitativo).
+ * - Quando overageAllowed = true, overagePriceMicros deve ser válido
+ *   (não negativo, precisão de centavos).
  */
 export const normalizePlanFeatures = (features: PlanFeatures): PlanFeatures => {
   if (!CURRENCIES.includes(features.currency)) {
@@ -130,6 +137,38 @@ export const normalizePlanFeatures = (features: PlanFeatures): PlanFeatures => {
     throw new BillingError('validation', 'features deve ser uma lista de textos não vazios')
   }
 
+  // Valida overageAllowed (booleano obrigatório).
+  if (typeof features.overageAllowed !== 'boolean') {
+    throw new BillingError('validation', 'overageAllowed deve ser um booleano')
+  }
+
+  // Valida maxOverageUnits: inteiro não negativo ou null.
+  if (features.maxOverageUnits !== null && features.maxOverageUnits !== undefined) {
+    if (!Number.isInteger(features.maxOverageUnits) || features.maxOverageUnits < 0) {
+      throw new BillingError('validation', 'maxOverageUnits deve ser um inteiro não negativo ou null')
+    }
+  }
+
+  // Regras cruzadas de excedente.
+  if (!features.overageAllowed) {
+    // Excedente desabilitado: maxOverageUnits deve ser exatamente 0.
+    if (features.maxOverageUnits === null || features.maxOverageUnits === undefined) {
+      throw new BillingError(
+        'validation',
+        'Quando overageAllowed é false, maxOverageUnits deve ser 0 (não pode ser null)',
+      )
+    }
+    if (features.maxOverageUnits > 0) {
+      throw new BillingError(
+        'validation',
+        'Quando overageAllowed é false, maxOverageUnits deve ser 0 (não pode ser positivo)',
+      )
+    }
+  }
+
+  // Quando excedente está habilitado, o preço unitário já foi validado
+  // por normalizePlanPriceMicros (não negativo, precisão de centavos).
+
   return {
     currency: features.currency,
     validationsIncluded: features.validationsIncluded,
@@ -137,6 +176,8 @@ export const normalizePlanFeatures = (features: PlanFeatures): PlanFeatures => {
     debitMode: features.debitMode,
     ...(features.trialDays !== undefined ? { trialDays: features.trialDays } : {}),
     features: features.features.map((feature) => feature.trim()),
+    overageAllowed: features.overageAllowed,
+    maxOverageUnits: features.maxOverageUnits ?? null,
   }
 }
 
@@ -237,6 +278,8 @@ export class BillingPlanService {
           monthlyPriceMicros,
           includedValidations: features.validationsIncluded,
           pricePerValidationMicros: features.overagePriceMicros,
+          overageAllowed: features.overageAllowed,
+          maxOverageUnits: features.maxOverageUnits,
           status: 'active',
           isActive: true,
           createdByAdminId: input.createdByAdminId,
@@ -378,6 +421,8 @@ export class BillingPlanService {
             currency: features.currency,
             includedValidations: features.validationsIncluded,
             pricePerValidationMicros: features.overagePriceMicros,
+            overageAllowed: features.overageAllowed,
+            maxOverageUnits: features.maxOverageUnits,
             trialPeriodDays: features.trialDays ?? 0,
           }
         : {}),

@@ -53,6 +53,12 @@ export const assignmentEndReasonEnum = pgEnum('assignment_end_reason', [
  *
  * Não contém IDs do provider nem interpreta a unidade de cobrança do ADR-0044.
  * A versão permite evoluir o contrato sem reescrever o histórico.
+ *
+ * @deprecated Use CommercialPlanSnapshotV2. Mantida para leitura de
+ * snapshots históricos armazenados antes da inclusão dos campos de uso
+ * excedente (overageAllowed / maxOverageUnits). Snapshots V1 não possuem
+ * esses campos e devem ser interpretados de forma conservadora:
+ * overageAllowed = false, maxOverageUnits = 0.
  */
 export interface CommercialPlanSnapshotV1 {
   readonly version: 1
@@ -89,7 +95,97 @@ export interface CommercialPlanSnapshotV1 {
   }[]
 }
 
-export type CommercialPlanSnapshot = CommercialPlanSnapshotV1
+/**
+ * Fotografia comercial versão 2, acrescida das condições de uso excedente.
+ *
+ * Inclui os campos de overageAllowed e maxOverageUnits, que permitem
+ * interpretar as condições comerciais de excedente de uma atribuição.
+ */
+export interface CommercialPlanSnapshotV2 {
+  readonly version: 2
+  readonly planName: string
+  readonly planSlug: string
+  readonly billingModel: string
+  readonly currency: string
+  /** Preço de catálogo no momento da atribuição. */
+  readonly planMonthlyPriceMicros: number
+  /** Price do provider congelado na atribuição, quando registrado. */
+  readonly providerPriceId?: string | null
+  /** Preço efetivamente atribuído (catálogo ou negociado, quando houver). */
+  readonly agreedPriceMicros: number
+  readonly includedValidations: number
+  readonly includedCredentials: number
+  readonly pricePerValidationMicros: number
+  readonly pricePerCredentialMicros: number
+  readonly maxValidationsPerMonth: number | null
+  readonly maxCredentialsPerMonth: number | null
+  readonly maxApiKeys: number | null
+  readonly maxWebhooks: number | null
+  /** Se o plano permite comercialmente uso excedente de validações. */
+  readonly overageAllowed: boolean
+  /** Teto máximo de unidades excedentes adicionais por ciclo. Null = sem teto quantitativo. */
+  readonly maxOverageUnits: number | null
+  readonly features: Record<string, unknown>
+  readonly interval: string
+  readonly intervalCount: number
+  readonly trialPeriodDays: number | null
+  readonly services: readonly {
+    readonly serviceId: string
+    readonly name: string
+    readonly slug: string
+    readonly enabled: boolean
+    readonly includedQuantity: number | null
+    readonly maxUsage: number | null
+    readonly config: Record<string, unknown>
+  }[]
+}
+
+export type CommercialPlanSnapshot = CommercialPlanSnapshotV2
+
+/**
+ * Normaliza um snapshot comercial (V1 ou V2) para o tipo V2, aplicando
+ * valores conservadores quando os campos de uso excedente estão ausentes.
+ *
+ * Snapshots V1 históricos não contêm overageAllowed nem maxOverageUnits.
+ * Nessas condições, a interpretação conservadora é:
+ *   overageAllowed = false
+ *   maxOverageUnits = 0
+ *
+ * Nunca interpretamos a ausência desses campos como autorização para uso
+ * excedente.
+ */
+export const normalizeCommercialSnapshot = (
+  snapshot: CommercialPlanSnapshotV1 | CommercialPlanSnapshotV2,
+): CommercialPlanSnapshotV2 => {
+  if (snapshot.version === 2) {
+    return snapshot
+  }
+  return {
+    version: 2,
+    planName: snapshot.planName,
+    planSlug: snapshot.planSlug,
+    billingModel: snapshot.billingModel,
+    currency: snapshot.currency,
+    planMonthlyPriceMicros: snapshot.planMonthlyPriceMicros,
+    providerPriceId: snapshot.providerPriceId,
+    agreedPriceMicros: snapshot.agreedPriceMicros,
+    includedValidations: snapshot.includedValidations,
+    includedCredentials: snapshot.includedCredentials,
+    pricePerValidationMicros: snapshot.pricePerValidationMicros,
+    pricePerCredentialMicros: snapshot.pricePerCredentialMicros,
+    maxValidationsPerMonth: snapshot.maxValidationsPerMonth,
+    maxCredentialsPerMonth: snapshot.maxCredentialsPerMonth,
+    maxApiKeys: snapshot.maxApiKeys,
+    maxWebhooks: snapshot.maxWebhooks,
+    overageAllowed: false,
+    maxOverageUnits: 0,
+    features: snapshot.features,
+    interval: snapshot.interval,
+    intervalCount: snapshot.intervalCount,
+    trialPeriodDays: snapshot.trialPeriodDays,
+    services: snapshot.services,
+  }
+}
 
 export const tenantPlanAssignment = pgTable(
   'tenant_plan_assignment',

@@ -248,7 +248,7 @@ describe('Tenant plan assignment API e domínio', () => {
     expect(assignment.plan.id).toBe(PLAN_PRO)
     expect(assignment.createdByAdmin).toMatchObject({ id: adminUserId, name: 'Admin Assignment' })
     expect(assignment.commercialSnapshot).toMatchObject({
-      version: 1,
+      version: 2,
       planName: 'Plano Pro',
       planMonthlyPriceMicros: 149_900_000,
       agreedPriceMicros: 149_900_000,
@@ -449,7 +449,7 @@ describe('Tenant plan assignment API e domínio', () => {
         tenantId,
         planId: PLAN_BASIC,
         agreedPriceMicros: 1,
-        commercialSnapshot: { version: 1 } as t.CommercialPlanSnapshot,
+        commercialSnapshot: { version: 1 } as unknown as t.CommercialPlanSnapshot,
       }),
     ).rejects.toThrow()
     await expect(
@@ -457,7 +457,7 @@ describe('Tenant plan assignment API e domínio', () => {
         tenantId: randomUUID(),
         planId: PLAN_PRO,
         agreedPriceMicros: 1,
-        commercialSnapshot: { version: 1 } as t.CommercialPlanSnapshot,
+        commercialSnapshot: { version: 1 } as unknown as t.CommercialPlanSnapshot,
       }),
     ).rejects.toThrow()
     await expect(
@@ -465,7 +465,7 @@ describe('Tenant plan assignment API e domínio', () => {
         tenantId,
         planId: randomUUID(),
         agreedPriceMicros: 1,
-        commercialSnapshot: { version: 1 } as t.CommercialPlanSnapshot,
+        commercialSnapshot: { version: 1 } as unknown as t.CommercialPlanSnapshot,
       }),
     ).rejects.toThrow()
     await expect(
@@ -474,7 +474,7 @@ describe('Tenant plan assignment API e domínio', () => {
         planId: PLAN_PRO,
         agreedPriceMicros: 1,
         createdByAdminId: randomUUID(),
-        commercialSnapshot: { version: 1 } as t.CommercialPlanSnapshot,
+        commercialSnapshot: { version: 1 } as unknown as t.CommercialPlanSnapshot,
       }),
     ).rejects.toThrow()
   })
@@ -503,7 +503,7 @@ describe('Tenant plan assignment API e domínio', () => {
       endedAt: new Date('2026-02-01T00:00:00Z'),
       endReason: 'admin_override',
       agreedPriceMicros: 123_000_000,
-      commercialSnapshot: { version: 1 } as t.CommercialPlanSnapshot,
+      commercialSnapshot: { version: 1 } as unknown as t.CommercialPlanSnapshot,
     })
     await insertSubscription(historical, 'active')
     const historicalCanceled = await createTenant('Backfill histórico somente cancelado')
@@ -514,7 +514,7 @@ describe('Tenant plan assignment API e domínio', () => {
       endedAt: new Date('2026-02-01T00:00:00Z'),
       endReason: 'admin_override',
       agreedPriceMicros: 123_000_000,
-      commercialSnapshot: { version: 1 } as t.CommercialPlanSnapshot,
+      commercialSnapshot: { version: 1 } as unknown as t.CommercialPlanSnapshot,
     })
     await insertSubscription(historicalCanceled, 'canceled')
 
@@ -529,7 +529,7 @@ describe('Tenant plan assignment API e domínio', () => {
       providerSyncStatus: 'synced',
       agreedPriceMicros: 123_000_000,
     })
-    expect(migrated[0]!.commercialSnapshot).toMatchObject({ version: 1, planName: 'Plano Pro' })
+    expect(migrated[0]!.commercialSnapshot).toMatchObject({ version: 2, planName: 'Plano Pro' })
     for (const tenantId of [multiple, incomplete, effectiveAndIncomplete, canceled, expired, historical]) {
       expect(await activeAssignments(tenantId)).toHaveLength(0)
     }

@@ -75,6 +75,10 @@ export interface PlanFeatures {
   readonly currency: Currency
   readonly trialDays?: number
   readonly features: readonly string[]
+  /** Se o plano permite comercialmente uso excedente de validações. */
+  readonly overageAllowed: boolean
+  /** Teto máximo de unidades excedentes adicionais por ciclo. Null = sem teto quantitativo. */
+  readonly maxOverageUnits: number | null
 }
 
 export interface PlanPricing {

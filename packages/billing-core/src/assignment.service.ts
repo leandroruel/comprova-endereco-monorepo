@@ -157,7 +157,7 @@ const buildCommercialSnapshot = async (
     .orderBy(t.catalogService.name, t.catalogService.id)
 
   return {
-    version: 1,
+    version: 2,
     planName: plan.name,
     planSlug: plan.slug,
     billingModel: plan.billingModel,
@@ -173,6 +173,8 @@ const buildCommercialSnapshot = async (
     maxCredentialsPerMonth: plan.maxCredentialsPerMonth,
     maxApiKeys: plan.maxApiKeys,
     maxWebhooks: plan.maxWebhooks,
+    overageAllowed: plan.overageAllowed,
+    maxOverageUnits: plan.maxOverageUnits,
     features: asRecord(plan.features),
     interval: plan.interval,
     intervalCount: plan.intervalCount,

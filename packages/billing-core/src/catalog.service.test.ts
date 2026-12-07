@@ -87,6 +87,8 @@ const basePlanInput = {
     overagePriceMicros: 20_000,
     debitMode: 'grace' as const,
     features: [],
+    overageAllowed: false,
+    maxOverageUnits: 0,
   },
 }
 
