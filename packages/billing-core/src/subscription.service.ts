@@ -649,19 +649,32 @@ export class SubscriptionService {
     const db = tx ?? this.db
     const sub = await this.getSubscriptionOrThrow(subscriptionId, db)
 
+    // Chamada externa ao provider fora da transação de escrita local.
     const subId = sub.providerSubscriptionId ?? ''
     if (subId) {
       await this.providerRegistry.get(sub.providerName).cancelSubscription(subId, false)
     }
 
-    await db
-      .update(t.tenantSubscription)
-      .set({
-        status: 'canceled',
-        canceledAt: new Date(),
-        cancelAtPeriodEnd: false,
-      })
-      .where(eq(t.tenantSubscription.id, subscriptionId))
+    // Atualiza a assinatura e encerra o período ativo na mesma transação:
+    // não deixa uma assinatura cancelada com período vigente enquanto o
+    // webhook de cancelamento não chega.
+    const applyCancellation = async (dbx: Db | DbTx) => {
+      await dbx
+        .update(t.tenantSubscription)
+        .set({
+          status: 'canceled',
+          canceledAt: new Date(),
+          cancelAtPeriodEnd: false,
+        })
+        .where(eq(t.tenantSubscription.id, subscriptionId))
+      await this.completeActiveBillingPeriods(dbx, sub.tenantId, subscriptionId)
+    }
+
+    if (tx) {
+      await applyCancellation(tx)
+    } else {
+      await withTenant(this.db, sub.tenantId, applyCancellation)
+    }
   }
 
   /**
@@ -1286,6 +1299,9 @@ export class SubscriptionService {
     expectedUpdatedAt?: Date,
   ): Promise<boolean> {
     if (!providerSub) {
+      // A assinatura não existe mais no provider: é um snapshot terminal.
+      // Encerra o ciclo ativo na mesma escrita para não deixar uma assinatura
+      // cancelada com período vigente.
       const canceledResult = await db
         .update(t.tenantSubscription)
         .set({ status: 'canceled', canceledAt: new Date() })
@@ -1297,7 +1313,11 @@ export class SubscriptionService {
               : undefined,
           ),
         )
-        .returning({ id: t.tenantSubscription.id })
+        .returning({ id: t.tenantSubscription.id, tenantId: t.tenantSubscription.tenantId })
+      const canceled = canceledResult[0]
+      if (canceled) {
+        await this.completeActiveBillingPeriods(db, canceled.tenantId, canceled.id)
+      }
       return canceledResult.length > 0
     }
 
@@ -1347,10 +1367,16 @@ export class SubscriptionService {
       const [updatedRow] = updated
       const tenantId = updatedRow!.tenantId
       const localSubscriptionId = updatedRow!.id
-      const newStart = providerSub.currentPeriodStart
-      const newEnd = providerSub.currentPeriodEnd
-      if (newStart && newEnd) {
-        await this.syncBillingPeriodOnRenewal(db, tenantId, localSubscriptionId, newStart, newEnd)
+      if (syncStatus === 'canceled' || syncStatus === 'incomplete_expired') {
+        // Snapshot terminal: encerra o ciclo vigente e NÃO cria um novo
+        // período, mesmo que o provider informe datas de ciclo.
+        await this.completeActiveBillingPeriods(db, tenantId, localSubscriptionId)
+      } else {
+        const newStart = providerSub.currentPeriodStart
+        const newEnd = providerSub.currentPeriodEnd
+        if (newStart && newEnd) {
+          await this.syncBillingPeriodOnRenewal(db, tenantId, localSubscriptionId, newStart, newEnd)
+        }
       }
     }
     return updated.length > 0
@@ -1417,6 +1443,27 @@ export class SubscriptionService {
     })
   }
 
+  /**
+   * Encerra os períodos ativos de uma assinatura. Idempotente: o filtro
+   * `status = 'active'` faz chamadas repetidas não alterarem nada.
+   */
+  private async completeActiveBillingPeriods(
+    db: Db | DbTx,
+    tenantId: string,
+    subscriptionId: string,
+  ): Promise<void> {
+    await db
+      .update(t.tenantBillingPeriod)
+      .set({ status: 'completed', updatedAt: sql`now()` })
+      .where(
+        and(
+          eq(t.tenantBillingPeriod.tenantId, tenantId),
+          eq(t.tenantBillingPeriod.subscriptionId, subscriptionId),
+          eq(t.tenantBillingPeriod.status, 'active'),
+        ),
+      )
+  }
+
   private async handleSubscriptionCanceled(providerSubscriptionId: string, db: Db | DbTx): Promise<void> {
     // Busca o tenantId e subscriptionId para encerrar o período ativo
     const [sub] = await db
@@ -1439,16 +1486,7 @@ export class SubscriptionService {
       .where(eq(t.tenantSubscription.providerSubscriptionId, providerSubscriptionId))
 
     if (sub) {
-      await db
-        .update(t.tenantBillingPeriod)
-        .set({ status: 'completed', updatedAt: sql`now()` })
-        .where(
-          and(
-            eq(t.tenantBillingPeriod.tenantId, sub.tenantId),
-            eq(t.tenantBillingPeriod.subscriptionId, sub.id),
-            eq(t.tenantBillingPeriod.status, 'active'),
-          ),
-        )
+      await this.completeActiveBillingPeriods(db, sub.tenantId, sub.id)
     }
   }
 

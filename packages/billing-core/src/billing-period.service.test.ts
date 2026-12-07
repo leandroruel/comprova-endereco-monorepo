@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it } from 'vitest'
-import { createDbPool, runMigrations, withTenant } from '@comprova/db'
+import { afterAll, beforeEach, describe, expect, it } from 'vitest'
+import { createDbPool, findBillingPeriodAt, runMigrations, withTenant } from '@comprova/db'
 import * as t from '@comprova/db'
 import { startTestDb, TEST_APP_DB_PASSWORD } from '@comprova/testing'
 import {
@@ -27,6 +27,14 @@ beforeEach(async () => {
   await adminPool.db.delete(t.tenantSubscription)
   await adminPool.db.delete(t.billingPlan)
   await adminPool.db.delete(t.tenant)
+})
+
+afterAll(async () => {
+  try {
+    await adminPool.end()
+  } finally {
+    await db.stop()
+  }
 })
 
 const createTenant = async (name = 'Test Tenant') => {
@@ -415,5 +423,59 @@ describe('tenant_billing_period service', () => {
       getActiveBillingPeriod(tenantId, new Date('2027-01-15T00:00:00Z'), tx),
     )
     expect(active).toBeNull()
+  })
+
+  it('getOrCreateBillingPeriod rejeita período encerrado em vez de devolvê-lo como vigente', async () => {
+    const tenantId = await createTenant()
+    const subscriptionId = randomUUID()
+    await createSubscription(tenantId, subscriptionId)
+
+    const period = await withTenant(adminPool.db, tenantId, (tx) =>
+      createBillingPeriod(tx, {
+        tenantId,
+        subscriptionId,
+        periodStart: JAN_START,
+        periodEnd: JAN_END,
+      }),
+    )
+    await withTenant(adminPool.db, tenantId, (tx) => completeBillingPeriod(tx, period.id))
+
+    await expect(
+      withTenant(adminPool.db, tenantId, (tx) =>
+        getOrCreateBillingPeriod(tx, {
+          tenantId,
+          subscriptionId,
+          periodStart: JAN_START,
+          periodEnd: JAN_END,
+        }),
+      ),
+    ).rejects.toMatchObject({ kind: 'conflict' })
+  })
+
+  it('findBillingPeriodAt encontra período completed e ignora canceled', async () => {
+    const tenantId = await createTenant()
+    const subscriptionId = randomUUID()
+    await createSubscription(tenantId, subscriptionId)
+
+    const period = await withTenant(adminPool.db, tenantId, (tx) =>
+      createBillingPeriod(tx, {
+        tenantId,
+        subscriptionId,
+        periodStart: JAN_START,
+        periodEnd: JAN_END,
+      }),
+    )
+
+    await withTenant(adminPool.db, tenantId, (tx) => completeBillingPeriod(tx, period.id))
+    const completed = await withTenant(adminPool.db, tenantId, (tx) =>
+      findBillingPeriodAt(tx, tenantId, new Date('2027-01-15T00:00:00Z')),
+    )
+    expect(completed?.id).toBe(period.id)
+
+    await withTenant(adminPool.db, tenantId, (tx) => cancelBillingPeriod(tx, period.id))
+    const canceled = await withTenant(adminPool.db, tenantId, (tx) =>
+      findBillingPeriodAt(tx, tenantId, new Date('2027-01-15T00:00:00Z')),
+    )
+    expect(canceled).toBeNull()
   })
 })

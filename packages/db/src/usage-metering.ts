@@ -2,7 +2,7 @@ import { and, eq, gte, lt, sql } from 'drizzle-orm'
 import { randomUUID } from 'node:crypto'
 import type { DbTx } from './client.js'
 import * as t from './schemas/index.js'
-import { findActiveBillingPeriod } from './billing-periods.js'
+import { findBillingPeriodAt } from './billing-periods.js'
 
 /** Erro lançado quando a cota hard do tenant está atingida. */
 export class QuotaExceededError extends Error {
@@ -201,7 +201,10 @@ export const recordUsageEventInTx = async (
       )
       const rawNow = clock!.now
       const now = rawNow instanceof Date ? rawNow : new Date(rawNow)
-      const period = await findActiveBillingPeriod(tx, tenantId, now)
+      // `findBillingPeriodAt` aceita períodos já encerrados: uma renovação
+      // concorrente pode completar o ciclo entre o início da transação e esta
+      // consulta, e o evento (ocorrido no ciclo antigo) ainda pertence a ele.
+      const period = await findBillingPeriodAt(tx, tenantId, now)
       billingPeriodId = period?.id ?? null
 
       const tenantRow = await tx

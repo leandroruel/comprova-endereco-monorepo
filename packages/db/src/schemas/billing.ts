@@ -331,6 +331,9 @@ export const tenantBillingPeriod = pgTable(
       columns: [t.subscriptionId, t.tenantId],
       foreignColumns: [tenantSubscription.id, tenantSubscription.tenantId],
     }).onDelete('cascade'),
+    // Alvo da FK composta de usage_event: garante que o evento e o período
+    // pertençam ao mesmo tenant.
+    unique('uq_tenant_billing_period_id_tenant').on(t.id, t.tenantId),
     unique('uq_tenant_billing_period_subscription_period').on(t.tenantId, t.subscriptionId, t.periodStart),
     index('idx_tenant_billing_period_tenant').on(t.tenantId),
     index('idx_tenant_billing_period_subscription').on(t.subscriptionId),

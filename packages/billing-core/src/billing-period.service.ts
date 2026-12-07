@@ -47,8 +47,10 @@ export class NoBillingPeriodError extends BillingError {
 /**
  * Cria um período de cobrança para uma assinatura.
  *
- * Não cria períodos duplicados: se já existe um período com o mesmo
- * (tenant_id, subscription_id, period_start), retorna o existente.
+ * Não cria períodos duplicados: se já existe um período ATIVO com o mesmo
+ * (tenant_id, subscription_id, period_start), retorna o existente. Se o
+ * período existente estiver encerrado (`completed`/`canceled`), lança conflito
+ * em vez de devolvê-lo como se fosse o ciclo corrente.
  *
  * @param tx Transação já com contexto de tenant (via withTenant).
  */
@@ -103,6 +105,14 @@ export const createBillingPeriod = async (
 
   if (!existing) {
     throw new BillingError('validation', 'Não foi possível criar nem encontrar o período de cobrança')
+  }
+  // Um período encerrado com a mesma chave não é o ciclo corrente. Devolvê-lo
+  // faria o chamador tratar um ciclo fechado como vigente; sinaliza conflito.
+  if (existing.status !== 'active') {
+    throw new BillingError(
+      'conflict',
+      `Período de cobrança já existe com status '${existing.status}' para a assinatura ${subscriptionId}`,
+    )
   }
   return existing as t.TenantBillingPeriod
 }

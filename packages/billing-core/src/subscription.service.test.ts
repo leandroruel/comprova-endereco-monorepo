@@ -392,6 +392,42 @@ describe('sincronização de período de cobrança', () => {
     expect(periods).toHaveLength(1)
     expect(periods[0]).toMatchObject({ periodStart: PERIOD_START, status: 'completed' })
   })
+
+  it('snapshot terminal do provider encerra o período e não cria novo ciclo', async () => {
+    provider.subscription = makeProviderSubscription({
+      status: 'canceled',
+      currentPeriodStart: NEXT_START,
+      currentPeriodEnd: NEXT_END,
+    })
+
+    await handleSubscriptionEvent('evt_terminal_canceled')
+
+    const periods = await getBillingPeriods()
+    expect(periods).toHaveLength(1)
+    expect(periods[0]).toMatchObject({ periodStart: PERIOD_START, status: 'completed' })
+    expect((await getLocalSubscription()).status).toBe('canceled')
+  })
+
+  it('assinatura ausente no provider encerra o período ativo', async () => {
+    provider.subscription = null as unknown as ProviderSubscription
+
+    await handleSubscriptionEvent('evt_missing_provider')
+
+    const periods = await getBillingPeriods()
+    expect(periods).toHaveLength(1)
+    expect(periods[0]).toMatchObject({ periodStart: PERIOD_START, status: 'completed' })
+    expect((await getLocalSubscription()).status).toBe('canceled')
+  })
+
+  it('cancelSubscriptionNow encerra o período na mesma operação', async () => {
+    await withTenant(appPool.db, TENANT_ID, (tx) => service.cancelSubscriptionNow(SUBSCRIPTION_ID, tx))
+
+    const local = await getLocalSubscription()
+    expect(local.status).toBe('canceled')
+    const periods = await getBillingPeriods()
+    expect(periods).toHaveLength(1)
+    expect(periods[0]).toMatchObject({ periodStart: PERIOD_START, status: 'completed' })
+  })
 })
 
 describe('subscriptions pausadas', () => {
