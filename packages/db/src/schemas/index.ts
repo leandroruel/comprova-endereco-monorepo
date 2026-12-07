@@ -36,12 +36,22 @@ import {
   payment,
   providerWebhookEvent,
   tenantBillingPeriod,
+  tenantBillingSettings,
 } from './billing.js'
-export { billingPlan, tenantSubscription, invoice, payment, providerWebhookEvent, tenantBillingPeriod }
+export {
+  billingPlan,
+  tenantSubscription,
+  invoice,
+  payment,
+  providerWebhookEvent,
+  tenantBillingPeriod,
+  tenantBillingSettings,
+}
 import { billingPlanService, catalogService } from './catalog.js'
 export { billingPlanService, catalogService }
 import { tenantPlanAssignment, tenantBillingOperation } from './assignment.js'
 export { tenantPlanAssignment, tenantBillingOperation, assignmentStatus } from './assignment.js'
+export { normalizeCommercialSnapshot } from './assignment.js'
 export type {
   TenantPlanAssignment,
   NewTenantPlanAssignment,
@@ -70,6 +80,8 @@ export type {
   NewTenantSubscription,
   TenantBillingPeriod,
   NewTenantBillingPeriod,
+  TenantBillingSettings,
+  NewTenantBillingSettings,
   Invoice,
   NewInvoice,
   Payment,
@@ -189,6 +201,8 @@ export const schema = {
   payment,
   providerWebhookEvent,
   tenantBillingPeriod,
+  // Configurações de uso excedente por tenant (migration 0108)
+  tenantBillingSettings,
   // Catálogo comercial (migration 0097)
   catalogService,
   billingPlanService,

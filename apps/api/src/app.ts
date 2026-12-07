@@ -69,6 +69,7 @@ import { registerBillingRoutes } from './modules/billing/billing.routes.js'
 import { registerVerifierBillingRoutes } from './modules/billing/verifier-billing.routes.js'
 import { registerBillingPlanRoutes } from './modules/billing/billing-plan.routes.js'
 import { registerCatalogRoutes } from './modules/billing/catalog.routes.js'
+import { registerOverageSettingsRoutes } from './modules/billing/overage-settings.routes.js'
 import { registerDebugNf3eQrCodeRoute } from './modules/debug/nf3e-qrcode.js'
 import { registerMeRoute } from './modules/me/me.route.js'
 import { registerOrganizationsRoutes } from './modules/organizations/organizations.routes.js'
@@ -555,6 +556,11 @@ export const buildApp = async (deps: AppDeps): Promise<FastifyInstance> => {
           ...(notifications !== undefined ? { notifications } : {}),
         })
         registerBillingPlanRoutes(v1, {
+          db: deps.db,
+          providerRegistry: deps.providerRegistry,
+          termsVersion,
+        })
+        registerOverageSettingsRoutes(v1, {
           db: deps.db,
           providerRegistry: deps.providerRegistry,
           termsVersion,

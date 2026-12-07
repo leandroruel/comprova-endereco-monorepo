@@ -21,7 +21,7 @@ import {
   pgEnum,
 } from 'drizzle-orm/pg-core'
 import { tenant } from './tenancy.js'
-import { adminAuthUser } from './auth.js'
+import { adminAuthUser, verifierAuthUser } from './auth.js'
 
 // ============================================================================
 // Enums
@@ -352,3 +352,32 @@ export const tenantBillingPeriod = pgTable(
 
 export type TenantBillingPeriod = typeof tenantBillingPeriod.$inferSelect
 export type NewTenantBillingPeriod = typeof tenantBillingPeriod.$inferInsert
+
+// ============================================================================
+// tenant_billing_settings — Configurações de uso excedente por tenant
+// ============================================================================
+// Criada pela migration 0108. Uma linha por tenant, com constraint de
+// consistência que impede estados contraditórios (ex.: excedente habilitado
+// com tipo ilimitado e adicional preenchido).
+
+export const tenantBillingSettings = pgTable(
+  'tenant_billing_settings',
+  {
+    tenantId: uuid('tenant_id')
+      .primaryKey()
+      .references(() => tenant.tenantId, { onDelete: 'cascade' }),
+    overageEnabled: boolean('overage_enabled').notNull().default(false),
+    overageLimitType: text('overage_limit_type')
+      .notNull()
+      .default('limited')
+      .$type<'limited' | 'unlimited'>(),
+    overageLimitAdditional: integer('overage_limit_additional'),
+    updatedBy: text('updated_by').references(() => verifierAuthUser.id),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('idx_tenant_billing_settings_updated_by').on(t.updatedBy)],
+)
+
+export type TenantBillingSettings = typeof tenantBillingSettings.$inferSelect
+export type NewTenantBillingSettings = typeof tenantBillingSettings.$inferInsert
