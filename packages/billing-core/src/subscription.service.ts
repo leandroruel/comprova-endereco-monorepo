@@ -19,6 +19,7 @@ import {
   PlanAssignmentError,
   PlanMismatchError,
 } from './assignment.service.js'
+import { createBillingPeriod } from './billing-period.service.js'
 import { BillingError } from './errors.js'
 import type { SubscriptionNotificationHooks } from './notification-hooks.js'
 import { randomUUID } from 'node:crypto'
@@ -465,6 +466,12 @@ export class SubscriptionService {
             updatedAt: sql`now()`,
           })
           .where(eq(t.tenantBillingOperation.operationId, operation.operationId))
+        await createBillingPeriod(tx, {
+          tenantId: input.tenantId,
+          subscriptionId: created.id,
+          periodStart: subscription.currentPeriodStart ?? now,
+          periodEnd,
+        })
         if (created.status === 'active' || created.status === 'trialing') {
           await this.emitNotification(async () => {
             await this.notifications?.onSubscriptionActivated?.({
@@ -1275,11 +1282,11 @@ export class SubscriptionService {
   private async persistProviderSubscription(
     providerSubscriptionId: string,
     providerSub: Awaited<ReturnType<BillingProvider['getSubscription']>>,
-    db: Db | DbTx,
+    db: DbTx,
     expectedUpdatedAt?: Date,
   ): Promise<boolean> {
     if (!providerSub) {
-      const updated = await db
+      const canceledResult = await db
         .update(t.tenantSubscription)
         .set({ status: 'canceled', canceledAt: new Date() })
         .where(
@@ -1291,7 +1298,7 @@ export class SubscriptionService {
           ),
         )
         .returning({ id: t.tenantSubscription.id })
-      return updated.length > 0
+      return canceledResult.length > 0
     }
 
     // A pausa de cobrança só colapsa o status local quando o ciclo de vida
@@ -1331,11 +1338,96 @@ export class SubscriptionService {
             : undefined,
         ),
       )
-      .returning({ id: t.tenantSubscription.id })
+      .returning({ id: t.tenantSubscription.id, tenantId: t.tenantSubscription.tenantId })
+
+    // Sincroniza o período de cobrança quando o Stripe renova o ciclo.
+    // A FK de tenant_billing_period aponta para a PK local (UUID) da
+    // assinatura, não para o identificador do provider.
+    if (updated.length > 0) {
+      const [updatedRow] = updated
+      const tenantId = updatedRow!.tenantId
+      const localSubscriptionId = updatedRow!.id
+      const newStart = providerSub.currentPeriodStart
+      const newEnd = providerSub.currentPeriodEnd
+      if (newStart && newEnd) {
+        await this.syncBillingPeriodOnRenewal(db, tenantId, localSubscriptionId, newStart, newEnd)
+      }
+    }
     return updated.length > 0
   }
 
+  /**
+   * Quando o Stripe renova o ciclo de cobrança (novo current_period_start /
+   * current_period_end), encerra o período anterior e cria um novo.
+   * Não cria períodos duplicados nem retrocede para períodos anteriores.
+   */
+  private async syncBillingPeriodOnRenewal(
+    tx: DbTx,
+    tenantId: string,
+    subscriptionId: string,
+    newPeriodStart: Date | null | undefined,
+    newPeriodEnd: Date | null | undefined,
+  ): Promise<void> {
+    if (!newPeriodStart || !newPeriodEnd) return
+
+    // Busca o período mais recente desta assinatura (qualquer status). Comparar
+    // com ele — e não apenas com o período ativo — protege contra webhooks fora
+    // de ordem: uma renovação antiga que chega depois não pode retroceder o
+    // ciclo já persistido.
+    const [latestPeriod] = await tx
+      .select()
+      .from(t.tenantBillingPeriod)
+      .where(
+        and(
+          eq(t.tenantBillingPeriod.tenantId, tenantId),
+          eq(t.tenantBillingPeriod.subscriptionId, subscriptionId),
+        ),
+      )
+      .orderBy(desc(t.tenantBillingPeriod.periodStart))
+      .limit(1)
+
+    if (latestPeriod) {
+      // Mesmo intervalo já persistido: nada a fazer (idempotência).
+      if (
+        latestPeriod.periodStart.getTime() === newPeriodStart.getTime() &&
+        latestPeriod.periodEnd.getTime() === newPeriodEnd.getTime()
+      ) {
+        return
+      }
+      // Renovação anterior à já registrada: evento fora de ordem, ignorado.
+      if (newPeriodStart.getTime() <= latestPeriod.periodStart.getTime()) {
+        return
+      }
+    }
+
+    // Encerra o período ativo atual (se existir) antes de abrir o novo ciclo.
+    if (latestPeriod?.status === 'active') {
+      await tx
+        .update(t.tenantBillingPeriod)
+        .set({ status: 'completed', updatedAt: sql`now()` })
+        .where(and(eq(t.tenantBillingPeriod.id, latestPeriod.id), eq(t.tenantBillingPeriod.status, 'active')))
+    }
+
+    // Cria o novo período
+    await createBillingPeriod(tx, {
+      tenantId,
+      subscriptionId,
+      periodStart: newPeriodStart,
+      periodEnd: newPeriodEnd,
+    })
+  }
+
   private async handleSubscriptionCanceled(providerSubscriptionId: string, db: Db | DbTx): Promise<void> {
+    // Busca o tenantId e subscriptionId para encerrar o período ativo
+    const [sub] = await db
+      .select({
+        id: t.tenantSubscription.id,
+        tenantId: t.tenantSubscription.tenantId,
+      })
+      .from(t.tenantSubscription)
+      .where(eq(t.tenantSubscription.providerSubscriptionId, providerSubscriptionId))
+      .limit(1)
+
     await db
       .update(t.tenantSubscription)
       .set({
@@ -1345,6 +1437,19 @@ export class SubscriptionService {
         pausedAt: null,
       })
       .where(eq(t.tenantSubscription.providerSubscriptionId, providerSubscriptionId))
+
+    if (sub) {
+      await db
+        .update(t.tenantBillingPeriod)
+        .set({ status: 'completed', updatedAt: sql`now()` })
+        .where(
+          and(
+            eq(t.tenantBillingPeriod.tenantId, sub.tenantId),
+            eq(t.tenantBillingPeriod.subscriptionId, sub.id),
+            eq(t.tenantBillingPeriod.status, 'active'),
+          ),
+        )
+    }
   }
 
   /**
