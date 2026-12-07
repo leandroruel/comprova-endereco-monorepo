@@ -91,6 +91,14 @@ const normalizeLimitType = (value: string): OverageLimitType =>
  * concedem elegibilidade.
  */
 export const readCommercialConditions = (snapshotValue: unknown): CommercialConditions | null => {
+  if (typeof snapshotValue !== 'object' || snapshotValue === null || Array.isArray(snapshotValue)) {
+    return null
+  }
+  const version = (snapshotValue as { version?: unknown }).version
+  if (version !== 1 && version !== 2) {
+    return null
+  }
+
   try {
     const snapshot = normalizeCommercialSnapshot(snapshotValue as t.CommercialPlanSnapshot)
     if (
@@ -161,7 +169,12 @@ export const resolveEffectiveSettings = (
         : previous.overageLimitType === 'limited'
           ? previous.overageLimitAdditional
           : null
-    if (additional === null || !Number.isInteger(additional) || additional <= 0) {
+    if (
+      additional === null ||
+      !Number.isSafeInteger(additional) ||
+      additional <= 0 ||
+      additional > 2_147_483_647
+    ) {
       throw new OverageSettingsError(
         'OVERAGE_LIMIT_INVALID',
         'Para o tipo limitado, o limite adicional deve ser um inteiro positivo',

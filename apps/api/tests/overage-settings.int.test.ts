@@ -520,6 +520,16 @@ describe('Configurações de uso excedente por organização', () => {
       expect(res.statusCode).toBe(400)
     })
 
+    it('rejeita limite adicional fora do range do PostgreSQL (400)', async () => {
+      const { ownerOrigin } = await createTenantWithPlan(PLAN_UNLIMITED)
+      const res = await inject('PATCH', overageSettingsPath, ownerOrigin, {
+        overageEnabled: true,
+        overageLimitType: 'limited',
+        overageLimitAdditional: 2_147_483_648,
+      })
+      expect(res.statusCode).toBe(400)
+    })
+
     it('rejeita atualização sem corpo (400)', async () => {
       const { ownerOrigin } = await createTenantWithPlan(PLAN_WITH_CEILING)
       const res = await inject('PATCH', overageSettingsPath, ownerOrigin, {})
@@ -761,6 +771,28 @@ describe('Persistência, consumo e auditoria de overage settings', () => {
       adminPool.db
         .update(t.tenantBillingSettings)
         .set({ overageEnabled: true, overageLimitType: 'unlimited', overageLimitAdditional: 10 })
+        .where(eq(t.tenantBillingSettings.tenantId, tenantId)),
+    ).rejects.toThrow()
+  })
+
+  it('aplica default zero ao omitir o adicional e rejeita NULL no estado desabilitado', async () => {
+    const { tenantId } = await createTenantWithPlan(PLAN_WITH_CEILING)
+    await adminPool.db.delete(t.tenantBillingSettings).where(eq(t.tenantBillingSettings.tenantId, tenantId))
+    await adminPool.db.insert(t.tenantBillingSettings).values({
+      tenantId,
+      overageEnabled: false,
+      overageLimitType: 'limited',
+    })
+    expect((await settingsOf(tenantId))[0]).toMatchObject({
+      overageEnabled: false,
+      overageLimitType: 'limited',
+      overageLimitAdditional: 0,
+    })
+
+    await expect(
+      adminPool.db
+        .update(t.tenantBillingSettings)
+        .set({ overageLimitAdditional: null })
         .where(eq(t.tenantBillingSettings.tenantId, tenantId)),
     ).rejects.toThrow()
   })

@@ -32,7 +32,7 @@ CREATE TABLE IF NOT EXISTS tenant_billing_settings (
 
   -- Limite adicional de validações excedentes. Obrigatório e > 0 quando
   -- overage_limit_type = 'limited'; NULL quando 'unlimited'.
-  overage_limit_additional integer,
+  overage_limit_additional integer DEFAULT 0,
 
   -- Usuário responsável pela última alteração (verifier_user.id).
   updated_by text
@@ -48,6 +48,7 @@ CREATE TABLE IF NOT EXISTS tenant_billing_settings (
   CONSTRAINT ck_tenant_billing_settings_consistency CHECK (
     (overage_enabled = false
      AND overage_limit_type = 'limited'
+     AND overage_limit_additional IS NOT NULL
      AND overage_limit_additional = 0)
     OR
     (overage_enabled = true

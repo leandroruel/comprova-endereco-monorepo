@@ -62,7 +62,7 @@ describe('resolveEffectiveSettings', () => {
     ).toEqual({ overageEnabled: true, overageLimitType: 'limited', overageLimitAdditional: 120 })
   })
 
-  it.each([null, 0, -1, 1.5])('rejeita adicional limitado inválido: %s', (additional) => {
+  it.each([null, 0, -1, 1.5, 2_147_483_648])('rejeita adicional limitado inválido: %s', (additional) => {
     expect(() =>
       resolveEffectiveSettings(
         { overageEnabled: true, overageLimitType: 'limited', overageLimitAdditional: additional },
@@ -109,10 +109,14 @@ describe('readCommercialConditions', () => {
     })
   })
 
-  it.each([{}, null, { version: 2 }, snapshotV2({ overageAllowed: undefined })])(
-    'falha fechado para snapshot inválido: %j',
-    (snapshot) => {
-      expect(readCommercialConditions(snapshot)).toBeNull()
-    },
-  )
+  it.each([
+    {},
+    null,
+    { version: 2 },
+    { includedValidations: 100 },
+    snapshotV2({ version: 3 }),
+    snapshotV2({ overageAllowed: undefined }),
+  ])('falha fechado para snapshot inválido: %j', (snapshot) => {
+    expect(readCommercialConditions(snapshot)).toBeNull()
+  })
 })

@@ -94,21 +94,14 @@ export const registerOverageSettingsRoutes = (
           401: ProblemSchema,
           403: ProblemSchema,
           404: ProblemSchema,
+          409: ProblemSchema,
           500: ProblemSchema,
         },
       },
     },
     async (request, reply) => {
       const tenantId = request.organization!.tenantId
-      try {
-        return await controller.getOverageSettings(tenantId, reply)
-      } catch (error) {
-        reply.log.warn({ err: error }, 'Unexpected error getting overage settings')
-        return reply
-          .code(500)
-          .type(PROBLEM_CONTENT_TYPE)
-          .send(problem(500, 'INTERNAL_ERROR', 'Internal server error'))
-      }
+      return controller.getOverageSettings(tenantId, reply)
     },
   )
 
@@ -132,15 +125,7 @@ export const registerOverageSettingsRoutes = (
     async (request, reply) => {
       const tenantId = request.organization!.tenantId
       const updatedBy = request.sessionUser!.id
-      try {
-        return await controller.updateOverageSettings(tenantId, request.body, updatedBy, reply)
-      } catch (error) {
-        reply.log.warn({ err: error }, 'Unexpected error updating overage settings')
-        return reply
-          .code(500)
-          .type(PROBLEM_CONTENT_TYPE)
-          .send(problem(500, 'INTERNAL_ERROR', 'Internal server error'))
-      }
+      return controller.updateOverageSettings(tenantId, request.body, updatedBy, reply)
     },
   )
 }

@@ -371,7 +371,7 @@ export const tenantBillingSettings = pgTable(
       .notNull()
       .default('limited')
       .$type<'limited' | 'unlimited'>(),
-    overageLimitAdditional: integer('overage_limit_additional'),
+    overageLimitAdditional: integer('overage_limit_additional').default(0),
     updatedBy: text('updated_by').references(() => verifierAuthUser.id),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),

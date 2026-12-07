@@ -11,7 +11,7 @@ export const UpdateOverageSettingsBody = z
   .object({
     overageEnabled: z.boolean().optional(),
     overageLimitType: z.enum(['limited', 'unlimited']).optional(),
-    overageLimitAdditional: z.number().int().nonnegative().nullable().optional(),
+    overageLimitAdditional: z.number().int().nonnegative().max(2_147_483_647).nullable().optional(),
   })
   .refine((value) => Object.keys(value).length > 0, {
     message: 'Informe ao menos um campo para atualizar',
