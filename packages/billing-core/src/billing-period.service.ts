@@ -103,18 +103,40 @@ export const createBillingPeriod = async (
     )
     .limit(1)
 
-  if (!existing) {
-    throw new BillingError('validation', 'Não foi possível criar nem encontrar o período de cobrança')
+  if (existing) {
+    // Um período encerrado com a mesma chave não é o ciclo corrente. Devolvê-lo
+    // faria o chamador tratar um ciclo fechado como vigente; sinaliza conflito.
+    if (existing.status !== 'active') {
+      throw new BillingError(
+        'conflict',
+        `Período de cobrança já existe com status '${existing.status}' para a assinatura ${subscriptionId}`,
+      )
+    }
+    return existing as t.TenantBillingPeriod
   }
-  // Um período encerrado com a mesma chave não é o ciclo corrente. Devolvê-lo
-  // faria o chamador tratar um ciclo fechado como vigente; sinaliza conflito.
-  if (existing.status !== 'active') {
+
+  // O conflito pode ter vindo do índice parcial (0107) que garante um único
+  // período vigente por assinatura: já existe um ciclo ativo com outro início.
+  const [otherActive] = await tx
+    .select({ periodStart: t.tenantBillingPeriod.periodStart })
+    .from(t.tenantBillingPeriod)
+    .where(
+      and(
+        eq(t.tenantBillingPeriod.tenantId, tenantId),
+        eq(t.tenantBillingPeriod.subscriptionId, subscriptionId),
+        eq(t.tenantBillingPeriod.status, 'active'),
+      ),
+    )
+    .limit(1)
+
+  if (otherActive) {
     throw new BillingError(
       'conflict',
-      `Período de cobrança já existe com status '${existing.status}' para a assinatura ${subscriptionId}`,
+      `Assinatura ${subscriptionId} já possui período vigente iniciado em ${otherActive.periodStart.toISOString()}`,
     )
   }
-  return existing as t.TenantBillingPeriod
+
+  throw new BillingError('validation', 'Não foi possível criar nem encontrar o período de cobrança')
 }
 
 /**

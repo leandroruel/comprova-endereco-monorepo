@@ -4,6 +4,7 @@
  * Criadas pela migration 0094 (provider abstraction layer).
  */
 
+import { sql } from 'drizzle-orm'
 import {
   bigint,
   boolean,
@@ -14,6 +15,7 @@ import {
   text,
   timestamp,
   unique,
+  uniqueIndex,
   uuid,
   jsonb,
   pgEnum,
@@ -335,6 +337,12 @@ export const tenantBillingPeriod = pgTable(
     // pertençam ao mesmo tenant.
     unique('uq_tenant_billing_period_id_tenant').on(t.id, t.tenantId),
     unique('uq_tenant_billing_period_subscription_period').on(t.tenantId, t.subscriptionId, t.periodStart),
+    // No máximo um ciclo vigente por assinatura (migration 0107). Períodos
+    // encerrados (`completed`/`canceled`) não entram no índice e formam o
+    // histórico.
+    uniqueIndex('uq_tenant_billing_period_active_subscription')
+      .on(t.subscriptionId)
+      .where(sql`${t.status} = 'active'`),
     index('idx_tenant_billing_period_tenant').on(t.tenantId),
     index('idx_tenant_billing_period_subscription').on(t.subscriptionId),
     index('idx_tenant_billing_period_period').on(t.periodStart, t.periodEnd),
