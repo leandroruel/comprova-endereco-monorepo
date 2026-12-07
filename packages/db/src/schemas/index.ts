@@ -29,8 +29,15 @@ import { subject } from './subjects.js'
 import { apiKey, tenant } from './tenancy.js'
 import { organizationInvitation, organizationMember } from './organizations.js'
 import { auditLog, tenantQuotaAudit, usageBillingUnit, usageEvent, usageEventIdempotency } from './usage.js'
-import { billingPlan, tenantSubscription, invoice, payment, providerWebhookEvent } from './billing.js'
-export { billingPlan, tenantSubscription, invoice, payment, providerWebhookEvent }
+import {
+  billingPlan,
+  tenantSubscription,
+  invoice,
+  payment,
+  providerWebhookEvent,
+  tenantBillingPeriod,
+} from './billing.js'
+export { billingPlan, tenantSubscription, invoice, payment, providerWebhookEvent, tenantBillingPeriod }
 import { billingPlanService, catalogService } from './catalog.js'
 export { billingPlanService, catalogService }
 import { tenantPlanAssignment, tenantBillingOperation } from './assignment.js'
@@ -61,6 +68,8 @@ export type {
   NewBillingPlan,
   TenantSubscription,
   NewTenantSubscription,
+  TenantBillingPeriod,
+  NewTenantBillingPeriod,
   Invoice,
   NewInvoice,
   Payment,
@@ -179,6 +188,7 @@ export const schema = {
   invoice,
   payment,
   providerWebhookEvent,
+  tenantBillingPeriod,
   // Catálogo comercial (migration 0097)
   catalogService,
   billingPlanService,

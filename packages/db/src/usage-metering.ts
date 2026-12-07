@@ -1,7 +1,8 @@
-import { and, eq, sql } from 'drizzle-orm'
+import { and, eq, gte, lt, sql } from 'drizzle-orm'
 import { randomUUID } from 'node:crypto'
 import type { DbTx } from './client.js'
 import * as t from './schemas/index.js'
+import { findActiveBillingPeriod } from './billing-periods.js'
 
 /** Erro lançado quando a cota hard do tenant está atingida. */
 export class QuotaExceededError extends Error {
@@ -14,18 +15,12 @@ export class QuotaExceededError extends Error {
 /** Percentual de consumo a partir do qual a cota soft é considerada atingida. */
 export const SOFT_THRESHOLD_PERCENT = 80
 
-/** Período de referência padrão: mês corrente. */
-export const defaultPeriod = (): { readonly start: Date; readonly end: Date } => {
-  const now = new Date()
-  const start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1))
-  const end = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1))
-  return { start, end }
-}
-
 /** Resultado da gravação de evento de uso. */
 export interface UsageEventRecorded {
   readonly eventId: string | null
   readonly replayed: boolean
+  /** Período de cobrança ao qual o evento foi associado (apenas faturáveis). */
+  readonly billingPeriodId: string | null
 }
 
 /**
@@ -139,6 +134,7 @@ export const recordUsageEventInTx = async (
         return {
           eventId: existing[0]!.eventId,
           replayed: true,
+          billingPeriodId: null,
         }
       }
       // Se eventId é null (chave reservada mas evento não gravado), prossegue
@@ -183,24 +179,43 @@ export const recordUsageEventInTx = async (
             )
         }
         await tx.execute(sql`RELEASE SAVEPOINT usage_event_metering`)
-        return { eventId: winnerEventId, replayed: true }
+        return { eventId: winnerEventId, replayed: true, billingPeriodId: null }
       }
       billingUnitClaimed = true
     }
 
-    // 4. Operação nova: verificar cota hard ANTES de gravar evento faturável.
+    // 4. Operação nova: resolver o período de cobrança vigente e verificar a
+    // cota hard ANTES de gravar o evento faturável.
+    //
+    // O período vem da assinatura persistida localmente (tenant_billing_period),
+    // nunca do mês-calendário. Quando não há período vigente, o evento é
+    // gravado com billing_period_id NULL e a cota não é avaliada: sem janela
+    // contratual não há como apurar consumo, e inventar uma (ex.:
+    // date_trunc('month')) atribuiria o consumo ao ciclo errado.
+    let billingPeriodId: string | null = null
     if (billable) {
+      // Usa transaction_timestamp() do Postgres — a mesma referência do
+      // occurred_at — para escolher o período e delimitar a cota.
+      const [clock] = await tx.execute<{ readonly now: Date | string }>(
+        sql`SELECT transaction_timestamp() AS now`,
+      )
+      const rawNow = clock!.now
+      const now = rawNow instanceof Date ? rawNow : new Date(rawNow)
+      const period = await findActiveBillingPeriod(tx, tenantId, now)
+      billingPeriodId = period?.id ?? null
+
       const tenantRow = await tx
         .select({ monthlyQuota: t.tenant.monthlyQuota })
         .from(t.tenant)
         .where(eq(t.tenant.tenantId, tenantId))
         .limit(1)
 
-      if (tenantRow[0]?.monthlyQuota !== null && tenantRow[0]?.monthlyQuota !== undefined) {
+      if (
+        period !== null &&
+        tenantRow[0]?.monthlyQuota !== null &&
+        tenantRow[0]?.monthlyQuota !== undefined
+      ) {
         const quota = Number(tenantRow[0].monthlyQuota)
-        // P2: período de consumo calculado a partir de transaction_timestamp()
-        // (mesma referência do Postgres usada no occurred_at do evento), para
-        // evitar divergência entre relógio da aplicação e relógio do banco.
         const consumed = await tx
           .select({
             total: sql<number>`COALESCE(sum(units), 0)::int`,
@@ -210,8 +225,8 @@ export const recordUsageEventInTx = async (
             and(
               eq(t.usageEvent.tenantId, tenantId),
               eq(t.usageEvent.billable, true),
-              sql`usage_event.occurred_at >= date_trunc('month', transaction_timestamp())`,
-              sql`usage_event.occurred_at < date_trunc('month', transaction_timestamp()) + interval '1 month'`,
+              gte(t.usageEvent.occurredAt, period.periodStart),
+              lt(t.usageEvent.occurredAt, period.periodEnd),
             ),
           )
         const consumedUnits = Number(consumed[0]?.total ?? 0)
@@ -228,9 +243,11 @@ export const recordUsageEventInTx = async (
       }
     }
 
-    // P2: occurred_at usa transaction_timestamp() do PostgreSQL, a mesma
-    // referência temporal usada para delimitar o período de cota na verificação
-    // acima — uma única fonte de tempo para gravação e verificação de cota.
+    // 5. O evento é gravado com o billing_period_id resolvido acima.
+    //
+    // occurred_at usa transaction_timestamp() do PostgreSQL, a mesma referência
+    // temporal usada para escolher o período e delimitar a cota — uma única
+    // fonte de tempo para gravação, associação e verificação de cota.
     const inserted = await tx
       .insert(t.usageEvent)
       .values({
@@ -244,9 +261,10 @@ export const recordUsageEventInTx = async (
         idempotencyKey: key,
         billable,
         source: source ?? null,
+        billingPeriodId,
         occurredAt: sql`transaction_timestamp()`,
       })
-      .returning({ eventId: t.usageEvent.eventId })
+      .returning()
 
     const persistedEventId = inserted[0]?.eventId ?? null
     if (persistedEventId !== null) {
@@ -273,7 +291,7 @@ export const recordUsageEventInTx = async (
     }
 
     await tx.execute(sql`RELEASE SAVEPOINT usage_event_metering`)
-    return { eventId: persistedEventId, replayed: false }
+    return { eventId: persistedEventId, replayed: false, billingPeriodId }
   } catch (err) {
     // Garante rollback do savepoint mesmo que o erro não seja QuotaExceededError,
     // evitando reservas incompletas de idempotência ou unidade comercial.

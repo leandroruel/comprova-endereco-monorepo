@@ -14,6 +14,7 @@ import {
 import { sql } from 'drizzle-orm'
 import { inet } from './custom-types.js'
 import { tenant } from './tenancy.js'
+import { tenantBillingPeriod } from './billing.js'
 
 /** Contador de uso por tenant (rate limit/quota e custo). */
 export const usageEvent = pgTable(
@@ -21,6 +22,7 @@ export const usageEvent = pgTable(
   {
     eventId: uuid('event_id'),
     tenantId: uuid('tenant_id').notNull(),
+    billingPeriodId: uuid('billing_period_id').references(() => tenantBillingPeriod.id),
     occurredAt: timestamp('occurred_at', { withTimezone: true }).notNull().defaultNow(),
     eventType: text('event_type').notNull().default('technical_execution'),
     kind: text('kind').notNull(),
@@ -40,6 +42,7 @@ export const usageEvent = pgTable(
     index('idx_usage_event_idempotency_key')
       .on(t.tenantId, t.idempotencyKey)
       .where(sql`idempotency_key IS NOT NULL`),
+    index('idx_usage_event_billing_period').on(t.billingPeriodId),
   ],
 )
 
