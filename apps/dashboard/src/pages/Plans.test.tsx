@@ -34,6 +34,8 @@ const makePlan = (overrides: Partial<PlanDto> = {}): PlanDto => ({
   includedCredentials: 0,
   pricePerValidationMicros: 20_000,
   pricePerCredentialMicros: 0,
+  overageAllowed: false,
+  maxOverageUnits: null,
   features: {
     currency: 'BRL',
     validationsIncluded: 1000,

@@ -47,6 +47,8 @@ const makePlan = (): PlanDto => ({
   includedCredentials: 0,
   pricePerValidationMicros: 20_000,
   pricePerCredentialMicros: 0,
+  overageAllowed: false,
+  maxOverageUnits: null,
   features: {},
   status: 'active',
   metadata: {},

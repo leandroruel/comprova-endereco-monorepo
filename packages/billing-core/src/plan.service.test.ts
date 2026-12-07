@@ -10,7 +10,7 @@ import type {
   ProviderProduct,
   UpdateProductInput,
 } from './provider.js'
-import { BillingPlanService, normalizePlanPriceMicros } from './plan.service.js'
+import { BillingPlanService, normalizePlanFeatures, normalizePlanPriceMicros } from './plan.service.js'
 import { CatalogService } from './catalog.service.js'
 import { ProviderRegistry } from './provider-registry.js'
 
@@ -119,6 +119,8 @@ const baseInput = {
     overagePriceMicros: 50_000,
     debitMode: 'grace' as const,
     features: [],
+    overageAllowed: false,
+    maxOverageUnits: 0,
   },
 }
 
@@ -146,6 +148,104 @@ describe('normalizePlanPriceMicros (precisão monetária compartilhada)', () => 
   it('aceita valores extremos dentro do bigint do banco', () => {
     // bigint assinado: 2^63-1 micros; um valor realista grande passa.
     expect(normalizePlanPriceMicros(9_223_372_000_000_000)).toBe(9_223_372_000_000_000)
+  })
+})
+
+describe('normalizePlanFeatures (regras de excedente)', () => {
+  const baseFeatures = {
+    currency: 'BRL' as const,
+    validationsIncluded: 1000,
+    overagePriceMicros: 50_000,
+    debitMode: 'grace' as const,
+    features: [],
+  }
+
+  it('aceita overageAllowed false com maxOverageUnits 0', () => {
+    const result = normalizePlanFeatures({
+      ...baseFeatures,
+      overageAllowed: false,
+      maxOverageUnits: 0,
+    })
+    expect(result.overageAllowed).toBe(false)
+    expect(result.maxOverageUnits).toBe(0)
+  })
+
+  it('aceita overageAllowed true com maxOverageUnits positivo', () => {
+    const result = normalizePlanFeatures({
+      ...baseFeatures,
+      overageAllowed: true,
+      maxOverageUnits: 100,
+    })
+    expect(result.overageAllowed).toBe(true)
+    expect(result.maxOverageUnits).toBe(100)
+  })
+
+  it('aceita overageAllowed true com maxOverageUnits null (sem teto)', () => {
+    const result = normalizePlanFeatures({
+      ...baseFeatures,
+      overageAllowed: true,
+      maxOverageUnits: null,
+    })
+    expect(result.overageAllowed).toBe(true)
+    expect(result.maxOverageUnits).toBeNull()
+  })
+
+  it('aceita overageAllowed true com maxOverageUnits 0', () => {
+    const result = normalizePlanFeatures({
+      ...baseFeatures,
+      overageAllowed: true,
+      maxOverageUnits: 0,
+    })
+    expect(result.overageAllowed).toBe(true)
+    expect(result.maxOverageUnits).toBe(0)
+  })
+
+  it('rejeita overageAllowed false com maxOverageUnits null', () => {
+    expect(() =>
+      normalizePlanFeatures({
+        ...baseFeatures,
+        overageAllowed: false,
+        maxOverageUnits: null,
+      }),
+    ).toThrow(/não pode ser null/i)
+  })
+
+  it('rejeita overageAllowed false com maxOverageUnits positivo', () => {
+    expect(() =>
+      normalizePlanFeatures({
+        ...baseFeatures,
+        overageAllowed: false,
+        maxOverageUnits: 50,
+      }),
+    ).toThrow(/não pode ser positivo/i)
+  })
+
+  it('rejeita maxOverageUnits negativo', () => {
+    expect(() =>
+      normalizePlanFeatures({
+        ...baseFeatures,
+        overageAllowed: true,
+        maxOverageUnits: -1,
+      }),
+    ).toThrow(/não negativo/i)
+  })
+
+  it('rejeita overageAllowed não booleano', () => {
+    expect(() =>
+      normalizePlanFeatures({
+        ...baseFeatures,
+        overageAllowed: 'sim' as unknown as boolean,
+        maxOverageUnits: 0,
+      }),
+    ).toThrow(/deve ser um booleano/i)
+  })
+
+  it('aplica default null para maxOverageUnits quando ausente e overageAllowed true', () => {
+    const result = normalizePlanFeatures({
+      ...baseFeatures,
+      overageAllowed: true,
+    })
+    expect(result.maxOverageUnits).toBeNull()
   })
 })
 
