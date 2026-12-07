@@ -22,17 +22,22 @@ await runMigrations({ adminUrl: db.adminUrl, rolePassword: TEST_APP_DB_PASSWORD 
 const admin = postgres(db.adminUrl, { max: 1 })
 const adminPool = createDbPool(db.adminUrl)
 
-const migrationPath = path.resolve(
+const migrationsDir = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
-  '../../../packages/db/migrations/0106_billing_periods.sql',
+  '../../../packages/db/migrations',
 )
+const migrationPath = path.join(migrationsDir, '0106_billing_periods.sql')
+const singleActiveMigrationPath = path.join(migrationsDir, '0107_billing_period_single_active.sql')
 
 let tenantActive: string
 let tenantStale: string
 let tenantCanceled: string
 let tenantNoPeriod: string
+let tenantLegacy: string
 let planId: string
 let activeSubscriptionId: string
+let legacySubscriptionId: string
+let legacyCycleStart: Date
 
 const insertPlan = async (): Promise<string> => {
   const id = randomUUID()
@@ -72,13 +77,15 @@ beforeAll(async () => {
     name: 'migration-no-period',
     operational: false,
   })
+  tenantLegacy = await createTenant(adminPool.db, { name: 'migration-legacy', operational: false })
   planId = await insertPlan()
 
   // ---- Reconstroi o estado pré-0106 ----
   await admin.unsafe(`
     DROP TABLE IF EXISTS tenant_billing_period CASCADE;
     ALTER TABLE usage_event DROP COLUMN IF EXISTS billing_period_id;
-    DELETE FROM schema_migrations WHERE name = '0106_billing_periods.sql';
+    DELETE FROM schema_migrations
+      WHERE name IN ('0106_billing_periods.sql', '0107_billing_period_single_active.sql');
   `)
 
   const now = new Date()
@@ -113,6 +120,15 @@ beforeAll(async () => {
     currentPeriodStart: null,
     currentPeriodEnd: null,
   })
+  // 5. Assinatura que já sofreu uma renovação concorrente: a 0107 precisa
+  //    normalizar os dois períodos vigentes antes de criar o índice parcial.
+  legacyCycleStart = cycleStart
+  legacySubscriptionId = await insertSubscription({
+    tenantId: tenantLegacy,
+    status: 'active',
+    currentPeriodStart: cycleStart,
+    currentPeriodEnd: cycleEnd,
+  })
 
   // Evento histórico gravado antes da 0106: deve permanecer sem associação.
   await admin`INSERT INTO usage_event (tenant_id, occurred_at, kind, units)
@@ -121,6 +137,17 @@ beforeAll(async () => {
   // ---- Executa a 0106 como o runner faria (arquivo completo) ----
   const content = await readFile(migrationPath, 'utf8')
   await admin.unsafe(content)
+
+  // Duplicata legada: um segundo período vigente com início anterior ao ciclo
+  // real. A 0107 deve encerrá-lo e manter o ciclo mais recente.
+  await admin`INSERT INTO tenant_billing_period
+      (tenant_id, subscription_id, period_start, period_end, status)
+    VALUES (${tenantLegacy}, ${legacySubscriptionId},
+      ${new Date(cycleStart.getTime() - 30 * 86_400_000)}, ${cycleStart}, 'active')`
+
+  // ---- Executa a 0107 como o runner faria ----
+  const singleActiveContent = await readFile(singleActiveMigrationPath, 'utf8')
+  await admin.unsafe(singleActiveContent)
 })
 
 afterAll(async () => {
@@ -163,5 +190,30 @@ describe('migration 0106 — períodos de cobrança', () => {
       admin`INSERT INTO usage_event (tenant_id, billing_period_id, occurred_at, kind, units)
         VALUES (${tenantCanceled}, ${period!.billing_period_id}, now(), 'fast', 1)`,
     ).rejects.toThrow(/fk_usage_event_billing_period|foreign key/i)
+  })
+
+  it('0107 normaliza períodos vigentes duplicados mantendo o ciclo mais recente', async () => {
+    const rows = await admin<{ period_start: Date; status: string }[]>`
+      SELECT period_start, status FROM tenant_billing_period
+      WHERE subscription_id = ${legacySubscriptionId}
+      ORDER BY period_start`
+
+    expect(rows).toHaveLength(2)
+    const active = rows.filter((row) => row.status === 'active')
+    expect(active).toHaveLength(1)
+    expect(active[0]!.period_start).toEqual(legacyCycleStart)
+
+    // O período anterior foi encerrado, preservando o histórico.
+    expect(rows.filter((row) => row.status === 'completed')).toHaveLength(1)
+  })
+
+  it('0107 impede um segundo período vigente para a mesma assinatura', async () => {
+    await expect(
+      admin`INSERT INTO tenant_billing_period
+          (tenant_id, subscription_id, period_start, period_end, status)
+        VALUES (${tenantLegacy}, ${legacySubscriptionId},
+          ${new Date(legacyCycleStart.getTime() + 86_400_000)},
+          ${new Date(legacyCycleStart.getTime() + 31 * 86_400_000)}, 'active')`,
+    ).rejects.toThrow(/uq_tenant_billing_period_active_subscription|duplicate key/i)
   })
 })

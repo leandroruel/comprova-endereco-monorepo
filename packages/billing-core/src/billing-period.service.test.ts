@@ -232,7 +232,7 @@ describe('tenant_billing_period service', () => {
     const subscriptionId = randomUUID()
     await createSubscription(tenantId, subscriptionId)
 
-    await withTenant(adminPool.db, tenantId, (tx) =>
+    const jan = await withTenant(adminPool.db, tenantId, (tx) =>
       createBillingPeriod(tx, {
         tenantId,
         subscriptionId,
@@ -240,6 +240,9 @@ describe('tenant_billing_period service', () => {
         periodEnd: JAN_END,
       }),
     )
+    // Uma assinatura só pode ter um período vigente; o anterior precisa ser
+    // encerrado antes de abrir o próximo ciclo.
+    await withTenant(adminPool.db, tenantId, (tx) => completeBillingPeriod(tx, jan.id))
     await withTenant(adminPool.db, tenantId, (tx) =>
       createBillingPeriod(tx, {
         tenantId,
@@ -354,6 +357,7 @@ describe('tenant_billing_period service', () => {
         periodEnd: JAN_END,
       }),
     )
+    await withTenant(adminPool.db, tenantId, (tx) => completeBillingPeriod(tx, jan.id))
 
     const feb = await withTenant(adminPool.db, tenantId, (tx) =>
       getOrCreateBillingPeriod(tx, {
@@ -366,6 +370,37 @@ describe('tenant_billing_period service', () => {
 
     expect(feb.id).not.toBe(jan.id)
     expect(feb.periodStart).toEqual(JAN_END)
+  })
+
+  it('rejeita um segundo período vigente para a mesma assinatura', async () => {
+    const tenantId = await createTenant()
+    const subscriptionId = randomUUID()
+    await createSubscription(tenantId, subscriptionId)
+
+    await withTenant(adminPool.db, tenantId, (tx) =>
+      createBillingPeriod(tx, {
+        tenantId,
+        subscriptionId,
+        periodStart: JAN_START,
+        periodEnd: JAN_END,
+      }),
+    )
+
+    // O índice parcial da 0107 impede dois ciclos vigentes; o serviço
+    // converte o conflito em erro de domínio em vez de vazar o erro do banco.
+    await expect(
+      withTenant(adminPool.db, tenantId, (tx) =>
+        createBillingPeriod(tx, {
+          tenantId,
+          subscriptionId,
+          periodStart: JAN_END,
+          periodEnd: FEB_END,
+        }),
+      ),
+    ).rejects.toMatchObject({ kind: 'conflict' })
+
+    const periods = await withTenant(adminPool.db, tenantId, (tx) => getBillingPeriods(tenantId, tx))
+    expect(periods).toHaveLength(1)
   })
 
   it('rejeita período cuja assinatura pertence a outro tenant', async () => {

@@ -1356,6 +1356,14 @@ export class SubscriptionService {
           expectedUpdatedAt
             ? sql`date_trunc('milliseconds', ${t.tenantSubscription.updatedAt}) = ${expectedUpdatedAt.toISOString()}`
             : undefined,
+          // O ciclo do provider só avança. Um snapshot capturado antes de uma
+          // renovação e gravado depois (webhook fora de ordem) não pode
+          // retroceder current_period_*. A comparação usa o início do ciclo,
+          // que é estritamente crescente entre renovações.
+          sql`(
+            ${t.tenantSubscription.currentPeriodStart} IS NULL
+            OR ${t.tenantSubscription.currentPeriodStart} <= ${providerSub.currentPeriodStart.toISOString()}::timestamptz
+          )`,
         ),
       )
       .returning({ id: t.tenantSubscription.id, tenantId: t.tenantSubscription.tenantId })
@@ -1396,6 +1404,19 @@ export class SubscriptionService {
   ): Promise<void> {
     if (!newPeriodStart || !newPeriodEnd) return
 
+    // Serializa renovações concorrentes da mesma assinatura. O caminho de
+    // webhook já atualiza esta linha na mesma transação (e portanto já detém
+    // o lock), mas o SELECT FOR UPDATE torna a função correta por si só: sem
+    // ele, duas renovações concorrentes poderiam completar o mesmo ciclo
+    // antigo e abrir dois ciclos vigentes.
+    await tx.execute(sql`
+      SELECT 1
+      FROM tenant_subscription
+      WHERE subscription_id = ${subscriptionId}
+        AND tenant_id = ${tenantId}
+      FOR UPDATE
+    `)
+
     // Busca o período mais recente desta assinatura (qualquer status). Comparar
     // com ele — e não apenas com o período ativo — protege contra webhooks fora
     // de ordem: uma renovação antiga que chega depois não pode retroceder o
@@ -1426,13 +1447,11 @@ export class SubscriptionService {
       }
     }
 
-    // Encerra o período ativo atual (se existir) antes de abrir o novo ciclo.
-    if (latestPeriod?.status === 'active') {
-      await tx
-        .update(t.tenantBillingPeriod)
-        .set({ status: 'completed', updatedAt: sql`now()` })
-        .where(and(eq(t.tenantBillingPeriod.id, latestPeriod.id), eq(t.tenantBillingPeriod.status, 'active')))
-    }
+    // Encerra TODOS os períodos vigentes antes de abrir o novo ciclo. O
+    // índice parcial da 0107 permite um único `active` por assinatura; se
+    // houver mais de um (estado legado), todos são encerrados para que a
+    // inserção não falhe.
+    await this.completeActiveBillingPeriods(tx, tenantId, subscriptionId)
 
     // Cria o novo período
     await createBillingPeriod(tx, {
