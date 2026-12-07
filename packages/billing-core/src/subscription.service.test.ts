@@ -53,6 +53,11 @@ const makeProviderSubscription = (overrides: Partial<ProviderSubscription> = {})
 class FakeStripeProvider {
   readonly name = 'stripe'
   subscription: ProviderSubscription = makeProviderSubscription()
+  /**
+   * Respostas enfileiradas para simular snapshots diferentes em chamadas
+   * concorrentes. Quando vazia, `getSubscription` devolve `subscription`.
+   */
+  subscriptionQueue: ProviderSubscription[] = []
   invoice: ProviderInvoice | null = null
   subscriptionError: Error | null = null
   getSubscriptionCalls = 0
@@ -74,7 +79,7 @@ class FakeStripeProvider {
     if (this.subscriptionError) {
       throw this.subscriptionError
     }
-    return this.subscription
+    return this.subscriptionQueue.shift() ?? this.subscription
   }
 
   async getInvoice(): Promise<ProviderInvoice | null> {
@@ -206,6 +211,7 @@ await adminPool.db.insert(t.tenantSubscription).values({
 
 beforeEach(async () => {
   provider.subscription = makeProviderSubscription()
+  provider.subscriptionQueue = []
   provider.invoice = null
   provider.subscriptionError = null
   provider.getSubscriptionCalls = 0
@@ -427,6 +433,78 @@ describe('sincronização de período de cobrança', () => {
     const periods = await getBillingPeriods()
     expect(periods).toHaveLength(1)
     expect(periods[0]).toMatchObject({ periodStart: PERIOD_START, status: 'completed' })
+  })
+})
+
+describe('períodos de cobrança — concorrência e ordem dos eventos', () => {
+  const FEB_START = new Date('2026-02-01T00:00:00Z')
+  const FEB_END = new Date('2026-03-01T00:00:00Z')
+  const MAR_START = new Date('2026-03-01T00:00:00Z')
+  const MAR_END = new Date('2026-04-01T00:00:00Z')
+
+  const snapshot = (start: Date, end: Date) =>
+    makeProviderSubscription({ currentPeriodStart: start, currentPeriodEnd: end })
+
+  it('duas entregas concorrentes da mesma renovação criam um único período', async () => {
+    provider.subscription = snapshot(FEB_START, FEB_END)
+
+    await Promise.all([
+      handleSubscriptionEvent('evt_concurrent_renewal'),
+      handleSubscriptionEvent('evt_concurrent_renewal'),
+    ])
+
+    const periods = await getBillingPeriods()
+    expect(periods.filter((period) => period.periodStart.getTime() === FEB_START.getTime())).toHaveLength(1)
+    expect(periods.filter((period) => period.status === 'active')).toHaveLength(1)
+  })
+
+  it('renovações concorrentes de ciclos distintos mantêm um único período vigente', async () => {
+    // Duas entregas diferentes, cada uma lendo um snapshot do provider. A
+    // fila força ciclos distintos mesmo com chamadas simultâneas.
+    provider.subscriptionQueue = [snapshot(FEB_START, FEB_END), snapshot(MAR_START, MAR_END)]
+
+    await Promise.all([handleSubscriptionEvent('evt_renew_a'), handleSubscriptionEvent('evt_renew_b')])
+
+    const periods = await getBillingPeriods()
+    const active = periods.filter((period) => period.status === 'active')
+
+    // O ciclo mais recente vence, independentemente da ordem de commit; o
+    // anterior é encerrado e nunca ficam dois vigentes.
+    expect(active).toHaveLength(1)
+    expect(active[0]!.periodStart).toEqual(MAR_START)
+    expect(periods).toHaveLength(3)
+    expect(periods.filter((period) => period.periodStart.getTime() === FEB_START.getTime())).toHaveLength(1)
+    expect(periods.find((period) => period.periodStart.getTime() === FEB_START.getTime())?.status).toBe(
+      'completed',
+    )
+
+    const local = await getLocalSubscription()
+    expect(local.currentPeriodStart).toEqual(MAR_START)
+  })
+
+  it('snapshot atrasado não reabre ciclo encerrado nem retrocede o ponteiro local', async () => {
+    provider.subscription = snapshot(FEB_START, FEB_END)
+    await handleSubscriptionEvent('evt_forward_feb')
+
+    provider.subscription = snapshot(MAR_START, MAR_END)
+    await handleSubscriptionEvent('evt_forward_mar')
+
+    // Snapshot capturado no ciclo de fevereiro, gravado depois do de março.
+    provider.subscription = snapshot(FEB_START, FEB_END)
+    await handleSubscriptionEvent('evt_stale_feb')
+
+    const periods = await getBillingPeriods()
+    const active = periods.filter((period) => period.status === 'active')
+    expect(active).toHaveLength(1)
+    expect(active[0]!.periodStart).toEqual(MAR_START)
+    expect(periods.filter((period) => period.periodStart.getTime() === FEB_START.getTime())).toHaveLength(1)
+    expect(periods.find((period) => period.periodStart.getTime() === FEB_START.getTime())?.status).toBe(
+      'completed',
+    )
+
+    const local = await getLocalSubscription()
+    expect(local.currentPeriodStart).toEqual(MAR_START)
+    expect(local.currentPeriodEnd).toEqual(MAR_END)
   })
 })
 
