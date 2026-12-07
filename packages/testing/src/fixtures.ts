@@ -132,16 +132,27 @@ export const makeTenantOperational = async (db: Db, tenantId: string): Promise<v
   if (!plan) throw new Error('makeTenantOperational: falha ao criar o plano de teste')
 
   const subscriptionId = randomUUID()
+  const periodEnd = new Date(now.getTime() + 30 * 86_400_000)
   await db.insert(t.tenantSubscription).values({
     id: subscriptionId,
     tenantId,
     planId: plan.id,
     periodStart: now,
-    periodEnd: new Date(now.getTime() + 30 * 86_400_000),
+    periodEnd,
     billingCycleAnchor: now,
     status: 'active',
     providerName: 'stripe',
     providerSubscriptionId: `test_sub_${tenantId}`,
+  })
+
+  // Período de cobrança persistido localmente, como na ativação real. Sem ele
+  // o consumo não teria uma janela contratual para apurar cota.
+  await db.insert(t.tenantBillingPeriod).values({
+    tenantId,
+    subscriptionId,
+    periodStart: now,
+    periodEnd,
+    status: 'active',
   })
 
   // Snapshot comercial completo: a projeção de onboarding/plano lê estes

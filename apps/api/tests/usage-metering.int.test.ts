@@ -77,6 +77,16 @@ const now = new Date()
 
 beforeAll(async () => {
   tenantId = await createTenant(adminPool.db, { name: 'usage-metering-tenant' })
+  // As consultas sem período explícito usam o período de cobrança da assinatura.
+  // Amplia o período criado pelo fixture para cobrir os eventos gravados em
+  // `now` (capturado antes deste beforeAll).
+  await adminPool.db
+    .update(t.tenantBillingPeriod)
+    .set({
+      periodStart: new Date(now.getTime() - 86_400_000),
+      periodEnd: new Date(now.getTime() + 60 * 86_400_000),
+    })
+    .where(eq(t.tenantBillingPeriod.tenantId, tenantId))
   const { plaintext } = await createApiKey(appPool.db, tenantId, PEPPER, {
     keyType: 'm2m',
     scopes: ['validate:read', 'validate:write'],
@@ -810,7 +820,11 @@ describe('usage metering — consumo com fixtures abrangendo o período', () => 
     // fora do período (depois) — deve ser excluído
     await insertEventAt('c-after', randomUUID(), true, 99, 'usage_event', after)
 
-    const res = await injectM2M('GET', '/v1/usage/consumption', apiKeySecret)
+    const res = await injectM2M(
+      'GET',
+      `/v1/usage/consumption?periodStart=${encodeURIComponent(monthStart.toISOString())}&periodEnd=${encodeURIComponent(monthEnd.toISOString())}`,
+      apiKeySecret,
+    )
     expect(res.statusCode).toBe(200)
     const body = res.json()
 
