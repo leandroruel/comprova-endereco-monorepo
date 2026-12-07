@@ -97,7 +97,7 @@ const EMPTY_FORM: PlanFormState = {
   debitMode: 'grace',
   featuresText: '',
   overageAllowed: false,
-  maxOverageUnits: '',
+  maxOverageUnits: '0',
   services: [],
   expectedServicesVersion: '',
 }
@@ -148,7 +148,7 @@ const readDebitMode = (plan: PlanDto): DebitMode =>
 const readOverageAllowed = (plan: PlanDto): boolean => plan.overageAllowed === true
 
 const readMaxOverageUnits = (plan: PlanDto): string =>
-  plan.maxOverageUnits === null || plan.maxOverageUnits === undefined ? '' : String(plan.maxOverageUnits)
+  plan.maxOverageUnits === null || plan.maxOverageUnits === undefined ? '0' : String(plan.maxOverageUnits)
 
 const parseFeatures = (value: string): string[] => {
   const unique = new Set(
@@ -267,6 +267,20 @@ const validateForm = (form: PlanFormState): string | null => {
     return 'A franquia de validações deve ser um número inteiro.'
   }
 
+  if (form.overageAllowed) {
+    const maxOverageRaw = form.maxOverageUnits.trim()
+    if (maxOverageRaw === '') {
+      return 'Informe o limite máximo adicional quando o uso excedente está habilitado.'
+    }
+    const maxOverage = parseInteger(maxOverageRaw)
+    if (maxOverage === null) {
+      return 'Limite máximo adicional inválido. Use um número inteiro não negativo.'
+    }
+    if (maxOverage < 0) {
+      return 'Limite máximo adicional não pode ser negativo.'
+    }
+  }
+
   for (const service of form.services) {
     if (!service.selected) continue
     const included = service.includedQuantity.trim() === '' ? null : parseInteger(service.includedQuantity)
@@ -293,7 +307,7 @@ const buildFeatures = (form: PlanFormState): PlanFeaturesInput => ({
   trialDays: parseInteger(form.trialPeriodDays) ?? 0,
   features: parseFeatures(form.featuresText),
   overageAllowed: form.overageAllowed,
-  maxOverageUnits: form.maxOverageUnits.trim() === '' ? null : (parseInteger(form.maxOverageUnits) ?? null),
+  maxOverageUnits: form.overageAllowed ? (parseInteger(form.maxOverageUnits) ?? null) : 0,
 })
 
 const buildServices = (form: PlanFormState): PlanServiceAssociationInput[] =>

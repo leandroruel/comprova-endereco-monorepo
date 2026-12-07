@@ -157,7 +157,7 @@ const buildCommercialSnapshot = async (
     .orderBy(t.catalogService.name, t.catalogService.id)
 
   return {
-    version: 1,
+    version: 2,
     planName: plan.name,
     planSlug: plan.slug,
     billingModel: plan.billingModel,

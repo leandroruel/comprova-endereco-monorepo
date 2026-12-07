@@ -28,9 +28,18 @@ SET application_name = 'comprova-migrations';
 ALTER TABLE billing_plan
   ADD COLUMN IF NOT EXISTS overage_allowed boolean NOT NULL DEFAULT false;
 
--- Coluna max_overage_units: nula por padrão (sem teto comercial quantitativo).
+-- Coluna max_overage_units: nula por padrão.
+-- Planos existentes com overage_allowed = false e max_overage_units NULL
+-- são normalizados para 0 (sem excedente), mantendo a semântica de que
+-- o excedente não está habilitado. Isso não altera dados históricos de
+-- forma a permitir uso excedente onde antes não havia.
 ALTER TABLE billing_plan
   ADD COLUMN IF NOT EXISTS max_overage_units integer;
+
+UPDATE billing_plan
+SET max_overage_units = 0
+WHERE overage_allowed = false
+  AND max_overage_units IS NULL;
 
 -- CHECK constraint: max_overage_units não pode ser negativo quando presente.
 ALTER TABLE billing_plan
@@ -79,7 +88,7 @@ RETURNS jsonb
 LANGUAGE sql STABLE
 SET search_path = public, pg_temp AS $$
   SELECT jsonb_build_object(
-    'version', 1,
+    'version', 2,
     'planName', bp.name,
     'planSlug', bp.slug,
     'billingModel', bp.billing_model,

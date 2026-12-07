@@ -50,22 +50,42 @@ export const PlanServiceAssociationSchema = z.object({
 export type PlanServiceAssociationPayload = z.infer<typeof PlanServiceAssociationSchema>
 
 /**
- * Regras cruzadas de excedente: quando overageAllowed é false,
- * maxOverageUnits deve ser exatamente 0.
+ * Regras cruzadas de excedente para criação de plano.
+ * Quando overageAllowed é false, maxOverageUnits deve ser exatamente 0.
  */
-const overageRefinement = (value: {
-  readonly features?:
-    | {
-        readonly overageAllowed?: boolean | undefined
-        readonly maxOverageUnits?: number | null | undefined
-      }
-    | undefined
-}): boolean => {
+const createOverageRefinement = (value: { readonly features?: PlanFeaturesPayload | undefined }): boolean => {
   const features = value.features
   if (!features) return true
   if (!features.overageAllowed) {
     if (features.maxOverageUnits === null || features.maxOverageUnits === undefined) return false
     if (features.maxOverageUnits > 0) return false
+  }
+  return true
+}
+
+/**
+ * Regras cruzadas de excedente para atualização parcial de plano.
+ *
+ * Só rejeita quando ambos os campos estão presentes na requisição e são
+ * inconsistentes entre si. Campos ausentes são tratados pelo serviço de
+ * domínio (normalizePlanFeatures) após o merge com os valores atuais do
+ * plano, que aplica a validação completa de consistência.
+ */
+const updateOverageRefinement = (value: {
+  readonly features?: Partial<PlanFeaturesPayload> | undefined
+}): boolean => {
+  const features = value.features
+  if (!features) return true
+  const { overageAllowed, maxOverageUnits } = features
+  // Quando overageAllowed está explicitamente presente e é false,
+  // maxOverageUnits (se também estiver presente) deve ser exatamente 0.
+  if (overageAllowed === false) {
+    if (maxOverageUnits !== undefined && maxOverageUnits !== null && maxOverageUnits > 0) {
+      return false
+    }
+    if (maxOverageUnits === null) {
+      return false
+    }
   }
   return true
 }
@@ -84,7 +104,7 @@ export const CreatePlanBody = z
     /** Serviços incluídos no plano (persistidos na mesma transação do plano). */
     services: z.array(PlanServiceAssociationSchema).optional(),
   })
-  .refine(overageRefinement, {
+  .refine(createOverageRefinement, {
     message: 'Quando overageAllowed é false, maxOverageUnits deve ser 0 (não pode ser null nem positivo)',
     path: ['features', 'maxOverageUnits'],
   })
@@ -120,7 +140,7 @@ export const UpdatePlanBody = z
       path: ['expectedServicesVersion'],
     },
   )
-  .refine(overageRefinement, {
+  .refine(updateOverageRefinement, {
     message: 'Quando overageAllowed é false, maxOverageUnits deve ser 0 (não pode ser null nem positivo)',
     path: ['features', 'maxOverageUnits'],
   })
