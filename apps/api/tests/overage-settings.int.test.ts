@@ -3,7 +3,16 @@ import { hashPassword } from 'better-auth/crypto'
 import Redis from 'ioredis'
 import { afterAll, describe, expect, it } from 'vitest'
 import { createLogger, createMetrics } from '@comprova/observability'
-import { and, createDbPool, eq, runMigrations, sql } from '@comprova/db'
+import {
+  and,
+  createDbPool,
+  eq,
+  recordUsageEventInTx,
+  runMigrations,
+  sql,
+  validationBillingKey,
+  withTenant,
+} from '@comprova/db'
 import { makeOverageSettingsService } from '@comprova/billing-core'
 import * as t from '@comprova/db'
 import { createVerifierUser, startTestDb, startTestRedis, TEST_APP_DB_PASSWORD } from '@comprova/testing'
@@ -191,7 +200,12 @@ const DEFAULTS = { overageEnabled: false, overageLimitType: 'limited', overageLi
 // Cria um tenant com owner (usuário verifier), plano atribuído e período de cobrança vigente.
 const createTenantWithPlan = async (
   planId: string,
-  options: { withPeriod?: boolean; withAssignment?: boolean; snapshot?: unknown } = {},
+  options: {
+    withPeriod?: boolean
+    withAssignment?: boolean
+    snapshot?: unknown
+    includedValidations?: number
+  } = {},
 ): Promise<{
   tenantId: string
   ownerUserId: string
@@ -199,6 +213,8 @@ const createTenantWithPlan = async (
   ownerOrigin: typeof VERIFIER
   periodStart: Date
   periodEnd: Date
+  billingPeriodId: string | null
+  subscriptionId: string
 }> => {
   const tenantId = randomUUID()
   const ownerUserId = randomUUID()
@@ -256,7 +272,7 @@ const createTenantWithPlan = async (
     currency: 'BRL',
     planMonthlyPriceMicros: 99_900_000,
     agreedPriceMicros: 99_900_000,
-    includedValidations: 100,
+    includedValidations: options.includedValidations ?? 100,
     includedCredentials: 0,
     pricePerValidationMicros: 0,
     pricePerCredentialMicros: 0,
@@ -302,14 +318,19 @@ const createTenantWithPlan = async (
   })
 
   // Período de cobrança vigente.
+  let billingPeriodId: string | null = null
   if (options.withPeriod ?? true) {
-    await adminPool.db.insert(t.tenantBillingPeriod).values({
-      tenantId,
-      subscriptionId,
-      periodStart: now,
-      periodEnd,
-      status: 'active',
-    })
+    const [period] = await adminPool.db
+      .insert(t.tenantBillingPeriod)
+      .values({
+        tenantId,
+        subscriptionId,
+        periodStart: now,
+        periodEnd,
+        status: 'active',
+      })
+      .returning({ id: t.tenantBillingPeriod.id })
+    billingPeriodId = period?.id ?? null
   }
 
   return {
@@ -319,6 +340,8 @@ const createTenantWithPlan = async (
     ownerOrigin: ownerOrigin as typeof VERIFIER,
     periodStart: now,
     periodEnd,
+    billingPeriodId,
+    subscriptionId,
   }
 }
 
@@ -358,30 +381,46 @@ describe('Configurações de uso excedente por organização', () => {
       expect(res.statusCode).toBe(403)
     })
 
-    it('falha fechado para usuário com múltiplas organizações em vez de escolher um tenant arbitrário', async () => {
-      const { tenantId, ownerUserId, ownerOrigin } = await createTenantWithPlan(PLAN_WITH_CEILING)
-      const { tenantId: secondTenantId } = await createTenantWithPlan(PLAN_WITH_CEILING)
+    it('exige seleção para múltiplas organizações e valida a organização selecionada', async () => {
+      const { ownerUserId, ownerOrigin } = await createTenantWithPlan(PLAN_WITH_CEILING)
+      const { tenantId: selectedTenantId } = await createTenantWithPlan(PLAN_WITH_CEILING)
       await adminPool.db.insert(t.organizationMember).values({
         organizationMemberId: randomUUID(),
-        tenantId: secondTenantId,
+        tenantId: selectedTenantId,
         userId: ownerUserId,
         role: 'owner',
       })
 
-      const res = await inject('GET', overageSettingsPath, ownerOrigin)
-      expect(res.statusCode).toBe(400)
-      expect(res.json()).toMatchObject({ code: 'MULTIPLE_ORGANIZATIONS' })
-      expect(
-        (
-          await adminPool.db
-            .select()
-            .from(t.tenantBillingSettings)
-            .where(eq(t.tenantBillingSettings.tenantId, tenantId))
-        )[0],
-      ).toMatchObject({
-        overageEnabled: false,
-        overageLimitAdditional: 0,
+      const withoutSelection = await inject('GET', overageSettingsPath, ownerOrigin)
+      expect(withoutSelection.statusCode).toBe(400)
+      expect(withoutSelection.json()).toMatchObject({ code: 'ORGANIZATION_SELECTION_REQUIRED' })
+
+      const selected = await inject('GET', `${overageSettingsPath}?tenantId=${selectedTenantId}`, ownerOrigin)
+      expect(selected.statusCode).toBe(200)
+      expect(selected.json()).toMatchObject({ tenantId: selectedTenantId })
+
+      const updated = await inject(
+        'PATCH',
+        `${overageSettingsPath}?tenantId=${selectedTenantId}`,
+        ownerOrigin,
+        { overageEnabled: true, overageLimitType: 'limited', overageLimitAdditional: 20 },
+      )
+      expect(updated.statusCode).toBe(200)
+      expect(updated.json()).toMatchObject({ tenantId: selectedTenantId, overageLimitAdditional: 20 })
+    })
+
+    it('não permite acessar outra organização manipulando o query tenantId', async () => {
+      const { ownerOrigin } = await createTenantWithPlan(PLAN_WITH_CEILING)
+      const { tenantId: otherTenantId } = await createTenantWithPlan(PLAN_WITH_CEILING)
+
+      const get = await inject('GET', `${overageSettingsPath}?tenantId=${otherTenantId}`, ownerOrigin)
+      expect(get.statusCode).toBe(403)
+      const patch = await inject('PATCH', `${overageSettingsPath}?tenantId=${otherTenantId}`, ownerOrigin, {
+        overageEnabled: true,
+        overageLimitType: 'limited',
+        overageLimitAdditional: 20,
       })
+      expect(patch.statusCode).toBe(403)
     })
 
     it('exige pertencimento ao tenant (403 para membro de outro tenant)', async () => {
@@ -713,6 +752,24 @@ describe('Persistência, consumo e auditoria de overage settings', () => {
       .from(t.auditLog)
       .where(and(eq(t.auditLog.tenantId, tenantId), eq(t.auditLog.action, 'tenant_billing_settings.updated')))
 
+  // Usa o mesmo produtor central dos fluxos fast/deep: billable representa a
+  // validação concluída e a associação ao período é resolvida pelo metering.
+  const produceValidation = async (tenantId: string) => {
+    const validationId = randomUUID()
+    return withTenant(adminPool.db, tenantId, async (tx) =>
+      recordUsageEventInTx(tx, {
+        tenantId,
+        eventType: 'usage_event',
+        kind: 'validation',
+        units: 1,
+        validationId,
+        idempotencyKey: validationBillingKey(validationId),
+        billable: true,
+        source: 'validation',
+      }),
+    )
+  }
+
   it('cria defaults para qualquer tenant novo e preserva configuração existente na inicialização', async () => {
     const tenantId = randomUUID()
     await adminPool.db.insert(t.tenant).values({ tenantId, name: 'Tenant defaults trigger' })
@@ -797,58 +854,137 @@ describe('Persistência, consumo e auditoria de overage settings', () => {
     ).rejects.toThrow()
   })
 
-  it('permite limite igual ao excedente confirmado e rejeita redução abaixo dele', async () => {
-    const { tenantId, ownerOrigin, periodStart, periodEnd } = await createTenantWithPlan(PLAN_WITH_CEILING)
+  it('usa a classificação real de billable e não subtrai a franquia duas vezes', async () => {
+    const { tenantId, ownerOrigin, billingPeriodId } = await createTenantWithPlan(PLAN_WITH_CEILING, {
+      includedValidations: 2,
+    })
     await inject('PATCH', overageSettingsPath, ownerOrigin, {
       overageEnabled: true,
       overageLimitType: 'limited',
-      overageLimitAdditional: 100,
+      overageLimitAdditional: 5,
     })
 
-    // 180 no ciclo => 80 excedentes após a franquia de 100. Eventos fora do
-    // intervalo [start,end) não entram no comprometimento.
-    await adminPool.db.insert(t.usageEvent).values([
-      {
-        eventId: randomUUID(),
-        tenantId,
-        occurredAt: new Date(periodStart.getTime() + 1000),
-        kind: 'validation',
-        units: 180,
-        billable: true,
-        validationId: randomUUID(),
-      },
-      {
-        eventId: randomUUID(),
-        tenantId,
-        occurredAt: periodEnd,
-        kind: 'validation',
-        units: 50,
-        billable: true,
-        validationId: randomUUID(),
-      },
-      {
-        eventId: randomUUID(),
-        tenantId,
-        occurredAt: new Date(periodStart.getTime() - 1000),
-        kind: 'validation',
-        units: 100,
-        billable: true,
-        validationId: randomUUID(),
-      },
-    ])
+    // Duas validações estão integralmente dentro da franquia: nenhum excedente.
+    for (let index = 0; index < 2; index += 1) {
+      expect((await produceValidation(tenantId)).billingPeriodId).toBe(billingPeriodId)
+    }
+    const withinIncluded = await inject('PATCH', overageSettingsPath, ownerOrigin, {
+      overageLimitAdditional: 1,
+    })
+    expect(withinIncluded.statusCode).toBe(200)
 
-    const equal = await inject('PATCH', overageSettingsPath, ownerOrigin, { overageLimitAdditional: 80 })
+    // A terceira validação já representa uma unidade excedente. O limite igual
+    // ao comprometido é aceito; a franquia não é subtraída novamente.
+    await produceValidation(tenantId)
+    const firstOverage = await inject('PATCH', overageSettingsPath, ownerOrigin, {
+      overageLimitAdditional: 1,
+    })
+    expect(firstOverage.statusCode).toBe(200)
+
+    // Com quatro validações há duas excedentes: igual permitido, abaixo rejeitado.
+    await produceValidation(tenantId)
+    const equal = await inject('PATCH', overageSettingsPath, ownerOrigin, { overageLimitAdditional: 2 })
     expect(equal.statusCode).toBe(200)
-    const below = await inject('PATCH', overageSettingsPath, ownerOrigin, { overageLimitAdditional: 79 })
+    const below = await inject('PATCH', overageSettingsPath, ownerOrigin, { overageLimitAdditional: 1 })
     expect(below.statusCode).toBe(409)
     expect(below.json()).toMatchObject({ code: 'OVERAGE_LIMIT_BELOW_CONSUMPTION' })
-    const above = await inject('PATCH', overageSettingsPath, ownerOrigin, { overageLimitAdditional: 120 })
+    const above = await inject('PATCH', overageSettingsPath, ownerOrigin, { overageLimitAdditional: 3 })
     expect(above.statusCode).toBe(200)
 
     const disable = await inject('PATCH', overageSettingsPath, ownerOrigin, { overageEnabled: false })
     expect(disable.statusCode).toBe(200)
     const events = await adminPool.db.select().from(t.usageEvent).where(eq(t.usageEvent.tenantId, tenantId))
-    expect(events).toHaveLength(3)
+    expect(events).toHaveLength(4)
+  })
+
+  it('não contabiliza evento associado a outro período de cobrança', async () => {
+    const { tenantId, ownerOrigin, subscriptionId, periodStart } = await createTenantWithPlan(
+      PLAN_WITH_CEILING,
+      { includedValidations: 1 },
+    )
+    await inject('PATCH', overageSettingsPath, ownerOrigin, {
+      overageEnabled: true,
+      overageLimitType: 'limited',
+      overageLimitAdditional: 5,
+    })
+    await produceValidation(tenantId)
+    await produceValidation(tenantId)
+
+    const oldPeriodStart = new Date(periodStart.getTime() - 60 * 86_400_000)
+    const oldPeriodEnd = new Date(periodStart.getTime() - 30 * 86_400_000)
+    const [oldPeriod] = await adminPool.db
+      .insert(t.tenantBillingPeriod)
+      .values({
+        tenantId,
+        subscriptionId,
+        periodStart: oldPeriodStart,
+        periodEnd: oldPeriodEnd,
+        status: 'completed',
+      })
+      .returning({ id: t.tenantBillingPeriod.id })
+    await adminPool.db.insert(t.usageEvent).values({
+      eventId: randomUUID(),
+      tenantId,
+      billingPeriodId: oldPeriod!.id,
+      occurredAt: new Date(oldPeriodStart.getTime() + 1000),
+      kind: 'validation',
+      units: 100,
+      billable: true,
+      validationId: randomUUID(),
+    })
+
+    // Há apenas um excedente no ciclo atual. As 100 unidades do ciclo antigo
+    // não podem impedir o limite correspondente ao comprometimento atual.
+    const res = await inject('PATCH', overageSettingsPath, ownerOrigin, { overageLimitAdditional: 1 })
+    expect(res.statusCode).toBe(200)
+  })
+
+  it('não atribui evento sem billingPeriodId ao período pela data e falha fechado', async () => {
+    const { tenantId, ownerOrigin } = await createTenantWithPlan(PLAN_WITH_CEILING, {
+      includedValidations: 1,
+    })
+    await inject('PATCH', overageSettingsPath, ownerOrigin, {
+      overageEnabled: true,
+      overageLimitType: 'limited',
+      overageLimitAdditional: 5,
+    })
+    await adminPool.db.insert(t.usageEvent).values({
+      eventId: randomUUID(),
+      tenantId,
+      occurredAt: new Date(),
+      kind: 'validation',
+      units: 100,
+      billable: true,
+      validationId: randomUUID(),
+    })
+
+    const res = await inject('PATCH', overageSettingsPath, ownerOrigin, { overageLimitAdditional: 2 })
+    expect(res.statusCode).toBe(409)
+    expect(res.json()).toMatchObject({ code: 'UNASSIGNED_CONSUMPTION' })
+    expect((await settingsOf(tenantId))[0]).toMatchObject({ overageLimitAdditional: 5 })
+  })
+
+  it('ignora evento histórico sem associação ocorrido fora do período atual', async () => {
+    const { tenantId, ownerOrigin, periodStart } = await createTenantWithPlan(PLAN_WITH_CEILING, {
+      includedValidations: 1,
+    })
+    await inject('PATCH', overageSettingsPath, ownerOrigin, {
+      overageEnabled: true,
+      overageLimitType: 'limited',
+      overageLimitAdditional: 5,
+    })
+    await adminPool.db.insert(t.usageEvent).values({
+      eventId: randomUUID(),
+      tenantId,
+      occurredAt: new Date(periodStart.getTime() - 1000),
+      kind: 'validation',
+      units: 100,
+      billable: true,
+      validationId: randomUUID(),
+    })
+
+    const res = await inject('PATCH', overageSettingsPath, ownerOrigin, { overageLimitAdditional: 2 })
+    expect(res.statusCode).toBe(200)
   })
 
   it('audita valores anteriores/novos e não registra no-op', async () => {

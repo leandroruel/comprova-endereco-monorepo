@@ -12,7 +12,7 @@
 
 import type { Db, DbTx } from '@comprova/db'
 import * as t from '@comprova/db'
-import { and, eq, gte, isNotNull, lt, sql, withTenant } from '@comprova/db'
+import { and, eq, gte, isNotNull, isNull, lt, sql, withTenant } from '@comprova/db'
 import { makeAssignmentService } from './assignment.service.js'
 import { findActiveBillingPeriod, normalizeCommercialSnapshot } from '@comprova/db'
 
@@ -24,6 +24,7 @@ export type OverageSettingsErrorCode =
   | 'OVERAGE_ABOVE_COMMERCIAL_CEILING'
   | 'OVERAGE_UNLIMITED_NOT_ALLOWED'
   | 'OVERAGE_LIMIT_BELOW_CONSUMPTION'
+  | 'UNASSIGNED_CONSUMPTION'
   | 'OVERAGE_LIMIT_INVALID'
   | 'NO_BILLING_PERIOD'
   | 'SETTINGS_NOT_FOUND'
@@ -192,12 +193,18 @@ export const resolveEffectiveSettings = (
   return { overageEnabled: true, overageLimitType: 'unlimited', overageLimitAdditional: null }
 }
 
-/** Soma unidades billable de validações confirmadas no intervalo [start, end). */
+/**
+ * Soma o consumo faturável de validações associado explicitamente ao período.
+ *
+ * `billable` representa toda validação concluída e faturável, dentro ou acima
+ * da franquia. Não representa apenas excedente. A franquia é descontada uma
+ * única vez pelo chamador. A associação `billing_period_id`, e não a data, é a
+ * referência de pertencimento ao ciclo.
+ */
 const getConfirmedConsumption = async (
   tx: DbTx,
   tenantId: string,
-  periodStart: Date,
-  periodEnd: Date,
+  billingPeriodId: string,
 ): Promise<number> => {
   const [row] = await tx
     .select({ consumed: sql<number>`COALESCE(SUM(${t.usageEvent.units}), 0)` })
@@ -205,13 +212,40 @@ const getConfirmedConsumption = async (
     .where(
       and(
         eq(t.usageEvent.tenantId, tenantId),
+        eq(t.usageEvent.billingPeriodId, billingPeriodId),
+        eq(t.usageEvent.billable, true),
+        isNotNull(t.usageEvent.validationId),
+      ),
+    )
+  return Number(row?.consumed ?? 0)
+}
+
+/**
+ * Detecta consumo faturável sem associação que ocorreu durante o ciclo. A data
+ * é usada apenas para identificar a incerteza, nunca para atribuir o evento ao
+ * período. Eventos históricos fora da janela corrente não interferem.
+ */
+const hasUnassignedConsumption = async (
+  tx: DbTx,
+  tenantId: string,
+  periodStart: Date,
+  periodEnd: Date,
+): Promise<boolean> => {
+  const [row] = await tx
+    .select({ eventId: t.usageEvent.eventId })
+    .from(t.usageEvent)
+    .where(
+      and(
+        eq(t.usageEvent.tenantId, tenantId),
+        isNull(t.usageEvent.billingPeriodId),
         eq(t.usageEvent.billable, true),
         isNotNull(t.usageEvent.validationId),
         gte(t.usageEvent.occurredAt, periodStart),
         lt(t.usageEvent.occurredAt, periodEnd),
       ),
     )
-  return Number(row?.consumed ?? 0)
+    .limit(1)
+  return row !== undefined
 }
 
 const present = (
@@ -357,14 +391,19 @@ export const makeOverageSettingsService = (deps: OverageSettingsServiceDeps) => 
       }
 
       if (period && effective.overageEnabled && effective.overageLimitType === 'limited') {
-        const confirmed = await getConfirmedConsumption(
-          client,
-          tenantId,
-          period.periodStart,
-          period.periodEnd,
-        )
-        // Reservas não existem antes do PR 4; o excedente confirmado é o
-        // consumo que ultrapassa a franquia, que permanece inalterada.
+        if (await hasUnassignedConsumption(client, tenantId, period.periodStart, period.periodEnd)) {
+          // Não atribuímos eventos sem billing_period_id pela data: isso
+          // alteraria retroativamente o comprometimento. Sem uma apuração
+          // confiável, qualquer configuração limitada falha fechado.
+          throw new OverageSettingsError(
+            'UNASSIGNED_CONSUMPTION',
+            'Existe consumo faturável no período sem associação ao ciclo de cobrança; regularize a associação antes de configurar um limite',
+            409,
+          )
+        }
+        const confirmed = await getConfirmedConsumption(client, tenantId, period.id)
+        // billable inclui consumo da franquia e excedente; a franquia é
+        // descontada somente aqui, nunca pelo produtor do evento.
         const committedOverage = Math.max(0, confirmed - safeConditions.includedValidations)
         if (
           effective.overageLimitAdditional !== null &&

@@ -1,25 +1,25 @@
 import type { ZodTypeProvider } from '@fastify/type-provider-zod'
 import { PROBLEM_CONTENT_TYPE, ProblemSchema, problem, problems } from '@comprova/contracts'
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify'
-import { eq, sql } from '@comprova/db'
+import { and, eq, sql, withTenant } from '@comprova/db'
 import * as t from '@comprova/db'
 import { makeOverageSettingsController } from './overage-settings.controller.js'
 import type { BillingServiceDeps } from './billing.service.js'
 import { requireOwner } from '../../plugins/organization.js'
-import { OverageSettingsResponse, UpdateOverageSettingsBody } from './overage-settings.schema.js'
+import {
+  OverageSettingsQuery,
+  OverageSettingsResponse,
+  UpdateOverageSettingsBody,
+} from './overage-settings.schema.js'
 
 export type OverageSettingsRoutesDeps = BillingServiceDeps
 
 /**
- * Middleware que resolve o tenant exclusivamente da sessão autenticada.
+ * Resolve a organização pela sessão e, opcionalmente, pelo query `tenantId`.
  *
- * O tenant NÃO vem de parâmetros de rota nem do payload. Consulta as
- * associações do usuário na sessão e define `request.organization`.
- *
- * Quando o usuário pertence a exatamente uma organização, usa essa.
- * Quando pertence a várias, retorna 400 (o cliente deve selecionar a
- * organização por outro fluxo; este endpoint não aceita tenant_id arbitrário).
- * Quando não pertence a nenhuma, retorna 403.
+ * O identificador enviado pelo cliente nunca é suficiente: a membership é
+ * sempre validada no banco antes de definir `request.organization`. Sem query,
+ * uma única organização é inferida; com múltiplas, a seleção é obrigatória.
  */
 const requireBillingSettingsAccess =
   (db: t.Db) =>
@@ -29,9 +29,29 @@ const requireBillingSettingsAccess =
       return reply.code(401).type(PROBLEM_CONTENT_TYPE).send(problems.unauthorized())
     }
 
-    // Define app.user_id para que a política RLS de organization_member libere
-    // somente as associações próprias do usuário (multi-tenant, sem contexto
-    // de tenant único).
+    const requestedTenantId = (request.query as { readonly tenantId?: string }).tenantId
+    if (requestedTenantId !== undefined) {
+      const [membership] = await withTenant(db, requestedTenantId, async (tx) =>
+        tx
+          .select({ tenantId: t.organizationMember.tenantId, role: t.organizationMember.role })
+          .from(t.organizationMember)
+          .where(
+            and(
+              eq(t.organizationMember.tenantId, requestedTenantId),
+              eq(t.organizationMember.userId, sessionUser.id),
+            ),
+          )
+          .limit(1),
+      )
+      if (!membership) {
+        return reply.code(403).type(PROBLEM_CONTENT_TYPE).send(problems.forbidden())
+      }
+      request.organization = { tenantId: membership.tenantId, userId: sessionUser.id, role: membership.role }
+      return
+    }
+
+    // Sem seleção explícita, define app.user_id para que a política RLS libere
+    // somente as associações próprias do usuário (multi-tenant).
     const memberships = await db.transaction(async (tx) => {
       await tx.execute(sql`SELECT set_config('app.user_id', ${sessionUser.id}, true)`)
       return tx
@@ -51,9 +71,9 @@ const requireBillingSettingsAccess =
         .send(
           problem(
             400,
-            'MULTIPLE_ORGANIZATIONS',
+            'ORGANIZATION_SELECTION_REQUIRED',
             'O usuário pertence a múltiplas organizações',
-            'Especifique a organização desejada',
+            'Informe tenantId como query parameter para selecionar uma organização da qual é membro',
           ),
         )
     }
@@ -80,14 +100,15 @@ export const registerOverageSettingsRoutes = (
   // ---------------------------------------------------------------------------
   // Configurações de uso excedente por organização
   // ---------------------------------------------------------------------------
-  // O tenant é obtido exclusivamente da sessão autenticada (via membership do
-  // usuário), nunca do payload nem de parâmetros de rota.
+  // A organização sempre é validada pela membership da sessão. O query
+  // tenantId apenas seleciona uma organização autorizada, nunca a concede.
 
   app.get(
     '/billing/overage-settings',
     {
       preHandler: requireBillingSettingsAccess(deps.db),
       schema: {
+        querystring: OverageSettingsQuery,
         response: {
           200: OverageSettingsResponse,
           400: ProblemSchema,
@@ -110,6 +131,7 @@ export const registerOverageSettingsRoutes = (
     {
       preHandler: [requireBillingSettingsAccess(deps.db), requireOwner],
       schema: {
+        querystring: OverageSettingsQuery,
         body: UpdateOverageSettingsBody,
         response: {
           200: OverageSettingsResponse,

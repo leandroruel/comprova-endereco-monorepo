@@ -19,6 +19,11 @@ export const UpdateOverageSettingsBody = z
 
 export type UpdateOverageSettingsBodyPayload = z.infer<typeof UpdateOverageSettingsBody>
 
+/** Seleção opcional da organização; sempre validada contra a membership da sessão. */
+export const OverageSettingsQuery = z.object({
+  tenantId: z.string().uuid().optional(),
+})
+
 /**
  * Resposta de consulta e atualização (GET/PATCH).
  *
