@@ -8,6 +8,7 @@ import {
   sql,
   withTenant,
   type Db,
+  type DbTx,
   SOFT_THRESHOLD_PERCENT,
   recordUsageEventInTx,
   type UsageEventRecorded,
@@ -29,6 +30,36 @@ interface UsageServiceDeps {
 
 export const makeUsageService = (deps: UsageServiceDeps) => {
   const { db } = deps
+
+  /**
+   * Resolve os bounds de uma consulta.
+   *
+   * - Dois bounds explícitos são usados como vieram.
+   * - Caso contrário, usa integralmente o período de cobrança vigente (dados
+   *   persistidos localmente), sem misturar um bound explícito com um bound
+   *   do período.
+   * - Sem período vigente, devolve um intervalo vazio (`now, now`): não
+   *   inventa uma janela a partir de mês-calendário nem de um único bound.
+   */
+  const resolvePeriodBounds = async (
+    tx: DbTx,
+    tenantId: string,
+    periodStart?: string,
+    periodEnd?: string,
+  ): Promise<{ readonly start: Date; readonly end: Date }> => {
+    const explicitStart = parseDate(periodStart)
+    const explicitEnd = parseDate(periodEnd)
+    if (explicitStart && explicitEnd) {
+      return { start: explicitStart, end: explicitEnd }
+    }
+
+    const now = new Date()
+    const activePeriod = await getActiveBillingPeriod(tenantId, now, tx)
+    if (activePeriod) {
+      return { start: activePeriod.periodStart, end: activePeriod.periodEnd }
+    }
+    return { start: now, end: now }
+  }
 
   /**
    * Registra um evento de uso de forma idempotente (nova transação via
@@ -82,14 +113,12 @@ export const makeUsageService = (deps: UsageServiceDeps) => {
       // O bound omitido é o período de cobrança vigente (vindo da assinatura
       // persistida localmente), não o mês-calendário. Sem período vigente, usa
       // um intervalo vazio para não inventar um ciclo.
-      let periodStart = parseDate(query.periodStart)
-      let periodEnd = parseDate(query.periodEnd)
-      if (!periodStart || !periodEnd) {
-        const now = new Date()
-        const activePeriod = await getActiveBillingPeriod(tenantId, now, tx)
-        periodStart ??= activePeriod?.periodStart ?? now
-        periodEnd ??= activePeriod?.periodEnd ?? now
-      }
+      const { start: periodStart, end: periodEnd } = await resolvePeriodBounds(
+        tx,
+        tenantId,
+        query.periodStart,
+        query.periodEnd,
+      )
 
       const rows = await tx
         .select({
@@ -269,14 +298,12 @@ export const makeUsageService = (deps: UsageServiceDeps) => {
       // O intervalo omitido é o período de cobrança vigente (vindo da
       // assinatura persistida localmente), não o mês-calendário. Sem período
       // vigente, usa um intervalo vazio para não inventar um ciclo.
-      let periodStart = parseDate(query.periodStart)
-      let periodEnd = parseDate(query.periodEnd)
-      if (!periodStart || !periodEnd) {
-        const now = new Date()
-        const activePeriod = await getActiveBillingPeriod(tenantId, now, tx)
-        periodStart ??= activePeriod?.periodStart ?? now
-        periodEnd ??= activePeriod?.periodEnd ?? now
-      }
+      const { start: periodStart, end: periodEnd } = await resolvePeriodBounds(
+        tx,
+        tenantId,
+        query.periodStart,
+        query.periodEnd,
+      )
 
       const conditions = [
         eq(t.usageEvent.tenantId, tenantId),
@@ -381,14 +408,7 @@ export const makeUsageService = (deps: UsageServiceDeps) => {
       // O intervalo omitido é o período de cobrança vigente (vindo da
       // assinatura persistida localmente), não o mês-calendário. Sem período
       // vigente, usa um intervalo vazio para não inventar um ciclo.
-      let ps = parseDate(periodStart)
-      let pe = parseDate(periodEnd)
-      if (!ps || !pe) {
-        const now = new Date()
-        const activePeriod = await getActiveBillingPeriod(tenantId, now, tx)
-        ps ??= activePeriod?.periodStart ?? now
-        pe ??= activePeriod?.periodEnd ?? now
-      }
+      const { start: ps, end: pe } = await resolvePeriodBounds(tx, tenantId, periodStart, periodEnd)
 
       // Validações concluídas no período, selecionadas pelo tempo de
       // conclusão (`completed_at`), não pelo `created_at`. Apenas validações
