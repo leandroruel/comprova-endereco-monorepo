@@ -145,13 +145,10 @@ const readCurrency = (plan: PlanDto): Currency =>
 const readDebitMode = (plan: PlanDto): DebitMode =>
   plan.features['debitMode'] === 'strict' ? 'strict' : 'grace'
 
-const readOverageAllowed = (plan: PlanDto): boolean =>
-  plan.overageAllowed === true
+const readOverageAllowed = (plan: PlanDto): boolean => plan.overageAllowed === true
 
 const readMaxOverageUnits = (plan: PlanDto): string =>
-  plan.maxOverageUnits === null || plan.maxOverageUnits === undefined
-    ? ''
-    : String(plan.maxOverageUnits)
+  plan.maxOverageUnits === null || plan.maxOverageUnits === undefined ? '' : String(plan.maxOverageUnits)
 
 const parseFeatures = (value: string): string[] => {
   const unique = new Set(
@@ -296,8 +293,7 @@ const buildFeatures = (form: PlanFormState): PlanFeaturesInput => ({
   trialDays: parseInteger(form.trialPeriodDays) ?? 0,
   features: parseFeatures(form.featuresText),
   overageAllowed: form.overageAllowed,
-  maxOverageUnits:
-    form.maxOverageUnits.trim() === '' ? null : parseInteger(form.maxOverageUnits) ?? null,
+  maxOverageUnits: form.maxOverageUnits.trim() === '' ? null : (parseInteger(form.maxOverageUnits) ?? null),
 })
 
 const buildServices = (form: PlanFormState): PlanServiceAssociationInput[] =>

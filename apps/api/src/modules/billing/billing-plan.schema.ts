@@ -54,10 +54,12 @@ export type PlanServiceAssociationPayload = z.infer<typeof PlanServiceAssociatio
  * maxOverageUnits deve ser exatamente 0.
  */
 const overageRefinement = (value: {
-  readonly features?: {
-    readonly overageAllowed?: boolean | undefined
-    readonly maxOverageUnits?: number | null | undefined
-  } | undefined
+  readonly features?:
+    | {
+        readonly overageAllowed?: boolean | undefined
+        readonly maxOverageUnits?: number | null | undefined
+      }
+    | undefined
 }): boolean => {
   const features = value.features
   if (!features) return true
@@ -68,24 +70,24 @@ const overageRefinement = (value: {
   return true
 }
 
-export const CreatePlanBody = z.object({
-  name: z.string().trim().min(1, 'Nome do plano é obrigatório').max(100),
-  description: z.string().trim().max(500).optional(),
-  providerName: z.enum(['stripe']),
-  monthlyPriceMicros: z.number().int().nonnegative(),
-  interval: z.enum(['month', 'year']).default('month'),
-  intervalCount: z.number().int().positive().default(1),
-  trialPeriodDays: z.number().int().nonnegative().default(0),
-  features: PlanFeaturesSchema.optional(),
-  idempotencyKey: z.string().min(1).optional(),
-  /** Serviços incluídos no plano (persistidos na mesma transação do plano). */
-  services: z.array(PlanServiceAssociationSchema).optional(),
-})
-.refine(overageRefinement, {
-  message:
-    'Quando overageAllowed é false, maxOverageUnits deve ser 0 (não pode ser null nem positivo)',
-  path: ['features', 'maxOverageUnits'],
-})
+export const CreatePlanBody = z
+  .object({
+    name: z.string().trim().min(1, 'Nome do plano é obrigatório').max(100),
+    description: z.string().trim().max(500).optional(),
+    providerName: z.enum(['stripe']),
+    monthlyPriceMicros: z.number().int().nonnegative(),
+    interval: z.enum(['month', 'year']).default('month'),
+    intervalCount: z.number().int().positive().default(1),
+    trialPeriodDays: z.number().int().nonnegative().default(0),
+    features: PlanFeaturesSchema.optional(),
+    idempotencyKey: z.string().min(1).optional(),
+    /** Serviços incluídos no plano (persistidos na mesma transação do plano). */
+    services: z.array(PlanServiceAssociationSchema).optional(),
+  })
+  .refine(overageRefinement, {
+    message: 'Quando overageAllowed é false, maxOverageUnits deve ser 0 (não pode ser null nem positivo)',
+    path: ['features', 'maxOverageUnits'],
+  })
 
 export const UpdatePlanBody = z
   .object({
@@ -108,16 +110,18 @@ export const UpdatePlanBody = z
   .refine((value) => Object.keys(value).length > 0, {
     message: 'Informe ao menos um campo para atualizar',
   })
-  .refine((value) => {
-    if (value.services !== undefined && value.expectedServicesVersion === undefined) return false
-    return true
-  }, {
-    message: 'Informe a versão das associações lida antes da edição',
-    path: ['expectedServicesVersion'],
-  })
+  .refine(
+    (value) => {
+      if (value.services !== undefined && value.expectedServicesVersion === undefined) return false
+      return true
+    },
+    {
+      message: 'Informe a versão das associações lida antes da edição',
+      path: ['expectedServicesVersion'],
+    },
+  )
   .refine(overageRefinement, {
-    message:
-      'Quando overageAllowed é false, maxOverageUnits deve ser 0 (não pode ser null nem positivo)',
+    message: 'Quando overageAllowed é false, maxOverageUnits deve ser 0 (não pode ser null nem positivo)',
     path: ['features', 'maxOverageUnits'],
   })
 
