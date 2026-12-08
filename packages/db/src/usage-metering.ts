@@ -62,6 +62,11 @@ export const recordUsageEventInTx = async (
     readonly idempotencyKey?: string | null
     readonly billable?: boolean
     readonly source?: string | null
+    /** Período original da reserva (opcional). Quando fornecido, preserva o
+     * ciclo de cobrança da operação original em vez de resolver pelo
+     * timestamp atual. Usado para manter o evento associado ao ciclo P1
+     * quando a confirmação ocorre no ciclo P2. */
+    readonly billingPeriodId?: string | null
   },
 ): Promise<UsageEventRecorded> => {
   const {
@@ -74,6 +79,7 @@ export const recordUsageEventInTx = async (
     idempotencyKey = null,
     billable = false,
     source = null,
+    billingPeriodId: providedBillingPeriodId = null,
   } = input
 
   const key = idempotencyKey ?? randomUUID()
@@ -192,20 +198,37 @@ export const recordUsageEventInTx = async (
     // gravado com billing_period_id NULL e a cota não é avaliada: sem janela
     // contratual não há como apurar consumo, e inventar uma (ex.:
     // date_trunc('month')) atribuiria o consumo ao ciclo errado.
-    let billingPeriodId: string | null = null
+    //
+    // Se um `billingPeriodId` foi fornecido (da reserva original), usa esse
+    // período em vez de resolver pelo timestamp atual. Isso preserva o ciclo
+    // original da operação quando a confirmação ocorre em um ciclo diferente
+    // da reserva (ex.: reserva no P1, confirmação no P2).
+    let billingPeriodId: string | null = providedBillingPeriodId
+    let period: Awaited<ReturnType<typeof findBillingPeriodAt> | null> = null
     if (billable) {
-      // Usa transaction_timestamp() do Postgres — a mesma referência do
-      // occurred_at — para escolher o período e delimitar a cota.
-      const [clock] = await tx.execute<{ readonly now: Date | string }>(
-        sql`SELECT transaction_timestamp() AS now`,
-      )
-      const rawNow = clock!.now
-      const now = rawNow instanceof Date ? rawNow : new Date(rawNow)
-      // `findBillingPeriodAt` aceita períodos já encerrados: uma renovação
-      // concorrente pode completar o ciclo entre o início da transação e esta
-      // consulta, e o evento (ocorrido no ciclo antigo) ainda pertence a ele.
-      const period = await findBillingPeriodAt(tx, tenantId, now)
-      billingPeriodId = period?.id ?? null
+      if (billingPeriodId === null) {
+        // Usa transaction_timestamp() do Postgres — a mesma referência do
+        // occurred_at — para escolher o período e delimitar a cota.
+        const [clock] = await tx.execute<{ readonly now: Date | string }>(
+          sql`SELECT transaction_timestamp() AS now`,
+        )
+        const rawNow = clock!.now
+        const now = rawNow instanceof Date ? rawNow : new Date(rawNow)
+        // `findBillingPeriodAt` aceita períodos já encerrados: uma renovação
+        // concorrente pode completar o ciclo entre o início da transação e esta
+        // consulta, e o evento (ocorrido no ciclo antigo) ainda pertence a ele.
+        period = await findBillingPeriodAt(tx, tenantId, now)
+        billingPeriodId = period?.id ?? null
+      } else {
+        // Se um período foi fornecido, precisamos buscá-lo para obter os
+        // bounds (periodStart/periodEnd) usados na verificação de cota.
+        const [found] = await tx
+          .select()
+          .from(t.tenantBillingPeriod)
+          .where(eq(t.tenantBillingPeriod.id, billingPeriodId))
+          .limit(1)
+        period = found ?? null
+      }
 
       const tenantRow = await tx
         .select({ monthlyQuota: t.tenant.monthlyQuota })

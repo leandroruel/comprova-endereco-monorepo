@@ -476,7 +476,9 @@ export const emitOutcomeEvents = async (
   const billable = !write.externalUnavailability
 
   // Não faturável: não reserva nem confirma cota. Apenas registra o evento
-  // de rastreabilidade e retorna cedo, sem exigir período de cobrança ativo.
+  // de rastreabilidade e publica o evento de conclusão, sem exigir período
+  // de cobrança ativo. A conclusão técnica (`completed`) continua válida
+  // mesmo quando não é faturável (ADR-0044 §3).
   if (!billable) {
     await recordUsageEventInTx(tx, {
       tenantId: write.tenantId,
@@ -487,6 +489,35 @@ export const emitOutcomeEvents = async (
       billable: false,
       source: 'deep',
     })
+
+    // Publica validation.completed para conclusões não faturáveis também.
+    const nonBillablePayload = {
+      tenant_id: write.tenantId,
+      validation_id: write.validationId,
+      claim_id: write.claimId,
+      claim_type: write.claimType,
+      verdict: write.verdict,
+    }
+    const existingNonBillable = await tx
+      .select({ outboxId: t.outbox.outboxId })
+      .from(t.outbox)
+      .where(
+        and(
+          eq(t.outbox.aggregate, 'validation'),
+          eq(t.outbox.aggregateId, write.validationId),
+          eq(t.outbox.eventType, 'validation.completed'),
+          sql`${t.outbox.payload} = ${JSON.stringify(nonBillablePayload)}::jsonb`,
+        ),
+      )
+      .limit(1)
+    if (existingNonBillable.length === 0) {
+      await tx.insert(t.outbox).values({
+        aggregate: 'validation',
+        aggregateId: write.validationId,
+        eventType: 'validation.completed',
+        payload: nonBillablePayload,
+      })
+    }
     return { blockedByQuota: false }
   }
 
@@ -513,6 +544,10 @@ export const emitOutcomeEvents = async (
       idempotencyKey: validationBillingKey(write.validationId),
       billable,
       source: 'deep',
+      // Preserva o período original da reserva: se a operação atravessa
+      // ciclos (reserva em P1, confirmação em P2), o evento permanece
+      // associado ao ciclo da reserva original (P1), não ao timestamp atual.
+      billingPeriodId: reservation.billingPeriodId,
     })
 
     // Confirma a reserva com o eventId real do evento de consumo.
@@ -525,9 +560,18 @@ export const emitOutcomeEvents = async (
 
     // PR 4: NÃO faz débito de wallet aqui. O débito financeiro pertence ao PR 5.
   } catch (err) {
-    // A cota hard impediu o faturamento (ConsumptionServiceError de capacidade
-    // ou QuotaExceededError). Marcar a validação com blocked_quota.
-    if (err instanceof ConsumptionServiceError || err instanceof QuotaExceededError) {
+    // Somente erros que representam efetivamente falta de capacidade seguem
+    // o fluxo `blocked_quota`. Erros de configuração, snapshot inválido,
+    // organização não encontrada e erros de finalização são propagados como
+    // erros inesperados, preservando rollback e observabilidade.
+    const isCapacityError =
+      (err instanceof ConsumptionServiceError &&
+        (err.code === 'OVERAGE_NOT_ALLOWED' ||
+          err.code === 'OVERAGE_ABOVE_COMMERCIAL_CEILING' ||
+          err.code === 'OVERAGE_UNLIMITED_NOT_ALLOWED')) ||
+      err instanceof QuotaExceededError
+
+    if (isCapacityError) {
       await tx
         .update(t.validation)
         .set({
