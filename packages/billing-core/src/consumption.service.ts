@@ -21,18 +21,13 @@
 
 import type { Db, DbTx } from '@comprova/db'
 import * as t from '@comprova/db'
-import { and, eq, inArray, isNotNull, lt, sql } from '@comprova/db'
+import { and, eq, isNotNull, lt, sql } from '@comprova/db'
 import { makeAssignmentService } from './assignment.service.js'
 import { findActiveBillingPeriod, normalizeCommercialSnapshot } from '@comprova/db'
 
 export type ConsumptionBucket = 'included' | 'overage'
 
-export type ConsumptionReservationStatus =
-  | 'reserved'
-  | 'confirmed'
-  | 'released'
-  | 'expired'
-  | 'ambiguous'
+export type ConsumptionReservationStatus = 'reserved' | 'confirmed' | 'released' | 'expired' | 'ambiguous'
 
 export interface CommercialConditions {
   readonly eligibility: {
@@ -112,7 +107,6 @@ export type ConsumptionServiceErrorCode =
   | 'OVERAGE_UNLIMITED_NOT_ALLOWED'
   | 'RESERVATION_NOT_FOUND'
   | 'RESERVATION_ALREADY_CONFIRMED'
-  | 'RESERVATION_ALREADY_RELEASED'
   | 'RESERVATION_ALREADY_EXPIRED'
   | 'RESERVATION_ALREADY_AMBIGUOUS'
   | 'NO_BILLING_PERIOD'
@@ -134,16 +128,13 @@ const DEFAULT_BUCKET: ConsumptionBucket = 'included'
 const DEFAULT_UNITS = 1
 const RESERVATION_TTL_MS = 30 * 60 * 1000 // 30 minutos
 
-const normalizeBucket = (value: string): ConsumptionBucket =>
-  value === 'overage' ? 'overage' : 'included'
+const normalizeBucket = (value: string): ConsumptionBucket => (value === 'overage' ? 'overage' : 'included')
 
 /**
  * Lê e valida as condições comerciais do snapshot. V1 é normalizado
  * conservadoramente. Dados ausentes ou inválidos nunca concedem elegibilidade.
  */
-const readCommercialConditionsFromSnapshot = (
-  snapshotValue: unknown,
-): CommercialConditions | null => {
+const readCommercialConditionsFromSnapshot = (snapshotValue: unknown): CommercialConditions | null => {
   if (typeof snapshotValue !== 'object' || snapshotValue === null || Array.isArray(snapshotValue)) {
     return null
   }
@@ -219,18 +210,17 @@ const ensureReservation = async (
       .returning()
 
     if (!inserted) {
-      throw new ConsumptionServiceError(
-        'INVALID_INPUT',
-        'Não foi possível criar a reserva de consumo',
-        409,
-      )
+      throw new ConsumptionServiceError('INVALID_INPUT', 'Não foi possível criar a reserva de consumo', 409)
     }
     return inserted
   } catch (error) {
     // Violação de constraint única: outra requisição já criou a reserva para
     // a mesma validação. Trata como replay (idempotente).
     const errorMessage = error instanceof Error ? error.message : String(error)
-    if (errorMessage.includes('uq_tenant_consumption_reservation_validation') || errorMessage.includes('duplicate key')) {
+    if (
+      errorMessage.includes('uq_tenant_consumption_reservation_validation') ||
+      errorMessage.includes('duplicate key')
+    ) {
       const [replay] = await c
         .select()
         .from(t.tenantConsumptionReservation)
@@ -262,12 +252,7 @@ const calculateConsumption = async (
   const [period] = await c
     .select()
     .from(t.tenantBillingPeriod)
-    .where(
-      and(
-        eq(t.tenantBillingPeriod.id, billingPeriodId),
-        eq(t.tenantBillingPeriod.tenantId, tenantId),
-      ),
-    )
+    .where(and(eq(t.tenantBillingPeriod.id, billingPeriodId), eq(t.tenantBillingPeriod.tenantId, tenantId)))
     .limit(1)
 
   // Consumo confirmado (eventos faturáveis já gravados no período).
@@ -293,7 +278,7 @@ const calculateConsumption = async (
         eq(t.tenantConsumptionReservation.tenantId, tenantId),
         eq(t.tenantConsumptionReservation.billingPeriodId, billingPeriodId),
         isNotNull(t.tenantConsumptionReservation.validationId),
-        inArray(t.tenantConsumptionReservation.status, ['reserved', 'confirmed']),
+        eq(t.tenantConsumptionReservation.status, 'reserved'),
       ),
     )
   const reservedConsumption = Number(reservedRow?.reserved ?? 0)
@@ -388,7 +373,10 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
       return runReserve(c, input)
     })
 
-    async function runReserve(c: DbTx, input: ReserveConsumptionInput): Promise<ConsumptionReservationOutput> {
+    async function runReserve(
+      c: DbTx,
+      input: ReserveConsumptionInput,
+    ): Promise<ConsumptionReservationOutput> {
       // Lock do tenant para serializar reservas concorrentes.
       await c.execute(sql`SELECT 1 FROM tenant WHERE tenant_id = ${input.tenantId} FOR UPDATE`)
 
@@ -399,6 +387,22 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
         .limit(1)
       if (!tenantRow) {
         throw new ConsumptionServiceError('ORGANIZATION_NOT_FOUND', 'Organização não encontrada', 404)
+      }
+
+      // === Resolve replay primeiro: se já existe reserva para a validação,
+      // retorna-a com o validationId original (não gera novo UUID).
+      const [existingReservation] = await c
+        .select()
+        .from(t.tenantConsumptionReservation)
+        .where(
+          and(
+            eq(t.tenantConsumptionReservation.tenantId, input.tenantId),
+            eq(t.tenantConsumptionReservation.validationId, input.validationId),
+          ),
+        )
+        .limit(1)
+      if (existingReservation) {
+        return presentReservation(c, existingReservation)
       }
 
       // Atribuição comercial vigente + snapshot.
@@ -421,13 +425,23 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
         )
       }
 
+      // Configurações de excedente do tenant (opt-in). Sobrescreve/restringe
+      // a elegibilidade do snapshot: se o tenant não habilitou excedente, nunca
+      // se reserva em overage, independentemente do snapshot.
+      const [settingsRow] = await c
+        .select({
+          overageEnabled: t.tenantBillingSettings.overageEnabled,
+          overageLimitAdditional: t.tenantBillingSettings.overageLimitAdditional,
+        })
+        .from(t.tenantBillingSettings)
+        .where(eq(t.tenantBillingSettings.tenantId, input.tenantId))
+        .limit(1)
+      const overageEnabledByTenant = settingsRow?.overageEnabled ?? false
+      const overageLimitAdditional = settingsRow?.overageLimitAdditional ?? null
+
       const units = input.units ?? DEFAULT_UNITS
       if (!Number.isSafeInteger(units) || units <= 0) {
-        throw new ConsumptionServiceError(
-          'INVALID_INPUT',
-          'As unidades devem ser um inteiro positivo',
-          400,
-        )
+        throw new ConsumptionServiceError('INVALID_INPUT', 'As unidades devem ser um inteiro positivo', 400)
       }
 
       // Período de cobrança vigente.
@@ -445,7 +459,13 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
       let bucket: ConsumptionBucket = DEFAULT_BUCKET
 
       // Consumo já confirmado e reservado no período.
-      const calculation = await calculateConsumption(c, input.tenantId, period.id, conditions.includedValidations, conditions.eligibility)
+      const calculation = await calculateConsumption(
+        c,
+        input.tenantId,
+        period.id,
+        conditions.includedValidations,
+        conditions.eligibility,
+      )
       const commercialEligibility = conditions.eligibility
 
       // Calcula franquia restante primeiro, depois decide se usa overage.
@@ -456,27 +476,40 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
         bucket = 'included'
       } else {
         // Franquia esgotada: precisa de excedente.
-        if (!commercialEligibility.allowed) {
+        // O tenant deve ter optado por excedente (overage_enabled) e o
+        // snapshot deve permitir. Usa o mais restritivo entre o teto do
+        // snapshot e o limite adicional do tenant.
+        if (!overageEnabledByTenant || !commercialEligibility.allowed) {
           throw new ConsumptionServiceError(
             'OVERAGE_NOT_ALLOWED',
             'O plano atribuído à organização não permite uso excedente',
             403,
           )
         }
-        const maxOverageUnits = commercialEligibility.maxOverageUnits
-        if (maxOverageUnits === null) {
-          bucket = 'overage' // ilimitado
-        } else {
+        // Limite efetivo de excedente: o mais restritivo entre o teto
+        // comercial do snapshot e o limite adicional configurado no tenant.
+        const snapshotMaxOverage = commercialEligibility.maxOverageUnits
+        let effectiveMaxOverage: number | null = null
+        if (snapshotMaxOverage !== null && overageLimitAdditional !== null) {
+          effectiveMaxOverage = Math.min(snapshotMaxOverage, overageLimitAdditional)
+        } else if (snapshotMaxOverage !== null) {
+          effectiveMaxOverage = snapshotMaxOverage
+        } else if (overageLimitAdditional !== null) {
+          effectiveMaxOverage = overageLimitAdditional
+        }
+        // effectiveMaxOverage === null → ilimitado
+
+        if (effectiveMaxOverage !== null) {
           const committedOverage = calculation.reservedOverage
-          if (committedOverage + units > maxOverageUnits) {
+          if (committedOverage + units > effectiveMaxOverage) {
             throw new ConsumptionServiceError(
               'OVERAGE_ABOVE_COMMERCIAL_CEILING',
-              `O limite adicional excede o teto comercial do plano (${maxOverageUnits})`,
+              `O limite adicional excede o teto comercial efetivo (${effectiveMaxOverage})`,
               409,
             )
           }
-          bucket = 'overage'
         }
+        bucket = 'overage'
       }
 
       const expiresAt = new Date(now.getTime() + RESERVATION_TTL_MS)
@@ -515,7 +548,10 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
       return runConfirm(c, input)
     })
 
-    async function runConfirm(c: DbTx, input: ConfirmConsumptionInput): Promise<ConsumptionReservationOutput> {
+    async function runConfirm(
+      c: DbTx,
+      input: ConfirmConsumptionInput,
+    ): Promise<ConsumptionReservationOutput> {
       await c.execute(sql`SELECT 1 FROM tenant WHERE tenant_id = ${input.tenantId} FOR UPDATE`)
 
       const [reservation] = await c
@@ -536,18 +572,34 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
         return presentReservation(c, reservation)
       }
       if (reservation.status === 'released') {
-        throw new ConsumptionServiceError(
-          'RESERVATION_ALREADY_RELEASED',
-          'A reserva já foi liberada',
-          409,
-        )
+        // Reabre uma reserva previamente liberada para confirmação (retry de
+        // validação que antes não era faturável e agora é). Isso permite que o
+        // deep path reutilize a reserva do fast path quando a conclusão se torna
+        // faturável em uma reexecução posterior.
+        const [updated] = await c
+          .update(t.tenantConsumptionReservation)
+          .set({
+            status: 'confirmed',
+            usageEventId: input.usageEventId,
+            confirmedAt: new Date(),
+            releasedAt: null,
+            releaseReason: null,
+            updatedAt: new Date(),
+            updatedBy: input.updatedBy ?? null,
+          })
+          .where(eq(t.tenantConsumptionReservation.reservationId, input.reservationId))
+          .returning()
+        if (!updated) {
+          throw new ConsumptionServiceError(
+            'RESERVATION_NOT_FOUND',
+            'Falha ao reabrir e confirmar a reserva',
+            409,
+          )
+        }
+        return presentReservation(c, updated)
       }
       if (reservation.status === 'expired') {
-        throw new ConsumptionServiceError(
-          'RESERVATION_ALREADY_EXPIRED',
-          'A reserva já expirou',
-          409,
-        )
+        throw new ConsumptionServiceError('RESERVATION_ALREADY_EXPIRED', 'A reserva já expirou', 409)
       }
       if (reservation.status === 'ambiguous') {
         throw new ConsumptionServiceError(
@@ -570,11 +622,7 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
         .where(eq(t.tenantConsumptionReservation.reservationId, input.reservationId))
         .returning()
       if (!updated) {
-        throw new ConsumptionServiceError(
-          'RESERVATION_NOT_FOUND',
-          'Falha ao confirmar a reserva',
-          409,
-        )
+        throw new ConsumptionServiceError('RESERVATION_NOT_FOUND', 'Falha ao confirmar a reserva', 409)
       }
 
       return presentReservation(c, updated)
@@ -597,7 +645,10 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
       return runRelease(c, input)
     })
 
-    async function runRelease(c: DbTx, input: ReleaseConsumptionInput): Promise<ConsumptionReservationOutput> {
+    async function runRelease(
+      c: DbTx,
+      input: ReleaseConsumptionInput,
+    ): Promise<ConsumptionReservationOutput> {
       await c.execute(sql`SELECT 1 FROM tenant WHERE tenant_id = ${input.tenantId} FOR UPDATE`)
 
       const [reservation] = await c
@@ -625,11 +676,7 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
         )
       }
       if (reservation.status === 'expired') {
-        throw new ConsumptionServiceError(
-          'RESERVATION_ALREADY_EXPIRED',
-          'A reserva já expirou',
-          409,
-        )
+        throw new ConsumptionServiceError('RESERVATION_ALREADY_EXPIRED', 'A reserva já expirou', 409)
       }
       if (reservation.status === 'ambiguous') {
         throw new ConsumptionServiceError(
@@ -651,11 +698,7 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
         .where(eq(t.tenantConsumptionReservation.reservationId, input.reservationId))
         .returning()
       if (!updated) {
-        throw new ConsumptionServiceError(
-          'RESERVATION_NOT_FOUND',
-          'Falha ao liberar a reserva',
-          409,
-        )
+        throw new ConsumptionServiceError('RESERVATION_NOT_FOUND', 'Falha ao liberar a reserva', 409)
       }
 
       return presentReservation(c, updated)
@@ -712,7 +755,10 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
       return runReconcile(client, tenantId)
     })
 
-    async function runReconcile(c: DbTx, tenantId: string): Promise<{
+    async function runReconcile(
+      c: DbTx,
+      tenantId: string,
+    ): Promise<{
       readonly confirmed: number
       readonly expired: number
       readonly ambiguous: number
@@ -720,17 +766,27 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
     }> {
       const now = new Date()
 
-      // 1. Reservas 'reserved' com evento de consumo já existente → confirmar.
+      // 1. Reservas 'reserved' com unidade de faturamento canônica em
+      //    usage_billing_unit → confirmar. A busca pela unidade canônica usa a
+      //    tabela usage_billing_unit (garantia de (tenant_id, validation_id)
+      //    única) em vez de filtrar reservas por usage_event_id, pois a coluna
+      //    pode estar NULL mesmo quando há evento canônico (ADR-0044 §3).
       const toConfirm = await c
         .select({
           reservationId: t.tenantConsumptionReservation.reservationId,
         })
         .from(t.tenantConsumptionReservation)
+        .innerJoin(
+          t.usageBillingUnit,
+          and(
+            eq(t.usageBillingUnit.tenantId, t.tenantConsumptionReservation.tenantId),
+            eq(t.usageBillingUnit.validationId, t.tenantConsumptionReservation.validationId),
+          ),
+        )
         .where(
           and(
             eq(t.tenantConsumptionReservation.tenantId, tenantId),
             eq(t.tenantConsumptionReservation.status, 'reserved'),
-            isNotNull(t.tenantConsumptionReservation.usageEventId),
           ),
         )
 

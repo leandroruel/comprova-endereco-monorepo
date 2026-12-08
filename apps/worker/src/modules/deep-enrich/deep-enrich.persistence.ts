@@ -13,6 +13,7 @@ import {
 import * as t from '@comprova/db'
 import type { ClaimType, Signal, SubjectType, Verdict } from '@comprova/core'
 import { randomUUID } from 'node:crypto'
+import { ConsumptionServiceError } from '@comprova/billing-core'
 import type { PriorSignalRow } from './deep-enrich.signals.js'
 import { makeConsumptionService } from '@comprova/billing-core'
 
@@ -473,6 +474,22 @@ export const emitOutcomeEvents = async (
   }
 
   const billable = !write.externalUnavailability
+
+  // Não faturável: não reserva nem confirma cota. Apenas registra o evento
+  // de rastreabilidade e retorna cedo, sem exigir período de cobrança ativo.
+  if (!billable) {
+    await recordUsageEventInTx(tx, {
+      tenantId: write.tenantId,
+      eventType: 'processing_attempt',
+      kind: 'deep',
+      units: 1,
+      validationId: write.validationId,
+      billable: false,
+      source: 'deep',
+    })
+    return { blockedByQuota: false }
+  }
+
   try {
     // Reserva de consumo (PR 4): reserva antes da execução dos checkers para
     // evitar que duas requisições simultâneas consumam a mesma unidade.
@@ -480,80 +497,53 @@ export const emitOutcomeEvents = async (
     const reservation = await consumptionService.reserveConsumption({
       tenantId: write.tenantId,
       validationId: write.validationId,
-      idempotencyKey: billable ? validationBillingKey(write.validationId) : `deep:${write.validationId}`,
+      idempotencyKey: validationBillingKey(write.validationId),
       units: 1,
       updatedBy: undefined,
     })
 
-    if (billable) {
-      // Registra o evento de uso faturável primeiro, para obter o eventId real.
-      const usageEventRecorded = await recordUsageEventInTx(tx, {
-        tenantId: write.tenantId,
-        eventType: 'usage_event',
-        kind: 'deep',
-        units: 1,
-        costMicros: null,
-        validationId: write.validationId,
-        idempotencyKey: validationBillingKey(write.validationId),
-        billable,
-        source: 'deep',
-      })
+    // Registra o evento de uso faturável primeiro, para obter o eventId real.
+    const usageEventRecorded = await recordUsageEventInTx(tx, {
+      tenantId: write.tenantId,
+      eventType: 'usage_event',
+      kind: 'deep',
+      units: 1,
+      costMicros: null,
+      validationId: write.validationId,
+      idempotencyKey: validationBillingKey(write.validationId),
+      billable,
+      source: 'deep',
+    })
 
-      // Confirma a reserva com o eventId real do evento de consumo.
-      await consumptionService.confirmConsumption({
-        tenantId: write.tenantId,
-        reservationId: reservation.reservationId,
-        usageEventId: usageEventRecorded.eventId as string,
-        updatedBy: undefined,
-      })
+    // Confirma a reserva com o eventId real do evento de consumo.
+    await consumptionService.confirmConsumption({
+      tenantId: write.tenantId,
+      reservationId: reservation.reservationId,
+      usageEventId: usageEventRecorded.eventId as string,
+      updatedBy: undefined,
+    })
 
-      // PR 4: NÃO faz débito de wallet aqui. O débito financeiro pertence ao PR 5.
-    } else {
-      // Não faturável: libera a reserva.
-      await consumptionService.releaseConsumption({
-        tenantId: write.tenantId,
-        reservationId: reservation.reservationId,
-        reason: 'conclusão não faturável (indisponibilidade de fonte externa)',
-        updatedBy: undefined,
-      })
-
-      // Registra evento não-faturável para rastreabilidade.
-      await recordUsageEventInTx(tx, {
-        tenantId: write.tenantId,
-        eventType: 'processing_attempt',
-        kind: 'deep',
-        units: 1,
-        validationId: write.validationId,
-        billable: false,
-        source: 'deep',
-      })
-    }
+    // PR 4: NÃO faz débito de wallet aqui. O débito financeiro pertence ao PR 5.
   } catch (err) {
-    if (err instanceof QuotaExceededError) {
-      // A cota hard impediu o faturamento. Marcar a validação com um estado de
-      // negócio explícito (blocked_quota) em vez de deixá-la em queued/partial
-      // sem indicação do motivo. O erro NÃO é relançado: o caller decide o
-      // fluxo de retry baseado no retorno.
+    // A cota hard impediu o faturamento (ConsumptionServiceError de capacidade
+    // ou QuotaExceededError). Marcar a validação com blocked_quota.
+    if (err instanceof ConsumptionServiceError || err instanceof QuotaExceededError) {
       await tx
         .update(t.validation)
         .set({
           status: 'blocked_quota',
-          quotaBlockedReason: err.message,
-          // A validação não foi concluída com sucesso; completed_at permanece
-          // nulo até que o processamento possa ser retomado (quota aumentada).
+          quotaBlockedReason: err instanceof Error ? err.message : String(err),
           completedAt: null,
         })
         .where(eq(t.validation.validationId, write.validationId))
 
-      // Publicar evento de conclusão bloqueada por quota (idempotente: não
-      // duplica o mesmo evento lógico em retry de Activity).
       const blockedPayload = {
         tenant_id: write.tenantId,
         validation_id: write.validationId,
         claim_id: write.claimId,
         claim_type: write.claimType,
         verdict: write.verdict,
-        quota_blocked_reason: err.message,
+        quota_blocked_reason: err instanceof Error ? err.message : String(err),
       }
       const existingBlocked = await tx
         .select({ outboxId: t.outbox.outboxId })

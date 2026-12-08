@@ -8,6 +8,7 @@ import { sql } from 'drizzle-orm'
 import {
   bigint,
   boolean,
+  check,
   foreignKey,
   index,
   integer,
@@ -400,10 +401,7 @@ export const tenantConsumptionReservation = pgTable(
       .notNull()
       .references(() => tenantBillingPeriod.id),
     idempotencyKey: text('idempotency_key').notNull(),
-    bucket: text('bucket')
-      .notNull()
-      .default('included')
-      .$type<'included' | 'overage'>(),
+    bucket: text('bucket').notNull().default('included').$type<'included' | 'overage'>(),
     units: integer('units').notNull(),
     status: text('status')
       .notNull()
@@ -423,18 +421,23 @@ export const tenantConsumptionReservation = pgTable(
     unique('uq_tenant_consumption_reservation_idempotency').on(t.tenantId, t.idempotencyKey),
     index('idx_tenant_consumption_reservation_tenant_status').on(t.tenantId, t.status),
     index('idx_tenant_consumption_reservation_period').on(t.tenantId, t.billingPeriodId),
-    index('idx_tenant_consumption_reservation_expires').on(t.expiresAt).where(sql`status = 'reserved'`),
+    index('idx_tenant_consumption_reservation_expires')
+      .on(t.expiresAt)
+      .where(sql`status = 'reserved'`),
     // Consistência: se há usage_event_id, o status deve ser confirmed.
-    sql`CHECK (
-      (usage_event_id IS NULL AND status IN ('reserved', 'released', 'expired', 'ambiguous'))
-      OR (usage_event_id IS NOT NULL AND status = 'confirmed')
-    )`,
+    check(
+      'ck_tenant_consumption_reservation_event_status',
+      sql`(usage_event_id IS NULL AND status IN ('reserved', 'released', 'expired', 'ambiguous')) OR (usage_event_id IS NOT NULL AND status = 'confirmed')`,
+    ),
     // bucket válido.
-    sql`CHECK (bucket IN ('included', 'overage'))`,
+    check('ck_tenant_consumption_reservation_bucket', sql`bucket IN ('included', 'overage')`),
     // status válido.
-    sql`CHECK (status IN ('reserved', 'confirmed', 'released', 'expired', 'ambiguous'))`,
+    check(
+      'ck_tenant_consumption_reservation_status',
+      sql`status IN ('reserved', 'confirmed', 'released', 'expired', 'ambiguous')`,
+    ),
     // units positivo.
-    sql`CHECK (units > 0)`,
+    check('ck_tenant_consumption_reservation_units', sql`units > 0`),
   ],
 )
 

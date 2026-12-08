@@ -16,7 +16,7 @@ import {
   type Db,
 } from '@comprova/db'
 import { makeUsageService } from '../modules/usage/usage.service.js'
-import { makeConsumptionService } from '@comprova/billing-core'
+import { makeConsumptionService, ConsumptionServiceError } from '@comprova/billing-core'
 import { createHash, createHmac, randomUUID } from 'node:crypto'
 import {
   addressKeys,
@@ -49,15 +49,8 @@ import {
 
 export interface FastPathTenantContext {
   readonly tenantId: string
-  /**
-   * V-1: credencial que originou a asserção. `null` quando não há api_key
-   * (ex.: batch), caso em que `validation.api_key_id` fica NULL — nunca se
-   * atribui uma credencial arbitrária.
-   */
   readonly apiKeyId: string | null
-  /** Snapshot dos scopes efetivos no momento da emissão (V-1/§3). */
   readonly issuerScopes?: readonly string[] | null
-  /** ID do usuário autenticado por sessão. `null` para operações por API Key. */
   readonly userId?: string | null
 }
 
@@ -88,7 +81,6 @@ export interface FastPathDeps {
   readonly registry: RegistryReader
   readonly checkers: readonly Checker[]
   readonly policy: Policy
-  /** V-5: digest do conteúdo efetivo da policy carregada. */
   readonly policyHash: string
   readonly clock: Clock
   readonly docHmacKey: string
@@ -144,18 +136,6 @@ const splitCnpj = (
   dv: digits.slice(12, 14),
 })
 
-/**
- * Constrói o contexto de deep path a partir do registro do cadastro.
- *
- * Devolve `null` quando não há registro (endereço vem da entrada do usuário).
- * Caso contrário, devolve a validade dos dígitos do documento e o registro com
- * `buildingKey` e `unitKey` convertidos para hex (para não vazar binário no
- * contexto persistido).
- *
- * @param registryRecord registro do cadastro, quando disponível
- * @param docDigitsValid se os dígitos do documento são válidos
- * @returns contexto de deep ou `null`
- */
 export const deepContextOf = (
   registryRecord: EstabelecimentoRecord | undefined,
   docDigitsValid: boolean,
@@ -175,29 +155,10 @@ export const deepContextOf = (
         },
       }
 
-/**
- * Determina o status técnico da validation a partir do veredito e
- * confiança da decisão.
- *
- * Sempre `completed`: a validação é avaliada de forma determinística e
- * síncrona no fluxo único do MVP.
- *
- * @param verdict veredito da decisão
- * @param confidence confiança da decisão
- * @returns 'completed'
- */
 const statusFor = (): 'completed' => {
   return 'completed'
 }
 
-/**
- * Reconstrói o `AssessmentExplanation` a partir da explicação armazenada no
- * banco (JSON). Devolve `undefined` quando não há explicação ou quando o
- * campo `code` não é uma string (ex.: registros antigos sem código).
- *
- * @param explanation explicação armazenada (summary, code, listas de evidências)
- * @returns `AssessmentExplanation` ou `undefined`
- */
 const explanationDetailFromStored = (
   explanation: {
     summary?: string
@@ -215,17 +176,6 @@ const explanationDetailFromStored = (
   }
 }
 
-/**
- * Enriquece os componentes de endereço com o município do IBGE a partir do CEP.
- *
- * Só consulta o provedor de CEP quando há um CEP completo (8 dígitos) e o
- * município ainda não está preenchido. Devolve a entrada inalterada quando não
- * há provedor de CEP, o CEP é inválido ou o município não é encontrado.
- *
- * @param deps dependências (inclui o CepReader opcional)
- * @param input componentes do endereço de entrada
- * @returns componentes do endereço, com `municipioIbge` preenchido quando possível
- */
 const enrichWithCep = async (
   deps: FastPathDeps,
   input: AddressComponents | null,
@@ -247,44 +197,29 @@ const addressFromRegistry = (record: EstabelecimentoRecord): AddressComponents =
   bairro: record.bairro,
   cep: record.cep,
   uf: record.uf,
-  municipioIbge: record.municipioIbge,
   countryCode: 'BR',
 })
 
-/**
- * Executa os checkers em sequência para um documento, encadeando os sinais
- * produzidos (`priorSignals`). Cada checker roda com seu próprio `timeoutMs`
- * via `Promise.race`: um checker em timeout vira um sinal `unknown` com
- * `source '<id>:timeout'` e `detail.reason 'checker_timeout'`, sem abortar a
- * execução dos demais. Erros não-timeout são propagados.
- *
- * @param deps dependências (checkers, clock, CEP, etc.)
- * @param documentType tipo do documento ('CPF' | 'CNPJ')
- * @param docDigitsValid se os dígitos do documento são válidos
- * @param registryRecord registro do cadastro, quando disponível
- * @param address referência do endereço canônico
- * @returns sinais produzidos pelos checkers (prior + novos), em ordem
- */
 const runCheckers = async (
   deps: FastPathDeps,
   documentType: 'CPF' | 'CNPJ',
   docDigitsValid: boolean,
   registryRecord: EstabelecimentoRecord | undefined,
   address: CanonicalAddressRef | null,
-): Promise<readonly Signal[]> =>
-  deps.checkers.reduce<Promise<readonly Signal[]>>(async (acc, checker) => {
+): Promise<readonly Signal[]> => {
+  return deps.checkers.reduce<Promise<readonly Signal[]>>(async (acc, checker) => {
     const priorSignals = await acc
     if (!checker.appliesTo.includes(documentType)) return priorSignals
     const ctx: CheckContext = {
       subject: { docType: documentType, docDigitsValid, pseudonymized: true },
       ...(registryRecord !== undefined ? { registryRecord } : {}),
       address,
-      priorSignals,
       clock: deps.clock,
       metrics: {
         increment: () => undefined,
         observe: () => undefined,
       },
+      priorSignals,
     }
     const produced = await Promise.race([
       checker.run(ctx),
@@ -311,16 +246,8 @@ const runCheckers = async (
     })
     return [...priorSignals, ...produced]
   }, Promise.resolve([]))
+}
 
-/**
- * Carrega o resumo do claim (dados e contagem de evidências por stance)
- * associado a uma validation.
- *
- * @param db instância do banco
- * @param tenantId tenant proprietário
- * @param validationId id da validation
- * @returns claim e evidenceSummary, ou undefined quando não há claim
- */
 const loadClaimSummary = async (
   db: Db,
   tenantId: string,
@@ -481,38 +408,6 @@ const findExistingIdempotency = async (
   return row === undefined ? null : { validationId: row.validationId, requestHash: row.requestHash }
 }
 
-/**
- * Executa o caminho rápido (fast path) de uma validação de endereço (F3.3).
- *
- * Fluxo:
- * 1. Resolve idempotência: se a `idempotencyKey` já foi usada com o mesmo
- *    corpo da requisição, devolve o resultado previamente persistido (replay)
- *    sem reavaliar nem consumir cota novamente.
- * 2. Resolve o registro no cadastro (CNPJ), enriquece o endereço (CEP) e
- *    canoniciza o endereço de entrada.
- * 3. Executa os checkers (T0), cada um com seu próprio `timeoutMs`; um
- *    checker em timeout produz um sinal `unknown` com `source '<id>:timeout'`
- *    e não falha a execução.
- * 4. Avalia o claim com a policy, produz veredito, score, confiança e status
- *    (`completed` / `partial` / `queued`).
- * 5. Persiste subject, endereço canônico, claim, evidências, sinais e
- *    validation dentro de uma única transação.
- * 6. Registra um evento de uso idempotente:
- *    - Conclusão técnica (`completed`): evento `usage_event`, faturável
- *      (`billable = true`) salvo quando não há indisponibilidade de fonte
- *      externa (`hasExternalUnavailability`); usa a chave canônica
- *      `validation:<validationId>` para compartilhar a identidade comercial
- *      com o deep path (no máximo uma cobrança por validação).
- *    - Não terminal (`partial`/`queued`) ou indisponibilidade externa:
- *      evento não-faturável com chave própria, sem consumir cota.
- * 7. Emite `auditLog` e retorna o resultado (ou o replay do vencedor em caso
- *    de conflito de idempotência dentro da transação).
- *
- * @param deps dependências (banco, registro, checkers, policy, clock, etc.)
- * @param tenant contexto do tenant (tenantId, apiKeyId, issuerScopes)
- * @param req requisição de validação (documento, endereço, modo, chave de idempotência)
- * @returns resultado do fast path, incluindo sinais, veredito, status e endereço
- */
 export const runFastPath = async (
   deps: FastPathDeps,
   tenant: FastPathTenantContext,
@@ -522,7 +417,6 @@ export const runFastPath = async (
   const digits = digitsOnly(req.documentValue)
   const docHmac = hmacDoc(deps.docHmacKey, req.documentType, digits)
   const reqHash = requestHashOf(req)
-
   const policyVersion = deps.policy.version
 
   if (req.idempotencyKey !== null) {
@@ -557,18 +451,19 @@ export const runFastPath = async (
     }
   }
 
-  // === Reserva de consumo (PR 4) ===
-  // Reserva antes da execução dos checkers para evitar que duas requisições
-  // simultâneas consumam a mesma unidade de franquia ou excedente.
-  const validationId = randomUUID()
+  // Reserva de consumo (PR 4): reserva antes da execução dos checkers
   const consumptionService = makeConsumptionService({ db: deps.db })
-  const reservation = await consumptionService.reserveConsumption({
-    tenantId: tenant.tenantId,
-    validationId,
-    idempotencyKey: req.idempotencyKey ?? `fast:${validationId}`,
-    units: 1,
-    updatedBy: tenant.userId ?? tenant.apiKeyId ?? undefined,
-  })
+  const reservation = await withTenant(deps.db, tenant.tenantId, () =>
+    consumptionService.reserveConsumption({
+      tenantId: tenant.tenantId,
+      validationId: randomUUID(),
+      idempotencyKey: req.idempotencyKey ?? `fast:${randomUUID()}`,
+      units: 1,
+      updatedBy: tenant.userId ?? tenant.apiKeyId ?? undefined,
+    }),
+  )
+
+  const validationId = reservation.validationId
 
   const resolved =
     req.documentType === 'CNPJ' ? await deps.registry.getEstabelecimento(splitCnpj(digits)) : null
@@ -653,270 +548,249 @@ export const runFastPath = async (
   const normalizedScore = Math.tanh(score)
   const status = statusFor()
   const expiresAt = new Date(now.getTime() + 30 * 86_400_000)
-  // `now` é o instante em que a requisição COMEÇOU (`created_at`); a conclusão da
-  // análise (Receita + enriquecimento + checkers + evaluateClaim) só acontece
-  // aqui. `completed_at` registra esse instante — é ele que a credencial usa como
-  // `validFrom` (ADR-0024 §5), então não pode ser substituído por `created_at`.
-  // Mesma semântica do deep path (`updateValidationOutcome`): só a validação
-  // terminal completa tem instante de conclusão; `queued`/`partial` ficam NULL e
-  // o deep path preenche quando concluir. Não há migração: a coluna já existe.
   const completedAt = status === 'completed' ? deps.clock.now() : null
 
-  const persisted = await withTenant(deps.db, tenant.tenantId, async (tx) => {
-    const subjectRows = await tx
-      .insert(subject)
-      .values({
-        subjectId: randomUUID(),
-        tenantId: tenant.tenantId,
-        docType: req.documentType,
-        docHmac,
-      })
-      .onConflictDoNothing()
-      .returning({ subjectId: subject.subjectId })
-    const subjectId =
-      subjectRows[0]?.subjectId ??
-      (
-        await tx
-          .select({ subjectId: subject.subjectId })
-          .from(subject)
-          .where(
-            and(
-              eq(subject.tenantId, tenant.tenantId),
-              eq(subject.docType, req.documentType),
-              eq(subject.docHmac, docHmac),
-            ),
-          )
-          .limit(1)
-      )[0]?.subjectId
-    if (subjectId === undefined) throw new Error('subject upsert failed')
-
-    let addressId: string | null = null
-    if (addressInput !== null) {
-      await tx
-        .insert(canonicalAddress)
+  let persisted: { replay: string | null; subjectId: string; addressId: string | null }
+  try {
+    persisted = await withTenant(deps.db, tenant.tenantId, async (tx) => {
+      const subjectRows = await tx
+        .insert(subject)
         .values({
-          addressId: randomUUID(),
-          buildingKey: keys.buildingKey,
-          countryCode: canonical.countryCode,
-          uf: canonical.uf,
-          municipioIbge: canonical.municipioIbge,
-          cep: canonical.cep,
-          logradouroNorm: canonical.logradouroNorm,
-          numero: canonical.numeroNorm,
-          bairroNorm: canonical.bairroNorm,
-        })
-        .onConflictDoNothing()
-      const addressRows = await tx
-        .select({ addressId: canonicalAddress.addressId })
-        .from(canonicalAddress)
-        .where(eq(canonicalAddress.buildingKey, keys.buildingKey))
-        .limit(1)
-      addressId = addressRows[0]?.addressId ?? null
-    }
-
-    if (req.idempotencyKey !== null) {
-      const idemRows = await tx
-        .insert(validationIdempotency)
-        .values({
+          subjectId: randomUUID(),
           tenantId: tenant.tenantId,
-          idempotencyKey: req.idempotencyKey,
-          validationId,
-          requestHash: reqHash,
-          responseAddress:
-            addressInput === null
-              ? null
-              : {
-                  building_key: `b64:${keys.buildingKey.toString('base64url')}`,
-                  country: canonical.countryCode,
-                  uf: canonical.uf,
-                  municipioIbge: canonical.municipioIbge,
-                },
+          docType: req.documentType,
+          docHmac,
         })
         .onConflictDoNothing()
-        .returning({ validationId: validationIdempotency.validationId })
-      if (idemRows.length === 0) {
-        const winner = await findExistingIdempotency(tx as never, tenant.tenantId, req.idempotencyKey)
-        if (winner !== null) {
-          return { replay: winner.validationId, subjectId, addressId }
+        .returning({ subjectId: subject.subjectId })
+      const subjectId =
+        subjectRows[0]?.subjectId ??
+        (
+          await tx
+            .select({ subjectId: subject.subjectId })
+            .from(subject)
+            .where(
+              and(
+                eq(subject.tenantId, tenant.tenantId),
+                eq(subject.docType, req.documentType),
+                eq(subject.docHmac, docHmac),
+              ),
+            )
+            .limit(1)
+        )[0]?.subjectId
+      if (subjectId === undefined) throw new Error('subject upsert failed')
+
+      let addressId: string | null = null
+      if (addressInput !== null) {
+        await tx
+          .insert(canonicalAddress)
+          .values({
+            addressId: randomUUID(),
+            buildingKey: keys.buildingKey,
+            countryCode: canonical.countryCode,
+            uf: canonical.uf,
+            municipioIbge: canonical.municipioIbge,
+            cep: canonical.cep,
+            logradouroNorm: canonical.logradouroNorm,
+            numero: canonical.numeroNorm,
+            bairroNorm: canonical.bairroNorm,
+          })
+          .onConflictDoNothing()
+        const addressRows = await tx
+          .select({ addressId: canonicalAddress.addressId })
+          .from(canonicalAddress)
+          .where(eq(canonicalAddress.buildingKey, keys.buildingKey))
+          .limit(1)
+        addressId = addressRows[0]?.addressId ?? null
+      }
+
+      if (req.idempotencyKey !== null) {
+        const idemRows = await tx
+          .insert(validationIdempotency)
+          .values({
+            tenantId: tenant.tenantId,
+            idempotencyKey: req.idempotencyKey,
+            validationId,
+            requestHash: reqHash,
+            responseAddress:
+              addressInput === null
+                ? null
+                : {
+                    building_key: `b64:${keys.buildingKey.toString('base64url')}`,
+                    country: canonical.countryCode,
+                    uf: canonical.uf,
+                    municipioIbge: canonical.municipioIbge,
+                  },
+          })
+          .onConflictDoNothing()
+          .returning({ validationId: validationIdempotency.validationId })
+        if (idemRows.length === 0) {
+          const winner = await findExistingIdempotency(tx as never, tenant.tenantId, req.idempotencyKey)
+          if (winner !== null) {
+            return { replay: winner.validationId, subjectId, addressId }
+          }
         }
       }
-    }
 
-    // O claim é sempre criado junto da validation: nunca deve existir uma
-    // validation persistida sem o seu claim (ver ADR-0016).
-    await tx.insert(claim).values({
-      claimId,
-      tenantId: tenant.tenantId,
-      validationId,
-      subjectId,
-      addressId,
-      type: claimType,
-      subjectType: claimSubjectType,
-      targetType: 'address',
-    })
-
-    if (signals.length > 0) {
-      await tx.insert(claimEvidence).values(
-        evidenceList.map((e) => ({
-          claimEvidenceId: e.id,
-          tenantId: tenant.tenantId,
-          claimId: e.claimId,
-          signalId: e.signalId,
-          // Fast path (T0) não produz artefato material; `evidence_id` fica nulo.
-          evidenceId: null,
-          evidenceSha256: null,
-          checker: e.checker,
-          checkerVersion: e.checkerVersion,
-          stance: evidenceStanceOf(e.stance),
-          strength: e.strength,
-          confidence: e.confidence,
-          source: e.source,
-          observedAt: new Date(e.observedAt),
-          ttlSeconds: e.ttlSeconds,
-          expiresAt: new Date(Date.parse(e.observedAt) + e.ttlSeconds * 1000),
-          detail: e.detail,
-        })),
-      )
-
-      await tx.insert(signal).values(
-        signals.map((s, index) => ({
-          signalId: signalIds[index] ?? randomUUID(),
-          validationId,
-          checkerId: s.checkerId,
-          checkerVersion: s.checkerVersion,
-          stance: s.stance,
-          strength: s.strength,
-          confidence: s.confidence,
-          source: s.source,
-          observedAt: new Date(s.observedAt),
-          ttlSeconds: s.ttlSeconds,
-          detail: s.detail,
-          // `signal.evidence_id` referencia SOMENTE artefato material (`evidence`).
-          // O vínculo signal↔observação é `claim_evidence.signal_id`.
-          evidenceId: null,
-        })),
-      )
-    }
-
-    // §9/§10: evidence-set hash determinístico, calculado sobre o estado
-    // PERSISTIDO (float4/jsonb já normalizados) para ser reproduzível a partir
-    // do banco. Usa `evidence_sha256` (durável), nunca `evidence_id` (efêmero).
-    const observationRows = await tx
-      .select({
-        id: claimEvidence.claimEvidenceId,
-        checker: claimEvidence.checker,
-        checkerVersion: claimEvidence.checkerVersion,
-        stance: claimEvidence.stance,
-        strength: claimEvidence.strength,
-        confidence: claimEvidence.confidence,
-        source: claimEvidence.source,
-        observedAt: claimEvidence.observedAt,
-        evidenceSha256: claimEvidence.evidenceSha256,
-        detail: claimEvidence.detail,
+      await tx.insert(claim).values({
+        claimId,
+        tenantId: tenant.tenantId,
+        validationId,
+        subjectId,
+        addressId,
+        type: claimType,
+        subjectType: claimSubjectType,
+        targetType: 'address',
       })
-      .from(claimEvidence)
-      .where(eq(claimEvidence.claimId, claimId))
-    const evidenceSetHash = evidenceSetHashOfObservations(observationRows)
 
-    await tx.insert(validation).values({
-      validationId,
-      tenantId: tenant.tenantId,
-      subjectId,
-      addressId,
-      mode: 'fast',
-      status,
-      verdict: decision.verdict,
-      score: normalizedScore,
-      confidence: decision.confidence,
-      policyVersion,
-      policyHash: deps.policyHash,
-      scorerVersion: SCORER_VERSION,
-      legalBasis: req.legalBasis,
-      idempotencyKey: req.idempotencyKey,
-      consentRef: req.consentRef ?? null,
-      userId: req.userId ?? null,
-      apiKeyId: tenant.apiKeyId,
-      issuerScopes: tenant.issuerScopes != null ? [...tenant.issuerScopes] : null,
-      evidenceSetHash,
-      explanation: {
-        summary: decision.explanation,
-        code: explanationDetail.code,
-        supporting_evidence: [...explanationDetail.supportingEvidenceIds],
-        contradicting_evidence: [...explanationDetail.contradictingEvidenceIds],
-      },
-      deepContext: deepContextOf(registryRecord, docDigitsValid),
-      createdAt: now,
-      completedAt: completedAt,
-      expiresAt,
-    })
+      if (signals.length > 0) {
+        await tx.insert(claimEvidence).values(
+          evidenceList.map((e) => ({
+            claimEvidenceId: e.id,
+            tenantId: tenant.tenantId,
+            claimId: e.claimId,
+            signalId: e.signalId,
+            evidenceId: null,
+            evidenceSha256: null,
+            checker: e.checker,
+            checkerVersion: e.checkerVersion,
+            stance: evidenceStanceOf(e.stance),
+            strength: e.strength,
+            confidence: e.confidence,
+            source: e.source,
+            observedAt: new Date(e.observedAt),
+            ttlSeconds: e.ttlSeconds,
+            expiresAt: new Date(Date.parse(e.observedAt) + e.ttlSeconds * 1000),
+            detail: e.detail,
+          })),
+        )
 
-    await tx.insert(outbox).values({
-      aggregate: 'validation',
-      aggregateId: validationId,
-      eventType: status === 'completed' ? 'validation.completed' : 'validation.updated',
-      payload: {
-        validation_id: validationId,
-        tenant_id: tenant.tenantId,
-        claim_id: claimId,
-        claim_type: claimType,
+        await tx.insert(signal).values(
+          signals.map((s, index) => ({
+            signalId: signalIds[index] ?? randomUUID(),
+            validationId,
+            checkerId: s.checkerId,
+            checkerVersion: s.checkerVersion,
+            stance: s.stance,
+            strength: s.strength,
+            confidence: s.confidence,
+            source: s.source,
+            observedAt: new Date(s.observedAt),
+            ttlSeconds: s.ttlSeconds,
+            detail: s.detail,
+            evidenceId: null,
+          })),
+        )
+      }
+
+      const observationRows = await tx
+        .select({
+          id: claimEvidence.claimEvidenceId,
+          checker: claimEvidence.checker,
+          checkerVersion: claimEvidence.checkerVersion,
+          stance: claimEvidence.stance,
+          strength: claimEvidence.strength,
+          confidence: claimEvidence.confidence,
+          source: claimEvidence.source,
+          observedAt: claimEvidence.observedAt,
+          evidenceSha256: claimEvidence.evidenceSha256,
+          detail: claimEvidence.detail,
+        })
+        .from(claimEvidence)
+        .where(eq(claimEvidence.claimId, claimId))
+      const evidenceSetHash = evidenceSetHashOfObservations(observationRows)
+
+      await tx.insert(validation).values({
+        validationId,
+        tenantId: tenant.tenantId,
+        subjectId,
+        addressId,
+        mode: 'fast',
         status,
         verdict: decision.verdict,
-      },
-    })
+        score: normalizedScore,
+        confidence: decision.confidence,
+        policyVersion,
+        policyHash: deps.policyHash,
+        scorerVersion: SCORER_VERSION,
+        legalBasis: req.legalBasis,
+        idempotencyKey: req.idempotencyKey,
+        consentRef: req.consentRef ?? null,
+        userId: req.userId ?? null,
+        apiKeyId: tenant.apiKeyId,
+        issuerScopes: tenant.issuerScopes != null ? [...tenant.issuerScopes] : null,
+        evidenceSetHash,
+        explanation: {
+          summary: decision.explanation,
+          code: explanationDetail.code,
+          supporting_evidence: [...explanationDetail.supportingEvidenceIds],
+          contradicting_evidence: [...explanationDetail.contradictingEvidenceIds],
+        },
+        deepContext: deepContextOf(registryRecord, docDigitsValid),
+        createdAt: now,
+        completedAt: completedAt,
+        expiresAt,
+      })
 
-    // Evento de uso (PR 4): idempotente, com rastreamento de faturabilidade
-    // e proteção de cota hard. Grava dentro da mesma transação da validation.
-    //
-    // Identidades separadas (ADR-0044 §3):
-    // - Execução técnica / tentativa (status não terminal): evento
-    //   `processing_attempt`, não faturável, com chave própria — NUNCA usa a
-    //   chave comercial canônica, para não bloquear o faturamento legítimo de
-    //   uma conclusão posterior (deep).
-    // - Unidade comercial faturável: evento `usage_event` com a chave canônica
-    //   `validation:<id>` compartilhada com o deep path; o banco garante, via
-    //   `usage_billing_unit (tenant_id, validation_id)`, que fast e deep não
-    //   gerem duas cobranças para a mesma validação.
-    // - Conclusão técnica ≠ elegibilidade comercial: um checker em timeout ou
-    //   uma fonte externa indisponível tornam a validação concluída NÃO
-    //   faturável (política provisória do ADR-0044 §3), sem alterar o status.
-    const externalUnavailability = hasExternalUnavailability(signals)
-    const usage = makeUsageService({ db: deps.db })
+      await tx.insert(outbox).values({
+        aggregate: 'validation',
+        aggregateId: validationId,
+        eventType: status === 'completed' ? 'validation.completed' : 'validation.updated',
+        payload: {
+          validation_id: validationId,
+          tenant_id: tenant.tenantId,
+          claim_id: claimId,
+          claim_type: claimType,
+          status,
+          verdict: decision.verdict,
+        },
+      })
 
-    if (status === 'completed') {
-      const billable = !externalUnavailability
+      const externalUnavailability = hasExternalUnavailability(signals)
+      const usage = makeUsageService({ db: deps.db })
 
-      if (billable) {
-        // Registra o evento de uso faturável primeiro, para obter o eventId real.
-        const usageEventRecorded = await usage.recordUsageEventInTx(tx, {
-          tenantId: tenant.tenantId,
-          eventType: 'usage_event',
-          kind: 'validation',
-          units: 1,
-          validationId,
-          idempotencyKey: validationBillingKey(validationId),
-          billable,
-          source: 'validation',
-        })
+      if (status === 'completed') {
+        const billable = !externalUnavailability
 
-        // Confirma a reserva com o eventId real do evento de consumo.
-        await consumptionService.confirmConsumption({
-          tenantId: tenant.tenantId,
-          reservationId: reservation.reservationId,
-          usageEventId: usageEventRecorded.eventId as string,
-          updatedBy: tenant.userId ?? tenant.apiKeyId ?? undefined,
-        })
+        if (billable) {
+          const usageEventRecorded = await usage.recordUsageEventInTx(tx, {
+            tenantId: tenant.tenantId,
+            eventType: 'usage_event',
+            kind: 'validation',
+            units: 1,
+            validationId,
+            idempotencyKey: validationBillingKey(validationId),
+            billable,
+            source: 'validation',
+          })
 
-        // PR 4: NÃO faz débito de wallet aqui. O débito financeiro pertence ao PR 5.
+          await consumptionService.confirmConsumption({
+            tenantId: tenant.tenantId,
+            reservationId: reservation.reservationId,
+            usageEventId: usageEventRecorded.eventId as string,
+            updatedBy: tenant.userId ?? tenant.apiKeyId ?? undefined,
+          })
+
+          // PR 4: NÃO faz débito de wallet aqui. O débito financeiro pertence ao PR 5.
+        } else {
+          await consumptionService.releaseConsumption({
+            tenantId: tenant.tenantId,
+            reservationId: reservation.reservationId,
+            reason: 'conclusão não faturável (indisponibilidade de fonte externa)',
+            updatedBy: tenant.userId ?? tenant.apiKeyId ?? undefined,
+          })
+
+          await usage.recordUsageEventInTx(tx, {
+            tenantId: tenant.tenantId,
+            eventType: 'processing_attempt',
+            kind: 'validation',
+            units: 1,
+            validationId,
+            billable: false,
+            source: 'validation',
+          })
+        }
       } else {
-        // Não faturável: libera a reserva.
-        await consumptionService.releaseConsumption({
-          tenantId: tenant.tenantId,
-          reservationId: reservation.reservationId,
-          reason: 'conclusão não faturável (indisponibilidade de fonte externa)',
-          updatedBy: tenant.userId ?? tenant.apiKeyId ?? undefined,
-        })
-
-        // Registra evento não-faturável para rastreabilidade.
         await usage.recordUsageEventInTx(tx, {
           tenantId: tenant.tenantId,
           eventType: 'processing_attempt',
@@ -927,36 +801,35 @@ export const runFastPath = async (
           source: 'validation',
         })
       }
-    } else {
-      // Status não terminal (partial/queued): mantém a reserva para confirmação
-      // posterior pelo deep path. Não libera nem confirma ainda.
-      await usage.recordUsageEventInTx(tx, {
+
+      await tx.insert(auditLog).values({
         tenantId: tenant.tenantId,
-        eventType: 'processing_attempt',
-        kind: 'validation',
-        units: 1,
-        validationId,
-        billable: false,
-        source: 'validation',
+        actor:
+          tenant.apiKeyId !== null
+            ? `api-key:${tenant.apiKeyId}`
+            : tenant.userId !== null && tenant.userId !== undefined
+              ? `session:${tenant.userId}`
+              : 'system:batch',
+        action: 'validation.create',
+        targetType: 'validation',
+        targetId: validationId,
+        details: { verdict: decision.verdict, status },
       })
-    }
 
-    await tx.insert(auditLog).values({
-      tenantId: tenant.tenantId,
-      actor:
-        tenant.apiKeyId !== null
-          ? `api-key:${tenant.apiKeyId}`
-          : tenant.userId !== null && tenant.userId !== undefined
-            ? `session:${tenant.userId}`
-            : 'system:batch',
-      action: 'validation.create',
-      targetType: 'validation',
-      targetId: validationId,
-      details: { verdict: decision.verdict, status },
+      return { replay: null, subjectId, addressId }
     })
-
-    return { replay: null, subjectId, addressId }
-  })
+  } catch (error) {
+    if (error instanceof ConsumptionServiceError) {
+      throw error
+    }
+    await consumptionService.releaseConsumption({
+      tenantId: tenant.tenantId,
+      reservationId: reservation.reservationId,
+      reason: `falha na execução: ${error instanceof Error ? error.message : String(error)}`,
+      updatedBy: tenant.userId ?? tenant.apiKeyId ?? undefined,
+    })
+    throw error
+  }
 
   if (persisted.replay !== null) {
     return loadValidationForReplay(
