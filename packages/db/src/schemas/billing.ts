@@ -8,6 +8,7 @@ import { sql } from 'drizzle-orm'
 import {
   bigint,
   boolean,
+  check,
   foreignKey,
   index,
   integer,
@@ -381,3 +382,64 @@ export const tenantBillingSettings = pgTable(
 
 export type TenantBillingSettings = typeof tenantBillingSettings.$inferSelect
 export type NewTenantBillingSettings = typeof tenantBillingSettings.$inferInsert
+
+// ============================================================================
+// tenant_consumption_reservation — Reserva durável de consumo por tenant
+// ============================================================================
+// Criada pela migration 0109. Representa o ciclo de vida de reservas de
+// consumo (franquia e excedente) por organização.
+
+export const tenantConsumptionReservation = pgTable(
+  'tenant_consumption_reservation',
+  {
+    reservationId: uuid('reservation_id').primaryKey().defaultRandom(),
+    tenantId: uuid('tenant_id')
+      .notNull()
+      .references(() => tenant.tenantId, { onDelete: 'cascade' }),
+    validationId: uuid('validation_id').notNull(),
+    billingPeriodId: uuid('billing_period_id')
+      .notNull()
+      .references(() => tenantBillingPeriod.id),
+    idempotencyKey: text('idempotency_key').notNull(),
+    bucket: text('bucket').notNull().default('included').$type<'included' | 'overage'>(),
+    units: integer('units').notNull(),
+    status: text('status')
+      .notNull()
+      .default('reserved')
+      .$type<'reserved' | 'confirmed' | 'released' | 'expired' | 'ambiguous'>(),
+    usageEventId: uuid('usage_event_id'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+    confirmedAt: timestamp('confirmed_at', { withTimezone: true }),
+    releasedAt: timestamp('released_at', { withTimezone: true }),
+    releaseReason: text('release_reason'),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    updatedBy: text('updated_by').references(() => verifierAuthUser.id),
+  },
+  (t) => [
+    unique('uq_tenant_consumption_reservation_validation').on(t.tenantId, t.validationId),
+    unique('uq_tenant_consumption_reservation_idempotency').on(t.tenantId, t.idempotencyKey),
+    index('idx_tenant_consumption_reservation_tenant_status').on(t.tenantId, t.status),
+    index('idx_tenant_consumption_reservation_period').on(t.tenantId, t.billingPeriodId),
+    index('idx_tenant_consumption_reservation_expires')
+      .on(t.expiresAt)
+      .where(sql`status = 'reserved'`),
+    // Consistência: se há usage_event_id, o status deve ser confirmed.
+    check(
+      'ck_tenant_consumption_reservation_event_status',
+      sql`(usage_event_id IS NULL AND status IN ('reserved', 'released', 'expired', 'ambiguous')) OR (usage_event_id IS NOT NULL AND status = 'confirmed')`,
+    ),
+    // bucket válido.
+    check('ck_tenant_consumption_reservation_bucket', sql`bucket IN ('included', 'overage')`),
+    // status válido.
+    check(
+      'ck_tenant_consumption_reservation_status',
+      sql`status IN ('reserved', 'confirmed', 'released', 'expired', 'ambiguous')`,
+    ),
+    // units positivo.
+    check('ck_tenant_consumption_reservation_units', sql`units > 0`),
+  ],
+)
+
+export type TenantConsumptionReservation = typeof tenantConsumptionReservation.$inferSelect
+export type NewTenantConsumptionReservation = typeof tenantConsumptionReservation.$inferInsert

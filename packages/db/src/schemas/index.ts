@@ -37,6 +37,7 @@ import {
   providerWebhookEvent,
   tenantBillingPeriod,
   tenantBillingSettings,
+  tenantConsumptionReservation,
 } from './billing.js'
 export {
   billingPlan,
@@ -46,6 +47,7 @@ export {
   providerWebhookEvent,
   tenantBillingPeriod,
   tenantBillingSettings,
+  tenantConsumptionReservation,
 }
 import { billingPlanService, catalogService } from './catalog.js'
 export { billingPlanService, catalogService }
@@ -82,6 +84,8 @@ export type {
   NewTenantBillingPeriod,
   TenantBillingSettings,
   NewTenantBillingSettings,
+  TenantConsumptionReservation,
+  NewTenantConsumptionReservation,
   Invoice,
   NewInvoice,
   Payment,
@@ -203,6 +207,8 @@ export const schema = {
   tenantBillingPeriod,
   // Configurações de uso excedente por tenant (migration 0108)
   tenantBillingSettings,
+  // Reserva durável de consumo por tenant (migration 0109)
+  tenantConsumptionReservation,
   // Catálogo comercial (migration 0097)
   catalogService,
   billingPlanService,

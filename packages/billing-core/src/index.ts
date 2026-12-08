@@ -55,6 +55,18 @@ export type {
   CommercialEligibility,
   OverageLimitType,
 } from './overage-settings.service.js'
+export { makeConsumptionService, ConsumptionServiceError } from './consumption.service.js'
+export type {
+  ConsumptionService,
+  ConsumptionReservationOutput,
+  ConsumptionCalculationOutput,
+  ConsumptionServiceErrorCode,
+  ConsumptionBucket,
+  ConsumptionReservationStatus,
+  ReserveConsumptionInput,
+  ConfirmConsumptionInput,
+  ReleaseConsumptionInput,
+} from './consumption.service.js'
 export type {
   AssignmentService,
   AssignmentServiceDeps,
