@@ -16,6 +16,7 @@ import {
   makeProfileReader,
   makeRegistryReader,
   runMigrations,
+  sql,
 } from '@comprova/db'
 import * as t from '@comprova/db'
 import { addressKeys, canonicalizeAddress, loadPolicy, policyHashOf, systemClock } from '@comprova/core'
@@ -71,6 +72,7 @@ const setQuota = async (quota: number | null) => {
 
 beforeEach(async () => {
   await setQuota(null)
+  await adminPool.db.execute(sql.raw(`SET app.tenant_id = '${tenant}'`))
 })
 
 const fakeStore = makeFakeObjectStore()
