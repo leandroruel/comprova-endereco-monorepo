@@ -447,6 +447,9 @@ importers:
       '@comprova/api':
         specifier: workspace:^
         version: link:../api
+      '@comprova/billing-core':
+        specifier: workspace:^
+        version: link:../../packages/billing-core
       '@comprova/checkers':
         specifier: workspace:^
         version: link:../../packages/checkers

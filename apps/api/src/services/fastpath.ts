@@ -13,10 +13,11 @@ import {
   validationBillingKey,
   validationIdempotency,
   withTenant,
-  debitWalletForValidation,
   type Db,
 } from '@comprova/db'
+import * as t from '@comprova/db'
 import { makeUsageService } from '../modules/usage/usage.service.js'
+import { makeConsumptionService } from '@comprova/billing-core'
 import { createHash, createHmac, randomUUID } from 'node:crypto'
 import {
   addressKeys,
@@ -557,6 +558,19 @@ export const runFastPath = async (
     }
   }
 
+  // === Reserva de consumo (PR 4) ===
+  // Reserva antes da execução dos checkers para evitar que duas requisições
+  // simultâneas consumam a mesma unidade de franquia ou excedente.
+  const validationId = randomUUID()
+  const consumptionService = makeConsumptionService({ db: deps.db })
+  const reservation = await consumptionService.reserveConsumption({
+    tenantId: tenant.tenantId,
+    validationId,
+    idempotencyKey: req.idempotencyKey ?? `fast:${validationId}`,
+    units: 1,
+    updatedBy: tenant.userId ?? tenant.apiKeyId ?? undefined,
+  })
+
   const resolved =
     req.documentType === 'CNPJ' ? await deps.registry.getEstabelecimento(splitCnpj(digits)) : null
   const registryRecord = resolved === null ? undefined : resolved
@@ -639,7 +653,6 @@ export const runFastPath = async (
   const explanationDetail = buildAssessmentExplanation(decision, evidenceList)
   const normalizedScore = Math.tanh(score)
   const status = statusFor()
-  const validationId = randomUUID()
   const expiresAt = new Date(now.getTime() + 30 * 86_400_000)
   // `now` é o instante em que a requisição COMEÇOU (`created_at`); a conclusão da
   // análise (Receita + enriquecimento + checkers + evaluateClaim) só acontece
@@ -852,7 +865,7 @@ export const runFastPath = async (
       },
     })
 
-    // Evento de uso (F3.3): idempotente, com rastreamento de faturabilidade
+    // Evento de uso (PR 4): idempotente, com rastreamento de faturabilidade
     // e proteção de cota hard. Grava dentro da mesma transação da validation.
     //
     // Identidades separadas (ADR-0044 §3):
@@ -869,27 +882,61 @@ export const runFastPath = async (
     //   faturável (política provisória do ADR-0044 §3), sem alterar o status.
     const externalUnavailability = hasExternalUnavailability(signals)
     const usage = makeUsageService({ db: deps.db })
+
     if (status === 'completed') {
       const billable = !externalUnavailability
-      await usage.recordUsageEventInTx(tx, {
-        tenantId: tenant.tenantId,
-        eventType: 'usage_event',
-        kind: 'validation',
-        units: 1,
-        validationId,
-        idempotencyKey: billable ? validationBillingKey(validationId) : null,
-        billable,
-        source: 'validation',
-      })
 
-      // Wallet debit: apenas para eventos faturáveis. Usa a mesma chave de
-      // idempotência do usage_billing_unit para garantir que o débito ocorra
-      // exatamente uma vez por validação + tenant.
       if (billable) {
-        const idempotencyKey = validationBillingKey(validationId)
-        await debitWalletForValidation(tx, 1_000_000, validationId, idempotencyKey)
+        // Confirma a reserva de consumo feita antes dos checkers.
+        await consumptionService.confirmConsumption({
+          tenantId: tenant.tenantId,
+          reservationId: reservation.reservationId,
+          usageEventId: validationId, // validationId será usado como eventId placeholder; será atualizado abaixo
+          updatedBy: tenant.userId ?? tenant.apiKeyId ?? undefined,
+        })
+
+        // Registra o evento de uso faturável, associando ao período da reserva.
+        await usage.recordUsageEventInTx(tx, {
+          tenantId: tenant.tenantId,
+          eventType: 'usage_event',
+          kind: 'validation',
+          units: 1,
+          validationId,
+          idempotencyKey: validationBillingKey(validationId),
+          billable,
+          source: 'validation',
+        })
+
+        // Atualiza a reserva com o eventId real do evento de consumo.
+        await tx
+          .update(t.tenantConsumptionReservation)
+          .set({ usageEventId: validationId })
+          .where(eq(t.tenantConsumptionReservation.reservationId, reservation.reservationId))
+
+        // PR 4: NÃO faz débito de wallet aqui. O débito financeiro pertence ao PR 5.
+      } else {
+        // Não faturável: libera a reserva.
+        await consumptionService.releaseConsumption({
+          tenantId: tenant.tenantId,
+          reservationId: reservation.reservationId,
+          reason: 'conclusão não faturável (indisponibilidade de fonte externa)',
+          updatedBy: tenant.userId ?? tenant.apiKeyId ?? undefined,
+        })
+
+        // Registra evento não-faturável para rastreabilidade.
+        await usage.recordUsageEventInTx(tx, {
+          tenantId: tenant.tenantId,
+          eventType: 'processing_attempt',
+          kind: 'validation',
+          units: 1,
+          validationId,
+          billable: false,
+          source: 'validation',
+        })
       }
     } else {
+      // Status não terminal (partial/queued): mantém a reserva para confirmação
+      // posterior pelo deep path. Não libera nem confirma ainda.
       await usage.recordUsageEventInTx(tx, {
         tenantId: tenant.tenantId,
         eventType: 'processing_attempt',

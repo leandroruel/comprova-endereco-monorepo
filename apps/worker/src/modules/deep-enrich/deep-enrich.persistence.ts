@@ -8,13 +8,13 @@ import {
   sql,
   recordUsageEventInTx,
   validationBillingKey,
-  debitWalletForValidation,
   type DbTx,
 } from '@comprova/db'
 import * as t from '@comprova/db'
 import type { ClaimType, Signal, SubjectType, Verdict } from '@comprova/core'
 import { randomUUID } from 'node:crypto'
 import type { PriorSignalRow } from './deep-enrich.signals.js'
+import { makeConsumptionService } from '@comprova/billing-core'
 
 export interface ClaimKey {
   readonly tenantId: string
@@ -474,26 +474,65 @@ export const emitOutcomeEvents = async (
 
   const billable = !write.externalUnavailability
   try {
-    await recordUsageEventInTx(tx, {
+    // Reserva de consumo (PR 4): reserva antes da execução dos checkers para
+    // evitar que duas requisições simultâneas consumam a mesma unidade.
+    const consumptionService = makeConsumptionService({ db: tx as unknown as import('@comprova/db').Db })
+    const reservation = await consumptionService.reserveConsumption({
       tenantId: write.tenantId,
-      eventType: 'usage_event',
-      kind: 'deep',
-      units: 1,
-      costMicros: null,
       validationId: write.validationId,
-      idempotencyKey: billable ? validationBillingKey(write.validationId) : null,
-      billable,
-      source: 'deep',
+      idempotencyKey: billable ? validationBillingKey(write.validationId) : `deep:${write.validationId}`,
+      units: 1,
+      updatedBy: undefined,
     })
 
-    // Wallet debit: apenas para eventos faturáveis. Usa a mesma chave de
-    // idempotência do usage_billing_unit para garantir que o débito ocorra
-    // exatamente uma vez por validação + tenant. Se o usage event foi replay
-    // (recordUsageEventInTx não lança mas retorna replayed), o wallet_debit
-    // também será replay pela idempotency_key e não debitará duas vezes.
     if (billable) {
-      const idempotencyKey = validationBillingKey(write.validationId)
-      await debitWalletForValidation(tx, 1_000_000, write.validationId, idempotencyKey)
+      // Confirma a reserva e grava o evento de consumo.
+      await consumptionService.confirmConsumption({
+        tenantId: write.tenantId,
+        reservationId: reservation.reservationId,
+        usageEventId: write.validationId, // Será atualizado abaixo com o eventId real
+        updatedBy: undefined,
+      })
+
+      // Registra o evento de uso faturável.
+      await recordUsageEventInTx(tx, {
+        tenantId: write.tenantId,
+        eventType: 'usage_event',
+        kind: 'deep',
+        units: 1,
+        costMicros: null,
+        validationId: write.validationId,
+        idempotencyKey: validationBillingKey(write.validationId),
+        billable,
+        source: 'deep',
+      })
+
+      // Atualiza a reserva com o eventId real do evento de consumo.
+      await tx
+        .update(t.tenantConsumptionReservation)
+        .set({ usageEventId: write.validationId })
+        .where(eq(t.tenantConsumptionReservation.reservationId, reservation.reservationId))
+
+      // PR 4: NÃO faz débito de wallet aqui. O débito financeiro pertence ao PR 5.
+    } else {
+      // Não faturável: libera a reserva.
+      await consumptionService.releaseConsumption({
+        tenantId: write.tenantId,
+        reservationId: reservation.reservationId,
+        reason: 'conclusão não faturável (indisponibilidade de fonte externa)',
+        updatedBy: undefined,
+      })
+
+      // Registra evento não-faturável para rastreabilidade.
+      await recordUsageEventInTx(tx, {
+        tenantId: write.tenantId,
+        eventType: 'processing_attempt',
+        kind: 'deep',
+        units: 1,
+        validationId: write.validationId,
+        billable: false,
+        source: 'deep',
+      })
     }
   } catch (err) {
     if (err instanceof QuotaExceededError) {
