@@ -121,6 +121,10 @@ export const makeTenantOperational = async (db: Db, tenantId: string): Promise<v
       currency: 'BRL',
       status: 'active',
       isActive: true,
+      includedValidations: 100,
+      includedCredentials: 100,
+      overageAllowed: true,
+      maxOverageUnits: 1000,
     })
     .onConflictDoNothing()
 
