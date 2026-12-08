@@ -453,14 +453,17 @@ export const runFastPath = async (
 
   // Reserva de consumo (PR 4): reserva antes da execução dos checkers
   const consumptionService = makeConsumptionService({ db: deps.db })
-  const reservation = await withTenant(deps.db, tenant.tenantId, () =>
-    consumptionService.reserveConsumption({
-      tenantId: tenant.tenantId,
-      validationId: randomUUID(),
-      idempotencyKey: req.idempotencyKey ?? `fast:${randomUUID()}`,
-      units: 1,
-      updatedBy: tenant.userId ?? tenant.apiKeyId ?? undefined,
-    }),
+  const reservation = await withTenant(deps.db, tenant.tenantId, (tx) =>
+    consumptionService.reserveConsumption(
+      {
+        tenantId: tenant.tenantId,
+        validationId: randomUUID(),
+        idempotencyKey: req.idempotencyKey ?? `fast:${randomUUID()}`,
+        units: 1,
+        updatedBy: tenant.userId ?? undefined,
+      },
+      tx,
+    ),
   )
 
   const validationId = reservation.validationId
@@ -764,21 +767,27 @@ export const runFastPath = async (
             source: 'validation',
           })
 
-          await consumptionService.confirmConsumption({
-            tenantId: tenant.tenantId,
-            reservationId: reservation.reservationId,
-            usageEventId: usageEventRecorded.eventId as string,
-            updatedBy: tenant.userId ?? tenant.apiKeyId ?? undefined,
-          })
+          await consumptionService.confirmConsumption(
+            {
+              tenantId: tenant.tenantId,
+              reservationId: reservation.reservationId,
+              usageEventId: usageEventRecorded.eventId as string,
+              updatedBy: tenant.userId ?? undefined,
+            },
+            tx,
+          )
 
           // PR 4: NÃO faz débito de wallet aqui. O débito financeiro pertence ao PR 5.
         } else {
-          await consumptionService.releaseConsumption({
-            tenantId: tenant.tenantId,
-            reservationId: reservation.reservationId,
-            reason: 'conclusão não faturável (indisponibilidade de fonte externa)',
-            updatedBy: tenant.userId ?? tenant.apiKeyId ?? undefined,
-          })
+          await consumptionService.releaseConsumption(
+            {
+              tenantId: tenant.tenantId,
+              reservationId: reservation.reservationId,
+              reason: 'conclusão não faturável (indisponibilidade de fonte externa)',
+              updatedBy: tenant.userId ?? undefined,
+            },
+            tx,
+          )
 
           await usage.recordUsageEventInTx(tx, {
             tenantId: tenant.tenantId,
@@ -822,12 +831,17 @@ export const runFastPath = async (
     if (error instanceof ConsumptionServiceError) {
       throw error
     }
-    await consumptionService.releaseConsumption({
-      tenantId: tenant.tenantId,
-      reservationId: reservation.reservationId,
-      reason: `falha na execução: ${error instanceof Error ? error.message : String(error)}`,
-      updatedBy: tenant.userId ?? tenant.apiKeyId ?? undefined,
-    })
+    await withTenant(deps.db, tenant.tenantId, (tx) =>
+      consumptionService.releaseConsumption(
+        {
+          tenantId: tenant.tenantId,
+          reservationId: reservation.reservationId,
+          reason: `falha na execução: ${error instanceof Error ? error.message : String(error)}`,
+          updatedBy: tenant.userId ?? undefined,
+        },
+        tx,
+      ),
+    )
     throw error
   }
 
