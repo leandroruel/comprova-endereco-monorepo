@@ -486,16 +486,8 @@ export const emitOutcomeEvents = async (
     })
 
     if (billable) {
-      // Confirma a reserva e grava o evento de consumo.
-      await consumptionService.confirmConsumption({
-        tenantId: write.tenantId,
-        reservationId: reservation.reservationId,
-        usageEventId: write.validationId, // Será atualizado abaixo com o eventId real
-        updatedBy: undefined,
-      })
-
-      // Registra o evento de uso faturável.
-      await recordUsageEventInTx(tx, {
+      // Registra o evento de uso faturável primeiro, para obter o eventId real.
+      const usageEventRecorded = await recordUsageEventInTx(tx, {
         tenantId: write.tenantId,
         eventType: 'usage_event',
         kind: 'deep',
@@ -507,11 +499,13 @@ export const emitOutcomeEvents = async (
         source: 'deep',
       })
 
-      // Atualiza a reserva com o eventId real do evento de consumo.
-      await tx
-        .update(t.tenantConsumptionReservation)
-        .set({ usageEventId: write.validationId })
-        .where(eq(t.tenantConsumptionReservation.reservationId, reservation.reservationId))
+      // Confirma a reserva com o eventId real do evento de consumo.
+      await consumptionService.confirmConsumption({
+        tenantId: write.tenantId,
+        reservationId: reservation.reservationId,
+        usageEventId: usageEventRecorded.eventId as string,
+        updatedBy: undefined,
+      })
 
       // PR 4: NÃO faz débito de wallet aqui. O débito financeiro pertence ao PR 5.
     } else {

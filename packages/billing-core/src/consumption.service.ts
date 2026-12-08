@@ -50,7 +50,7 @@ export interface ConsumptionReservationOutput {
   readonly billingPeriod: {
     readonly start: string
     readonly end: string
-  }
+  } | null
   readonly idempotencyKey: string
   readonly bucket: ConsumptionBucket
   readonly units: number
@@ -203,28 +203,48 @@ const ensureReservation = async (
 
   if (existing) return existing
 
-  const [inserted] = await c
-    .insert(t.tenantConsumptionReservation)
-    .values({
-      tenantId: input.tenantId,
-      validationId: input.validationId,
-      billingPeriodId: input.billingPeriodId,
-      idempotencyKey: input.idempotencyKey,
-      bucket: input.bucket,
-      units: input.units,
-      status: 'reserved',
-      expiresAt: input.expiresAt,
-    })
-    .returning()
+  try {
+    const [inserted] = await c
+      .insert(t.tenantConsumptionReservation)
+      .values({
+        tenantId: input.tenantId,
+        validationId: input.validationId,
+        billingPeriodId: input.billingPeriodId,
+        idempotencyKey: input.idempotencyKey,
+        bucket: input.bucket,
+        units: input.units,
+        status: 'reserved',
+        expiresAt: input.expiresAt,
+      })
+      .returning()
 
-  if (!inserted) {
-    throw new ConsumptionServiceError(
-      'INVALID_INPUT',
-      'Não foi possível criar a reserva de consumo',
-      409,
-    )
+    if (!inserted) {
+      throw new ConsumptionServiceError(
+        'INVALID_INPUT',
+        'Não foi possível criar a reserva de consumo',
+        409,
+      )
+    }
+    return inserted
+  } catch (error) {
+    // Violação de constraint única: outra requisição já criou a reserva para
+    // a mesma validação. Trata como replay (idempotente).
+    const errorMessage = error instanceof Error ? error.message : String(error)
+    if (errorMessage.includes('uq_tenant_consumption_reservation_validation') || errorMessage.includes('duplicate key')) {
+      const [replay] = await c
+        .select()
+        .from(t.tenantConsumptionReservation)
+        .where(
+          and(
+            eq(t.tenantConsumptionReservation.tenantId, input.tenantId),
+            eq(t.tenantConsumptionReservation.idempotencyKey, input.idempotencyKey),
+          ),
+        )
+        .limit(1)
+      if (replay) return replay
+    }
+    throw error
   }
-  return inserted
 }
 
 /**
@@ -236,6 +256,7 @@ const calculateConsumption = async (
   tenantId: string,
   billingPeriodId: string,
   includedValidations: number,
+  eligibility: { readonly allowed: boolean; readonly maxOverageUnits: number | null },
 ): Promise<ConsumptionCalculationOutput> => {
   // Busca o período para retornar bounds na saída.
   const [period] = await c
@@ -284,10 +305,7 @@ const calculateConsumption = async (
     reservedConsumption,
     confirmedOverage: Math.max(0, confirmedConsumption - includedValidations),
     reservedOverage: Math.max(0, reservedConsumption - includedValidations),
-    commercialEligibility: {
-      allowed: true, // preenchido pelo chamador quando necessário
-      maxOverageUnits: null as number | null,
-    },
+    commercialEligibility: eligibility,
     billingPeriod: period
       ? { start: period.periodStart.toISOString(), end: period.periodEnd.toISOString() }
       : null,
@@ -323,7 +341,7 @@ async function presentReservation(
           start: periodRow.periodStart.toISOString(),
           end: periodRow.periodEnd.toISOString(),
         }
-      : { start: reservation.createdAt.toISOString(), end: reservation.createdAt.toISOString() },
+      : null,
     idempotencyKey: reservation.idempotencyKey,
     bucket: normalizeBucket(reservation.bucket),
     units: reservation.units,
@@ -427,35 +445,37 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
       let bucket: ConsumptionBucket = DEFAULT_BUCKET
 
       // Consumo já confirmado e reservado no período.
-      const calculation = await calculateConsumption(c, input.tenantId, period.id, conditions.includedValidations)
+      const calculation = await calculateConsumption(c, input.tenantId, period.id, conditions.includedValidations, conditions.eligibility)
       const commercialEligibility = conditions.eligibility
 
-      // Regras comerciais:
-      if (!commercialEligibility.allowed) {
-        // Excedente não permitido: somente franquia.
+      // Calcula franquia restante primeiro, depois decide se usa overage.
+      const committedIncluded = calculation.confirmedConsumption + calculation.reservedConsumption
+      const remainingFranquia = Math.max(0, conditions.includedValidations - committedIncluded)
+
+      if (units <= remainingFranquia) {
         bucket = 'included'
       } else {
-        const committedIncluded = calculation.confirmedConsumption + calculation.reservedConsumption
-        const remainingFranquia = Math.max(0, conditions.includedValidations - committedIncluded)
-
-        if (units <= remainingFranquia) {
-          bucket = 'included'
+        // Franquia esgotada: precisa de excedente.
+        if (!commercialEligibility.allowed) {
+          throw new ConsumptionServiceError(
+            'OVERAGE_NOT_ALLOWED',
+            'O plano atribuído à organização não permite uso excedente',
+            403,
+          )
+        }
+        const maxOverageUnits = commercialEligibility.maxOverageUnits
+        if (maxOverageUnits === null) {
+          bucket = 'overage' // ilimitado
         } else {
-          // Excedente solicitado.
-          const maxOverageUnits = commercialEligibility.maxOverageUnits
-          if (maxOverageUnits === null) {
-            bucket = 'overage' // ilimitado
-          } else {
-            const committedOverage = calculation.reservedOverage
-            if (committedOverage + units > maxOverageUnits) {
-              throw new ConsumptionServiceError(
-                'OVERAGE_ABOVE_COMMERCIAL_CEILING',
-                `O limite adicional excede o teto comercial do plano (${maxOverageUnits})`,
-                409,
-              )
-            }
-            bucket = 'overage'
+          const committedOverage = calculation.reservedOverage
+          if (committedOverage + units > maxOverageUnits) {
+            throw new ConsumptionServiceError(
+              'OVERAGE_ABOVE_COMMERCIAL_CEILING',
+              `O limite adicional excede o teto comercial do plano (${maxOverageUnits})`,
+              409,
+            )
           }
+          bucket = 'overage'
         }
       }
 
@@ -650,13 +670,14 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
     tenantId: string,
     billingPeriodId: string,
     includedValidations: number,
+    eligibility: { readonly allowed: boolean; readonly maxOverageUnits: number | null },
     c?: DbTx,
   ): Promise<ConsumptionCalculationOutput> => {
     if (c) {
-      return calculateConsumption(c, tenantId, billingPeriodId, includedValidations)
+      return calculateConsumption(c, tenantId, billingPeriodId, includedValidations, eligibility)
     }
     return db.transaction(async (client) => {
-      return calculateConsumption(client, tenantId, billingPeriodId, includedValidations)
+      return calculateConsumption(client, tenantId, billingPeriodId, includedValidations, eligibility)
     })
   }
 

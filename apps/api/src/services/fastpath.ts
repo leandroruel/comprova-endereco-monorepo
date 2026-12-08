@@ -15,7 +15,6 @@ import {
   withTenant,
   type Db,
 } from '@comprova/db'
-import * as t from '@comprova/db'
 import { makeUsageService } from '../modules/usage/usage.service.js'
 import { makeConsumptionService } from '@comprova/billing-core'
 import { createHash, createHmac, randomUUID } from 'node:crypto'
@@ -887,16 +886,8 @@ export const runFastPath = async (
       const billable = !externalUnavailability
 
       if (billable) {
-        // Confirma a reserva de consumo feita antes dos checkers.
-        await consumptionService.confirmConsumption({
-          tenantId: tenant.tenantId,
-          reservationId: reservation.reservationId,
-          usageEventId: validationId, // validationId será usado como eventId placeholder; será atualizado abaixo
-          updatedBy: tenant.userId ?? tenant.apiKeyId ?? undefined,
-        })
-
-        // Registra o evento de uso faturável, associando ao período da reserva.
-        await usage.recordUsageEventInTx(tx, {
+        // Registra o evento de uso faturável primeiro, para obter o eventId real.
+        const usageEventRecorded = await usage.recordUsageEventInTx(tx, {
           tenantId: tenant.tenantId,
           eventType: 'usage_event',
           kind: 'validation',
@@ -907,11 +898,13 @@ export const runFastPath = async (
           source: 'validation',
         })
 
-        // Atualiza a reserva com o eventId real do evento de consumo.
-        await tx
-          .update(t.tenantConsumptionReservation)
-          .set({ usageEventId: validationId })
-          .where(eq(t.tenantConsumptionReservation.reservationId, reservation.reservationId))
+        // Confirma a reserva com o eventId real do evento de consumo.
+        await consumptionService.confirmConsumption({
+          tenantId: tenant.tenantId,
+          reservationId: reservation.reservationId,
+          usageEventId: usageEventRecorded.eventId as string,
+          updatedBy: tenant.userId ?? tenant.apiKeyId ?? undefined,
+        })
 
         // PR 4: NÃO faz débito de wallet aqui. O débito financeiro pertence ao PR 5.
       } else {
