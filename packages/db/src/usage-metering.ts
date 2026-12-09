@@ -1,4 +1,4 @@
-import { and, eq, gte, lt, sql } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
 import { randomUUID } from 'node:crypto'
 import type { DbTx } from './client.js'
 import * as t from './schemas/index.js'
@@ -251,8 +251,10 @@ export const recordUsageEventInTx = async (
             and(
               eq(t.usageEvent.tenantId, tenantId),
               eq(t.usageEvent.billable, true),
-              gte(t.usageEvent.occurredAt, period.periodStart),
-              lt(t.usageEvent.occurredAt, period.periodEnd),
+              // Filtra por período atribuído (billing_period_id), não por
+              // occurred_at bounds. Eventos pertencem ao período da reserva
+              // original, não ao timestamp de gravação.
+              eq(t.usageEvent.billingPeriodId, period.id),
             ),
           )
         const consumedUnits = Number(consumed[0]?.total ?? 0)

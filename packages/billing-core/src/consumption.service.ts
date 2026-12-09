@@ -224,7 +224,11 @@ const ensureReservation = async (
         .where(eq(t.tenantConsumptionReservation.reservationId, existingForValidation.reservationId))
         .returning()
       if (!reopened) {
-        throw new ConsumptionServiceError('INVALID_INPUT', 'Não foi possível reabrir a reserva de consumo', 409)
+        throw new ConsumptionServiceError(
+          'INVALID_INPUT',
+          'Não foi possível reabrir a reserva de consumo',
+          409,
+        )
       }
       return reopened
     }
@@ -523,11 +527,16 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
       // Determina o bucket com base nas condições comerciais e estado atual.
       let bucket: ConsumptionBucket = DEFAULT_BUCKET
 
+      // Para reservas liberadas, usa o período ORIGINAL da reserva para
+      // calcular consumo e decidir o bucket. O período da reserva nunca muda
+      // após a criação, mesmo em rollover de ciclo.
+      const periodIdForCalculation = existingReservation?.billingPeriodId ?? period.id
+
       // Consumo já confirmado e reservado no período.
       const calculation = await calculateConsumption(
         c,
         input.tenantId,
-        period.id,
+        periodIdForCalculation,
         conditions.includedValidations,
         conditions.eligibility,
       )
@@ -701,6 +710,15 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
           )
         }
 
+        // Revalida capacidade antes de reabrir: busca a atribuição e o período
+        // originais da reserva, e calcula o consumo atual para verificar se
+        // ainda há espaço. Se a franquia/excedente foi esgotado por outras
+        // operações, a reabertura é bloqueada.
+        //
+        // O evento sendo confirmado já foi registrado em recordUsageEventInTx,
+        // então ele já está contado no consumo confirmado. Para evitar contar
+        // a mesma unidade duas vezes (evento + reserva), subtraímos as unidades
+        // da reserva do total comprometido ao revalidar.
         const calculation = await calculateConsumption(
           c,
           input.tenantId,
@@ -709,7 +727,12 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
           conditions.eligibility,
         )
         const committedIncluded = calculation.confirmedConsumption + calculation.reservedConsumption
-        const remainingFranquia = Math.max(0, conditions.includedValidations - committedIncluded)
+        // Subtrai as unidades da reserva do total comprometido para não contar
+        // a mesma unidade duas vezes (o evento já está no confirmado).
+        const remainingFranquia = Math.max(
+          0,
+          conditions.includedValidations - (committedIncluded - reservation.units),
+        )
 
         let bucket: ConsumptionBucket = reservation.bucket as ConsumptionBucket
         if (bucket === 'included' && remainingFranquia < reservation.units) {
