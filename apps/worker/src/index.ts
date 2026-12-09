@@ -12,6 +12,7 @@ import { buildWorkerContext, hasStorageConfig, makeObjectStore } from './context
 import { runWorkerLifecycle } from './lifecycle.js'
 import {
   startLoop,
+  startConsumptionReconciliationLoop,
   startEvidenceAnalysisLoop,
   startEvidenceRetentionLoop,
   startEvidenceVerificationLoop,
@@ -113,6 +114,12 @@ const main = async (): Promise<void> => {
       track(startEvidenceRetentionLoop(retentionPool.db, retentionStore, logger))
       if (adminRetentionPool !== null) {
         track(startValidationRetentionLoop(adminRetentionPool.db, retentionStore, logger))
+        track(startConsumptionReconciliationLoop(adminRetentionPool.db, logger))
+      } else {
+        logger.warn(
+          { reason: 'CONSUMPTION_RECONCILIATION_ADMIN_URL_MISSING' },
+          'consumption financial reconciliation loop disabled: DATABASE_ADMIN_URL not configured',
+        )
       }
 
       // A análise atravessa tenants (fila global) e por isso usa o pool de

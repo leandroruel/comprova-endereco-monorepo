@@ -2,6 +2,7 @@ import { and, eq, inArray, sql } from '@comprova/db'
 import { isValidDocument } from '@comprova/core'
 import * as t from '@comprova/db'
 import { runFastPath, type FastPathDeps, type FastPathRequest } from './fastpath.js'
+import { ConsumptionServiceError } from '@comprova/billing-core'
 
 export interface BatchProcessorDeps {
   readonly adminDb: Parameters<typeof runFastPath>[0]['db']
@@ -100,10 +101,14 @@ const processItem = async (deps: BatchProcessorDeps, item: PendingItem): Promise
         processedAt: new Date(),
       })
       .where(eq(t.batchItem.itemId, item.itemId))
-  } catch {
+  } catch (error) {
     await deps.adminDb
       .update(t.batchItem)
-      .set({ status: 'failed', errorCode: 'PROCESSING_ERROR', processedAt: new Date() })
+      .set({
+        status: 'failed',
+        errorCode: error instanceof ConsumptionServiceError ? error.code : 'PROCESSING_ERROR',
+        processedAt: new Date(),
+      })
       .where(eq(t.batchItem.itemId, item.itemId))
   }
 }

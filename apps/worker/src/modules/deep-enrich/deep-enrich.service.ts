@@ -1,4 +1,6 @@
-import { withTenant, type Db } from '@comprova/db'
+import { validationBillingKey, withTenant, type Db } from '@comprova/db'
+import { makeConsumptionService } from '@comprova/billing-core'
+import type { Logger } from '@comprova/observability'
 import {
   buildAssessmentExplanation,
   decide,
@@ -36,10 +38,8 @@ import {
 import { runCheckersSequentially, signalFromRow } from './deep-enrich.signals.js'
 import { buildCheckContext, loadValidationState } from './deep-enrich.state.js'
 
-/** Superfície mínima de log usada pelo deep enrich (compatível com pino). */
-export interface DeepEnrichLogger {
-  warn: (obj: Record<string, unknown>, msg?: string) => void
-}
+/** Logger estruturado do deep enrich (compatível com pino). */
+export type DeepEnrichLogger = Logger
 
 export interface DeepEnrichDeps {
   readonly db: Db
@@ -186,7 +186,7 @@ export const outcomeSupersedesCredentials = (
   )
 }
 
-export const deepEnrich = async (deps: DeepEnrichDeps, input: DeepEnrichInput): Promise<DeepEnrichResult> => {
+const runDeepEnrich = async (deps: DeepEnrichDeps, input: DeepEnrichInput): Promise<DeepEnrichResult> => {
   /**
    * Instante de AVALIAÇÃO: referência única dos cálculos (freshness/score/
    * decisão, em T1 e no resultado final) e do TTL dos sinais em cache. Os
@@ -384,6 +384,7 @@ export const deepEnrich = async (deps: DeepEnrichDeps, input: DeepEnrichInput): 
       // fast path (sinal herdado em `signalsAfterT1`) não torna não-faturável
       // uma conclusão bem-sucedida do deep.
       externalUnavailability: hasExternalUnavailability([...newSignals, ...t2Signals]),
+      ...(deps.logger !== undefined ? { logger: deps.logger } : {}),
     })
 
     // Se a cota hard bloqueou o faturamento, a validação foi marcada como
@@ -441,5 +442,50 @@ export const deepEnrich = async (deps: DeepEnrichDeps, input: DeepEnrichInput): 
     explanation: outcome.decision.explanation,
     newSignals: newSignals.length + t2Signals.length,
     t2Signals: t2Signals.length,
+  }
+}
+
+/**
+ * Executa o deep path com a reserva de consumo/financeira feita ANTES dos
+ * checkers. O `emitOutcomeEvents` reutiliza essa mesma reserva de forma
+ * idempotente para confirmar ou liberar no resultado final.
+ *
+ * Se o processo falhar depois da reserva, o wrapper libera os fundos (quando a
+ * reserva ainda estava ativa). Uma reserva previamente confirmada nunca é
+ * liberada por um retry posterior.
+ */
+export const deepEnrich = async (deps: DeepEnrichDeps, input: DeepEnrichInput): Promise<DeepEnrichResult> => {
+  const consumptionService = makeConsumptionService({
+    db: deps.db,
+    ...(deps.logger !== undefined ? { logger: deps.logger } : {}),
+  })
+  const reservation = await withTenant(deps.db, input.tenantId, (tx) =>
+    consumptionService.reserveConsumption(
+      {
+        tenantId: input.tenantId,
+        validationId: input.validationId,
+        idempotencyKey: validationBillingKey(input.validationId),
+        units: 1,
+      },
+      tx,
+    ),
+  )
+
+  try {
+    return await runDeepEnrich(deps, input)
+  } catch (error) {
+    if (reservation.status === 'reserved') {
+      await withTenant(deps.db, input.tenantId, (tx) =>
+        consumptionService.releaseConsumption(
+          {
+            tenantId: input.tenantId,
+            reservationId: reservation.reservationId,
+            reason: `falha na execução do deep enrich: ${error instanceof Error ? error.message : String(error)}`,
+          },
+          tx,
+        ),
+      )
+    }
+    throw error
   }
 }

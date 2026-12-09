@@ -17,6 +17,7 @@ import {
 } from '@comprova/db'
 import { makeUsageService } from '../modules/usage/usage.service.js'
 import { makeConsumptionService, ConsumptionServiceError } from '@comprova/billing-core'
+import type { Logger, Metrics } from '@comprova/observability'
 import { createHash, createHmac, randomUUID } from 'node:crypto'
 import {
   addressKeys,
@@ -85,6 +86,8 @@ export interface FastPathDeps {
   readonly clock: Clock
   readonly docHmacKey: string
   readonly cep?: CepReader
+  readonly logger?: Logger
+  readonly metrics?: Pick<Metrics, 'consumptionFinancialOperations'>
 }
 
 export interface FastPathResult {
@@ -452,7 +455,11 @@ export const runFastPath = async (
   }
 
   // Reserva de consumo (PR 4): reserva antes da execução dos checkers
-  const consumptionService = makeConsumptionService({ db: deps.db })
+  const consumptionService = makeConsumptionService({
+    db: deps.db,
+    ...(deps.logger !== undefined ? { logger: deps.logger } : {}),
+    ...(deps.metrics !== undefined ? { metrics: deps.metrics } : {}),
+  })
   const reservation = await withTenant(deps.db, tenant.tenantId, (tx) =>
     consumptionService.reserveConsumption(
       {
@@ -468,93 +475,96 @@ export const runFastPath = async (
 
   const validationId = reservation.validationId
 
-  const resolved =
-    req.documentType === 'CNPJ' ? await deps.registry.getEstabelecimento(splitCnpj(digits)) : null
-  const registryRecord = resolved === null ? undefined : resolved
-
-  const rawAddressInput =
-    registryRecord !== undefined ? addressFromRegistry(registryRecord) : req.addressInput
-  const addressInput = await enrichWithCep(deps, rawAddressInput)
-
-  const canonical = canonicalizeAddress(addressInput ?? {})
-  const keys = addressKeys(canonical)
-  const addressRef: CanonicalAddressRef | null =
-    addressInput === null
-      ? null
-      : {
-          buildingKey: keys.buildingKey,
-          unitKey: keys.unitKey,
-          country: canonical.countryCode,
-          uf: canonical.uf ?? undefined,
-          cep: canonical.cep ?? undefined,
-          municipioIbge: canonical.municipioIbge ?? undefined,
-          logradouroNorm: canonical.logradouroNorm,
-          numero: canonical.numeroNorm,
-          bairroNorm: canonical.bairroNorm ?? undefined,
-          exterior: canonical.isExterior,
-        }
-
-  const docDigitsValid = isValidDocument(req.documentType, req.documentValue)
-  const signals = await runCheckers(deps, req.documentType, docDigitsValid, registryRecord, addressRef)
-
-  const claimType: ClaimType = req.documentType === 'CNPJ' ? 'business_registered_address' : 'address_exists'
-  const claimSubjectType: SubjectType = req.documentType === 'CNPJ' ? 'organization' : 'person'
-  if (!isValidClaimCombination(claimType, claimSubjectType)) {
-    throw new Error(`invalid claim combination: ${claimType} for ${claimSubjectType}`)
-  }
-  const claimId = randomUUID()
-  const claimData: Claim = {
-    id: claimId,
-    type: claimType,
-    subject: {
-      type: claimSubjectType,
-      refId: 'pending',
-    },
-    target: {
-      type: 'address',
-      refId: null,
-    },
-  }
-
-  const signalIds = signals.map(() => randomUUID())
-  const evidenceList: Evidence[] = signals.map((signal, index) => ({
-    id: randomUUID(),
-    claimId,
-    checker: signal.checkerId,
-    checkerVersion: signal.checkerVersion,
-    stance: signal.stance,
-    strength: signal.strength,
-    confidence: signal.confidence,
-    source: signal.source,
-    observedAt: signal.observedAt,
-    ttlSeconds: signal.ttlSeconds,
-    detail: signal.detail,
-    signalId: signalIds[index] ?? null,
-  }))
-
-  const evidenceStanceOf = (stance: Evidence['stance']): 'supports' | 'contradicts' | 'unknown' =>
-    stance === 'neutral' ? 'unknown' : stance
-
-  const evidenceSummary = {
-    supporting: evidenceList.filter((e) => e.stance === 'supports').length,
-    contradicting: evidenceList.filter((e) => e.stance === 'contradicts').length,
-    unknown: evidenceList.filter((e) => e.stance === 'unknown' || e.stance === 'neutral').length,
-  }
-
-  const { score, decision } = evaluateClaim({
-    claim: claimData,
-    evidence: evidenceList,
-    policy: deps.policy,
-    now,
-  })
-  const explanationDetail = buildAssessmentExplanation(decision, evidenceList)
-  const normalizedScore = Math.tanh(score)
-  const status = statusFor()
-  const expiresAt = new Date(now.getTime() + 30 * 86_400_000)
-  const completedAt = status === 'completed' ? deps.clock.now() : null
-
-  let persisted: { replay: string | null; subjectId: string; addressId: string | null }
+  // A partir da reserva, qualquer falha (inclusive em readers/checkers antes
+  // da transação de persistência) precisa liberar consumo e saldo no catch.
   try {
+    const resolved =
+      req.documentType === 'CNPJ' ? await deps.registry.getEstabelecimento(splitCnpj(digits)) : null
+    const registryRecord = resolved === null ? undefined : resolved
+
+    const rawAddressInput =
+      registryRecord !== undefined ? addressFromRegistry(registryRecord) : req.addressInput
+    const addressInput = await enrichWithCep(deps, rawAddressInput)
+
+    const canonical = canonicalizeAddress(addressInput ?? {})
+    const keys = addressKeys(canonical)
+    const addressRef: CanonicalAddressRef | null =
+      addressInput === null
+        ? null
+        : {
+            buildingKey: keys.buildingKey,
+            unitKey: keys.unitKey,
+            country: canonical.countryCode,
+            uf: canonical.uf ?? undefined,
+            cep: canonical.cep ?? undefined,
+            municipioIbge: canonical.municipioIbge ?? undefined,
+            logradouroNorm: canonical.logradouroNorm,
+            numero: canonical.numeroNorm,
+            bairroNorm: canonical.bairroNorm ?? undefined,
+            exterior: canonical.isExterior,
+          }
+
+    const docDigitsValid = isValidDocument(req.documentType, req.documentValue)
+    const signals = await runCheckers(deps, req.documentType, docDigitsValid, registryRecord, addressRef)
+
+    const claimType: ClaimType =
+      req.documentType === 'CNPJ' ? 'business_registered_address' : 'address_exists'
+    const claimSubjectType: SubjectType = req.documentType === 'CNPJ' ? 'organization' : 'person'
+    if (!isValidClaimCombination(claimType, claimSubjectType)) {
+      throw new Error(`invalid claim combination: ${claimType} for ${claimSubjectType}`)
+    }
+    const claimId = randomUUID()
+    const claimData: Claim = {
+      id: claimId,
+      type: claimType,
+      subject: {
+        type: claimSubjectType,
+        refId: 'pending',
+      },
+      target: {
+        type: 'address',
+        refId: null,
+      },
+    }
+
+    const signalIds = signals.map(() => randomUUID())
+    const evidenceList: Evidence[] = signals.map((signal, index) => ({
+      id: randomUUID(),
+      claimId,
+      checker: signal.checkerId,
+      checkerVersion: signal.checkerVersion,
+      stance: signal.stance,
+      strength: signal.strength,
+      confidence: signal.confidence,
+      source: signal.source,
+      observedAt: signal.observedAt,
+      ttlSeconds: signal.ttlSeconds,
+      detail: signal.detail,
+      signalId: signalIds[index] ?? null,
+    }))
+
+    const evidenceStanceOf = (stance: Evidence['stance']): 'supports' | 'contradicts' | 'unknown' =>
+      stance === 'neutral' ? 'unknown' : stance
+
+    const evidenceSummary = {
+      supporting: evidenceList.filter((e) => e.stance === 'supports').length,
+      contradicting: evidenceList.filter((e) => e.stance === 'contradicts').length,
+      unknown: evidenceList.filter((e) => e.stance === 'unknown' || e.stance === 'neutral').length,
+    }
+
+    const { score, decision } = evaluateClaim({
+      claim: claimData,
+      evidence: evidenceList,
+      policy: deps.policy,
+      now,
+    })
+    const explanationDetail = buildAssessmentExplanation(decision, evidenceList)
+    const normalizedScore = Math.tanh(score)
+    const status = statusFor()
+    const expiresAt = new Date(now.getTime() + 30 * 86_400_000)
+    const completedAt = status === 'completed' ? deps.clock.now() : null
+
+    let persisted: { replay: string | null; subjectId: string; addressId: string | null }
     persisted = await withTenant(deps.db, tenant.tenantId, async (tx) => {
       const subjectRows = await tx
         .insert(subject)
@@ -781,7 +791,8 @@ export const runFastPath = async (
             tx,
           )
 
-          // PR 4: NÃO faz débito de wallet aqui. O débito financeiro pertence ao PR 5.
+          // PR 5: a captura financeira do excedente ocorre dentro de
+          // confirmConsumption, na mesma transação da confirmação do consumo.
         } else {
           await consumptionService.releaseConsumption(
             {
@@ -804,6 +815,16 @@ export const runFastPath = async (
           })
         }
       } else {
+        await consumptionService.releaseConsumption(
+          {
+            tenantId: tenant.tenantId,
+            reservationId: reservation.reservationId,
+            reason: 'validação não concluída; consumo não faturável',
+            updatedBy: tenant.userId ?? undefined,
+          },
+          tx,
+        )
+
         await usage.recordUsageEventInTx(tx, {
           tenantId: tenant.tenantId,
           eventType: 'processing_attempt',
@@ -831,8 +852,89 @@ export const runFastPath = async (
 
       return { replay: null, subjectId, addressId }
     })
+
+    if (persisted.replay !== null) {
+      return loadValidationForReplay(
+        deps.db,
+        tenant.tenantId,
+        persisted.replay,
+        policyVersion,
+        req.idempotencyKey ?? undefined,
+      )
+    }
+
+    return {
+      validationId,
+      subjectId: persisted.subjectId,
+      addressId: persisted.addressId,
+      status,
+      verdict: decision.verdict,
+      confidence: decision.confidence,
+      score: normalizedScore,
+      explanation: decision.explanation,
+      signals,
+      claim: {
+        id: claimId,
+        type: claimType,
+        subject: {
+          type: claimSubjectType,
+          refId: persisted.subjectId,
+        },
+        target: {
+          type: 'address',
+          refId: persisted.addressId,
+        },
+      },
+      evidenceSummary,
+      explanationDetail,
+      address:
+        addressInput === null
+          ? null
+          : {
+              buildingKey: `b64:${keys.buildingKey.toString('base64url')}`,
+              country: canonical.countryCode,
+              uf: canonical.uf,
+              municipioIbge: canonical.municipioIbge,
+            },
+      policyVersion,
+      createdAt: now,
+      expiresAt,
+      idempotentReplay: false,
+    }
   } catch (error) {
     if (error instanceof ConsumptionServiceError) {
+      // A capacidade pode ter mudado entre a reserva e a confirmação. Tenta
+      // devolver os fundos também nesse caso; falha de liberação é logada e,
+      // quando impede a liberação de uma operação ainda reservada, propagada.
+      try {
+        await withTenant(deps.db, tenant.tenantId, (tx) =>
+          consumptionService.releaseConsumption(
+            {
+              tenantId: tenant.tenantId,
+              reservationId: reservation.reservationId,
+              reason: `falha na execução: ${error.message}`,
+              updatedBy: tenant.userId ?? undefined,
+            },
+            tx,
+          ),
+        )
+      } catch (releaseError) {
+        deps.logger?.error(
+          {
+            event: 'consumption.financial.release_failed',
+            tenantId: tenant.tenantId,
+            validationId,
+            error: releaseError instanceof Error ? releaseError.message : String(releaseError),
+          },
+          'failed to release consumption after business error',
+        )
+        if (
+          !(releaseError instanceof ConsumptionServiceError) ||
+          releaseError.code !== 'RESERVATION_ALREADY_CONFIRMED'
+        ) {
+          throw releaseError
+        }
+      }
       throw error
     }
     await withTenant(deps.db, tenant.tenantId, (tx) =>
@@ -847,54 +949,5 @@ export const runFastPath = async (
       ),
     )
     throw error
-  }
-
-  if (persisted.replay !== null) {
-    return loadValidationForReplay(
-      deps.db,
-      tenant.tenantId,
-      persisted.replay,
-      policyVersion,
-      req.idempotencyKey ?? undefined,
-    )
-  }
-
-  return {
-    validationId,
-    subjectId: persisted.subjectId,
-    addressId: persisted.addressId,
-    status,
-    verdict: decision.verdict,
-    confidence: decision.confidence,
-    score: normalizedScore,
-    explanation: decision.explanation,
-    signals,
-    claim: {
-      id: claimId,
-      type: claimType,
-      subject: {
-        type: claimSubjectType,
-        refId: persisted.subjectId,
-      },
-      target: {
-        type: 'address',
-        refId: persisted.addressId,
-      },
-    },
-    evidenceSummary,
-    explanationDetail,
-    address:
-      addressInput === null
-        ? null
-        : {
-            buildingKey: `b64:${keys.buildingKey.toString('base64url')}`,
-            country: canonical.countryCode,
-            uf: canonical.uf,
-            municipioIbge: canonical.municipioIbge,
-          },
-    policyVersion,
-    createdAt: now,
-    expiresAt,
-    idempotentReplay: false,
   }
 }

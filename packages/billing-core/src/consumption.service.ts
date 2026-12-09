@@ -15,19 +15,38 @@
  * exclusivamente o snapshot comercial da atribuição vigente (nunca o catálogo
  * atual) e o período de cobrança real da assinatura (nunca mês-calendário).
  *
- * Não implementa cobrança financeira, débito de wallet, ledger financeiro ou
- * bloqueio operacional de validações. Essas funcionalidades pertencem ao PR 5.
+ * Unidades de excedente também percorrem o ciclo financeiro no wallet:
+ *   - reservam fundos antes da execução dos checkers;
+ *   - capturam (débito definitivo) na confirmação faturável;
+ *   - liberam os fundos em resultados não faturáveis.
+ * Unidades de franquia NUNCA debitam wallet. O preço unitário vem
+ * exclusivamente do snapshot comercial persistido (`pricePerValidationMicros`),
+ * nunca do catálogo atual, e é tratado como inteiro em micros.
  */
 
 import type { Db, DbTx } from '@comprova/db'
 import * as t from '@comprova/db'
-import { and, eq, lt, sql } from '@comprova/db'
+import {
+  and,
+  captureConsumptionWallet,
+  eq,
+  isNull,
+  lt,
+  releaseConsumptionWallet,
+  reserveConsumptionWallet,
+  sql,
+} from '@comprova/db'
 import { makeAssignmentService } from './assignment.service.js'
 import { findActiveBillingPeriod, normalizeCommercialSnapshot } from '@comprova/db'
+import { randomUUID } from 'node:crypto'
+import type { Logger, Metrics } from '@comprova/observability'
 
 export type ConsumptionBucket = 'included' | 'overage'
 
 export type ConsumptionReservationStatus = 'reserved' | 'confirmed' | 'released' | 'expired' | 'ambiguous'
+
+export type ConsumptionFinancialStatus =
+  'not_required' | 'reserved' | 'captured' | 'released' | 'failed' | 'ambiguous'
 
 export interface CommercialConditions {
   readonly eligibility: {
@@ -35,6 +54,21 @@ export interface CommercialConditions {
     readonly maxOverageUnits: number | null
   }
   readonly includedValidations: number
+  readonly pricePerValidationMicros: number
+  readonly currency: string
+}
+
+/** Estado financeiro apresentado junto com a reserva de consumo. */
+export interface ConsumptionFinancialOutput {
+  readonly financialOpId: string
+  readonly status: ConsumptionFinancialStatus
+  readonly amountMicros: number
+  readonly unitPriceMicros: number
+  readonly currency: string
+  readonly usageEventId: string | null
+  readonly failureReason: string | null
+  readonly capturedAt: string | null
+  readonly releasedAt: string | null
 }
 
 export interface ConsumptionReservationOutput {
@@ -57,6 +91,31 @@ export interface ConsumptionReservationOutput {
   readonly releasedAt: string | null
   readonly expiresAt: string
   readonly updatedBy: string | null
+  /** Operação financeira de excedente; null quando a reserva é de franquia. */
+  readonly financial: ConsumptionFinancialOutput | null
+}
+
+export interface ConsumptionReconciliationOutput {
+  readonly confirmed: number
+  readonly expired: number
+  readonly ambiguous: number
+  readonly processed: number
+  readonly financialCaptured: number
+  readonly financialReleased: number
+  readonly financialAmbiguous: number
+  readonly divergences: readonly {
+    readonly type:
+      | 'overage_without_financial_op'
+      | 'confirmed_without_capture'
+      | 'reserved_financial_without_active_reservation'
+      | 'capture_with_reservation_not_confirmed'
+      | 'duplicate_capture'
+      | 'included_reservation_with_financial_op'
+      | 'financial_settlement_failed'
+    readonly reservationId: string | null
+    readonly financialOpId: string | null
+    readonly description: string
+  }[]
 }
 
 export interface ConsumptionCalculationOutput {
@@ -105,6 +164,8 @@ export type ConsumptionServiceErrorCode =
   | 'OVERAGE_NOT_ALLOWED'
   | 'OVERAGE_ABOVE_COMMERCIAL_CEILING'
   | 'OVERAGE_UNLIMITED_NOT_ALLOWED'
+  | 'INSUFFICIENT_WALLET_BALANCE'
+  | 'FINANCIAL_OPERATION_AMBIGUOUS'
   | 'RESERVATION_NOT_FOUND'
   | 'RESERVATION_ALREADY_CONFIRMED'
   | 'RESERVATION_ALREADY_EXPIRED'
@@ -117,7 +178,7 @@ export class ConsumptionServiceError extends Error {
   constructor(
     public readonly code: ConsumptionServiceErrorCode,
     message: string,
-    public readonly status: 400 | 403 | 404 | 409 = 400,
+    public readonly status: 400 | 402 | 403 | 404 | 409 = 400,
   ) {
     super(message)
     this.name = 'ConsumptionServiceError'
@@ -149,7 +210,11 @@ const readCommercialConditionsFromSnapshot = (snapshotValue: unknown): Commercia
       snapshot.includedValidations < 0 ||
       typeof snapshot.overageAllowed !== 'boolean' ||
       (snapshot.maxOverageUnits !== null &&
-        (!Number.isInteger(snapshot.maxOverageUnits) || snapshot.maxOverageUnits < 0))
+        (!Number.isInteger(snapshot.maxOverageUnits) || snapshot.maxOverageUnits < 0)) ||
+      !Number.isSafeInteger(snapshot.pricePerValidationMicros) ||
+      snapshot.pricePerValidationMicros < 0 ||
+      typeof snapshot.currency !== 'string' ||
+      snapshot.currency.trim() === ''
     ) {
       return null
     }
@@ -159,6 +224,8 @@ const readCommercialConditionsFromSnapshot = (snapshotValue: unknown): Commercia
         maxOverageUnits: snapshot.maxOverageUnits,
       },
       includedValidations: snapshot.includedValidations,
+      pricePerValidationMicros: snapshot.pricePerValidationMicros,
+      currency: snapshot.currency,
     }
   } catch {
     return null
@@ -192,7 +259,10 @@ const ensureReservation = async (
     )
     .limit(1)
 
-  if (existing) return existing
+  // Uma reserva liberada precisa seguir para o caminho de reabertura abaixo,
+  // onde bucket e unidades são revalidados. Retorná-la aqui preservaria uma
+  // classificação antiga de excedente mesmo quando a franquia foi reaberta.
+  if (existing && existing.status !== 'released') return existing
 
   // Verifica se já existe uma reserva para a validação (independente da
   // idempotency_key). Se existir e estiver liberada, reabre-a em vez de
@@ -215,6 +285,8 @@ const ensureReservation = async (
         .update(t.tenantConsumptionReservation)
         .set({
           status: 'reserved',
+          bucket: input.bucket,
+          units: input.units,
           expiresAt: input.expiresAt,
           releasedAt: null,
           releaseReason: null,
@@ -363,6 +435,17 @@ async function presentReservation(
     periodRow = found
   }
 
+  const [financialOp] = await c
+    .select()
+    .from(t.tenantConsumptionFinancialOp)
+    .where(
+      and(
+        eq(t.tenantConsumptionFinancialOp.tenantId, reservation.tenantId),
+        eq(t.tenantConsumptionFinancialOp.reservationId, reservation.reservationId),
+      ),
+    )
+    .limit(1)
+
   return {
     reservationId: reservation.reservationId,
     tenantId: reservation.tenantId,
@@ -385,6 +468,19 @@ async function presentReservation(
     releasedAt: reservation.releasedAt?.toISOString() ?? null,
     expiresAt: reservation.expiresAt.toISOString(),
     updatedBy: reservation.updatedBy ?? null,
+    financial: financialOp
+      ? {
+          financialOpId: financialOp.financialOpId,
+          status: financialOp.status,
+          amountMicros: financialOp.amountMicros,
+          unitPriceMicros: financialOp.unitPriceMicros,
+          currency: financialOp.currency,
+          usageEventId: financialOp.usageEventId ?? null,
+          failureReason: financialOp.failureReason ?? null,
+          capturedAt: financialOp.capturedAt?.toISOString() ?? null,
+          releasedAt: financialOp.releasedAt?.toISOString() ?? null,
+        }
+      : null,
   }
 }
 
@@ -394,10 +490,505 @@ function normalizeStatus(value: string): ConsumptionReservationStatus {
 
 export interface ConsumptionServiceDeps {
   readonly db: Db
+  readonly logger?: Logger
+  readonly metrics?: Pick<Metrics, 'consumptionFinancialOperations'>
 }
 
 export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
-  const { db } = deps
+  const { db, logger, metrics } = deps
+
+  const observeFinancial = (
+    operation: 'reserve' | 'capture' | 'release' | 'reconcile',
+    outcome: string,
+    fields: Record<string, unknown> = {},
+    level: 'info' | 'warn' | 'error' = 'info',
+  ): void => {
+    metrics?.consumptionFinancialOperations.labels(operation, outcome).inc()
+    logger?.[level](
+      { event: `consumption.financial.${operation}`, outcome, ...fields },
+      `consumption financial ${operation}: ${outcome}`,
+    )
+  }
+
+  // ==========================================================================
+  // Ciclo financeiro da reserva de excedente (wallet + ledger)
+  // ==========================================================================
+
+  const findFinancialOp = async (
+    c: DbTx,
+    tenantId: string,
+    reservationId: string,
+  ): Promise<t.TenantConsumptionFinancialOp | undefined> => {
+    const [op] = await c
+      .select()
+      .from(t.tenantConsumptionFinancialOp)
+      .where(
+        and(
+          eq(t.tenantConsumptionFinancialOp.tenantId, tenantId),
+          eq(t.tenantConsumptionFinancialOp.reservationId, reservationId),
+        ),
+      )
+      .limit(1)
+    return op
+  }
+
+  /**
+   * Calcula o valor da operação financeira em micros.
+   *
+   * O preço é o do snapshot comercial persistido. Um preço zero é válido e
+   * significa excedente sem cobrança (nunca inventamos um preço de catálogo).
+   */
+  const computeFinancialAmountMicros = (units: number, unitPriceMicros: number): number => {
+    if (!Number.isSafeInteger(unitPriceMicros) || unitPriceMicros < 0) {
+      throw new ConsumptionServiceError(
+        'COMMERCIAL_SNAPSHOT_INVALID',
+        'O snapshot comercial não define um preço de excedente válido',
+        409,
+      )
+    }
+    const amountMicros = units * unitPriceMicros
+    if (!Number.isSafeInteger(amountMicros) || amountMicros < 0) {
+      throw new ConsumptionServiceError(
+        'INVALID_INPUT',
+        'O valor financeiro da reserva excede o limite representável',
+        400,
+      )
+    }
+    return amountMicros
+  }
+
+  /**
+   * Registra uma falha de reserva financeira e devolve o erro de negócio
+   * correspondente. Não executa débito nem deixa saldo negativo.
+   */
+  const failFinancialReservation = async (
+    c: DbTx,
+    op: t.TenantConsumptionFinancialOp,
+    reason: string,
+  ): Promise<never> => {
+    observeFinancial(
+      'reserve',
+      reason,
+      { tenantId: op.tenantId, validationId: op.validationId, financialOpId: op.financialOpId },
+      'warn',
+    )
+    await c
+      .update(t.tenantConsumptionFinancialOp)
+      .set({
+        status: 'failed',
+        failureReason: reason,
+        updatedAt: new Date(),
+      })
+      .where(eq(t.tenantConsumptionFinancialOp.financialOpId, op.financialOpId))
+    throw new ConsumptionServiceError(
+      'INSUFFICIENT_WALLET_BALANCE',
+      `Saldo insuficiente no wallet para reservar o excedente (${reason})`,
+      402,
+    )
+  }
+
+  /** Tenta reservar os fundos da operação (estado released/failed → reserved). */
+  const attemptFinancialReserve = async (
+    c: DbTx,
+    op: t.TenantConsumptionFinancialOp,
+    reason = 'reserva de excedente antes da execução',
+  ): Promise<t.TenantConsumptionFinancialOp> => {
+    const attempt = op.reserveAttempts + 1
+    const idempotencyKey = `consumption-reserve:${op.financialOpId}:${attempt}`
+    const result = await reserveConsumptionWallet(c, {
+      amountMicros: op.amountMicros,
+      reservationId: op.reservationId,
+      idempotencyKey,
+      reason,
+      metadata: {
+        financial_op_id: op.financialOpId,
+        validation_id: op.validationId,
+        billing_period_id: op.billingPeriodId,
+        units: op.units,
+        unit_price_micros: op.unitPriceMicros,
+      },
+    })
+
+    if (result.status === 'skipped') {
+      return failFinancialReservation(c, op, result.reason)
+    }
+
+    const [updated] = await c
+      .update(t.tenantConsumptionFinancialOp)
+      .set({
+        status: 'reserved',
+        reserveAttempts: attempt,
+        reserveLedgerEntryId: result.entryId,
+        reserveIdempotencyKey: idempotencyKey,
+        failureReason: null,
+        updatedAt: new Date(),
+      })
+      .where(eq(t.tenantConsumptionFinancialOp.financialOpId, op.financialOpId))
+      .returning()
+    if (!updated) {
+      throw new ConsumptionServiceError(
+        'INVALID_INPUT',
+        'Não foi possível atualizar a operação financeira da reserva',
+        409,
+      )
+    }
+    observeFinancial('reserve', result.status, {
+      tenantId: op.tenantId,
+      validationId: op.validationId,
+      financialOpId: op.financialOpId,
+    })
+    return updated
+  }
+
+  /** Libera os fundos de uma operação. Nunca libera uma captura. */
+  const releaseFinancialOp = async (
+    c: DbTx,
+    op: t.TenantConsumptionFinancialOp,
+    reason: string,
+  ): Promise<t.TenantConsumptionFinancialOp> => {
+    if (op.status === 'released') return op
+    if (op.status === 'captured') {
+      throw new ConsumptionServiceError(
+        'RESERVATION_ALREADY_CONFIRMED',
+        'Não é possível liberar uma operação financeira já capturada',
+        409,
+      )
+    }
+    if (op.status === 'ambiguous') {
+      throw new ConsumptionServiceError(
+        'FINANCIAL_OPERATION_AMBIGUOUS',
+        'A operação financeira está marcada como ambígua e requer revisão manual',
+        409,
+      )
+    }
+    if (op.status === 'not_required') {
+      // Não há fundos a devolver nem transição financeira necessária. Em
+      // particular, não podemos mudar para `released`: a constraint exige
+      // amount_micros = 0 somente em `not_required`.
+      return op
+    }
+    if (op.status === 'failed') {
+      const [updated] = await c
+        .update(t.tenantConsumptionFinancialOp)
+        .set({
+          status: 'released',
+          releasedAt: new Date(),
+          updatedAt: new Date(),
+        })
+        .where(eq(t.tenantConsumptionFinancialOp.financialOpId, op.financialOpId))
+        .returning()
+      observeFinancial('release', 'released', {
+        tenantId: op.tenantId,
+        validationId: op.validationId,
+        financialOpId: op.financialOpId,
+      })
+      return updated ?? op
+    }
+
+    const attempt = op.releaseAttempts + 1
+    const idempotencyKey = `consumption-release:${op.financialOpId}:${attempt}`
+    const result = await releaseConsumptionWallet(c, {
+      amountMicros: op.amountMicros,
+      reservationId: op.reservationId,
+      idempotencyKey,
+      reason,
+      metadata: {
+        financial_op_id: op.financialOpId,
+        validation_id: op.validationId,
+        billing_period_id: op.billingPeriodId,
+        units: op.units,
+        unit_price_micros: op.unitPriceMicros,
+      },
+    })
+
+    if (result.status === 'skipped') {
+      if (result.reason === 'already_captured') {
+        throw new ConsumptionServiceError(
+          'RESERVATION_ALREADY_CONFIRMED',
+          'Não é possível liberar uma operação financeira já capturada',
+          409,
+        )
+      }
+      observeFinancial(
+        'release',
+        'ambiguous',
+        {
+          tenantId: op.tenantId,
+          validationId: op.validationId,
+          financialOpId: op.financialOpId,
+          reason: result.reason,
+        },
+        'error',
+      )
+      await c
+        .update(t.tenantConsumptionFinancialOp)
+        .set({
+          status: 'ambiguous',
+          failureReason: result.reason,
+          updatedAt: new Date(),
+        })
+        .where(eq(t.tenantConsumptionFinancialOp.financialOpId, op.financialOpId))
+      throw new ConsumptionServiceError(
+        'FINANCIAL_OPERATION_AMBIGUOUS',
+        `Não foi possível liberar a reserva financeira (${result.reason})`,
+        409,
+      )
+    }
+
+    const [updated] = await c
+      .update(t.tenantConsumptionFinancialOp)
+      .set({
+        status: 'released',
+        releaseAttempts: attempt,
+        releaseLedgerEntryId: result.entryId,
+        releaseIdempotencyKey: idempotencyKey,
+        releasedAt: new Date(),
+        updatedAt: new Date(),
+      })
+      .where(eq(t.tenantConsumptionFinancialOp.financialOpId, op.financialOpId))
+      .returning()
+    observeFinancial('release', result.status, {
+      tenantId: op.tenantId,
+      validationId: op.validationId,
+      financialOpId: op.financialOpId,
+    })
+    return updated ?? op
+  }
+
+  /** Captura os fundos da operação. Reabre uma liberação antes de capturar. */
+  const captureFinancialOp = async (
+    c: DbTx,
+    op: t.TenantConsumptionFinancialOp,
+    params: { readonly usageEventId: string | null; readonly actor?: string },
+  ): Promise<t.TenantConsumptionFinancialOp> => {
+    if (op.status === 'captured') {
+      if (op.usageEventId === null && params.usageEventId !== null) {
+        const [updated] = await c
+          .update(t.tenantConsumptionFinancialOp)
+          .set({ usageEventId: params.usageEventId, updatedAt: new Date() })
+          .where(eq(t.tenantConsumptionFinancialOp.financialOpId, op.financialOpId))
+          .returning()
+        return updated ?? op
+      }
+      return op
+    }
+    if (op.status === 'ambiguous') {
+      throw new ConsumptionServiceError(
+        'FINANCIAL_OPERATION_AMBIGUOUS',
+        'A operação financeira está marcada como ambígua e requer revisão manual',
+        409,
+      )
+    }
+    if (op.status === 'not_required') {
+      const [updated] = await c
+        .update(t.tenantConsumptionFinancialOp)
+        .set({
+          usageEventId: params.usageEventId,
+          updatedAt: new Date(),
+        })
+        .where(eq(t.tenantConsumptionFinancialOp.financialOpId, op.financialOpId))
+        .returning()
+      return updated ?? op
+    }
+
+    let current = op
+    if (current.status === 'released' || current.status === 'failed') {
+      current = await attemptFinancialReserve(c, current, 're-reserva antes da captura do excedente')
+    }
+
+    const idempotencyKey = `consumption-capture:${current.financialOpId}`
+    const result = await captureConsumptionWallet(c, {
+      amountMicros: current.amountMicros,
+      reservationId: current.reservationId,
+      idempotencyKey,
+      reason: 'captura de excedente confirmado',
+      metadata: {
+        financial_op_id: current.financialOpId,
+        validation_id: current.validationId,
+        usage_event_id: params.usageEventId,
+        billing_period_id: current.billingPeriodId,
+        units: current.units,
+        unit_price_micros: current.unitPriceMicros,
+      },
+    })
+
+    if (result.status === 'skipped') {
+      observeFinancial(
+        'capture',
+        'ambiguous',
+        {
+          tenantId: current.tenantId,
+          validationId: current.validationId,
+          financialOpId: current.financialOpId,
+          reason: result.reason,
+        },
+        'error',
+      )
+      await c
+        .update(t.tenantConsumptionFinancialOp)
+        .set({
+          status: 'ambiguous',
+          failureReason: result.reason,
+          updatedAt: new Date(),
+        })
+        .where(eq(t.tenantConsumptionFinancialOp.financialOpId, current.financialOpId))
+      throw new ConsumptionServiceError(
+        'FINANCIAL_OPERATION_AMBIGUOUS',
+        `Não foi possível capturar a reserva financeira (${result.reason})`,
+        409,
+      )
+    }
+
+    const [updated] = await c
+      .update(t.tenantConsumptionFinancialOp)
+      .set({
+        status: 'captured',
+        captureLedgerEntryId: result.entryId,
+        captureIdempotencyKey: idempotencyKey,
+        usageEventId: params.usageEventId,
+        capturedAt: new Date(),
+        updatedAt: new Date(),
+      })
+      .where(eq(t.tenantConsumptionFinancialOp.financialOpId, current.financialOpId))
+      .returning()
+    observeFinancial('capture', result.status, {
+      tenantId: current.tenantId,
+      validationId: current.validationId,
+      financialOpId: current.financialOpId,
+      usageEventId: params.usageEventId,
+    })
+    return updated ?? current
+  }
+
+  /**
+   * Garante que a reserva de excedente tenha uma operação financeira ativa.
+   *
+   * - Franquia: libera qualquer operação residual e não cria nada.
+   * - Excedente com preço zero no snapshot: cria/retorna `not_required`.
+   * - Excedente com preço positivo: reserva fundos (ou reabre uma liberação).
+   *
+   * O preço é congelado na criação da operação; mudanças posteriores no
+   * snapshot não reescrevem uma operação existente.
+   */
+  const ensureFinancialReservation = async (
+    c: DbTx,
+    params: {
+      readonly tenantId: string
+      readonly reservationId: string
+      readonly validationId: string
+      readonly billingPeriodId: string
+      readonly units: number
+      readonly bucket: ConsumptionBucket
+      readonly conditions: CommercialConditions
+    },
+  ): Promise<t.TenantConsumptionFinancialOp | null> => {
+    const existing = await findFinancialOp(c, params.tenantId, params.reservationId)
+
+    if (params.bucket !== 'overage') {
+      if (existing && existing.status === 'reserved') {
+        await releaseFinancialOp(c, existing, 'reserva reclassificada para franquia')
+      }
+      return existing ?? null
+    }
+
+    if (existing) {
+      if (existing.status === 'ambiguous') {
+        throw new ConsumptionServiceError(
+          'FINANCIAL_OPERATION_AMBIGUOUS',
+          'A operação financeira da reserva está ambígua e requer revisão manual',
+          409,
+        )
+      }
+      if (
+        existing.status === 'captured' ||
+        existing.status === 'not_required' ||
+        existing.status === 'reserved'
+      ) {
+        return existing
+      }
+      return attemptFinancialReserve(c, existing)
+    }
+
+    const unitPriceMicros = params.conditions.pricePerValidationMicros
+    const amountMicros = computeFinancialAmountMicros(params.units, unitPriceMicros)
+    const financialOpId = randomUUID()
+    const status: t.TenantConsumptionFinancialOp['status'] = amountMicros === 0 ? 'not_required' : 'failed'
+
+    const [inserted] = await c
+      .insert(t.tenantConsumptionFinancialOp)
+      .values({
+        financialOpId,
+        tenantId: params.tenantId,
+        reservationId: params.reservationId,
+        validationId: params.validationId,
+        billingPeriodId: params.billingPeriodId,
+        bucket: 'overage',
+        units: params.units,
+        unitPriceMicros,
+        amountMicros,
+        currency: params.conditions.currency,
+        status,
+        reserveIdempotencyKey: `consumption-reserve:${financialOpId}:0`,
+        failureReason: amountMicros === 0 ? null : 'reserva pendente',
+        metadata: {
+          source: 'consumption.service',
+          snapshot_version: 2,
+        },
+      })
+      .onConflictDoNothing()
+      .returning()
+
+    const op = inserted ?? (await findFinancialOp(c, params.tenantId, params.reservationId))
+    if (!op) {
+      throw new ConsumptionServiceError(
+        'INVALID_INPUT',
+        'Não foi possível criar a operação financeira da reserva',
+        409,
+      )
+    }
+    if (op.status === 'not_required') return op
+    return attemptFinancialReserve(c, op)
+  }
+
+  /** Captura a operação financeira existente, se houver (replay idempotente). */
+  const captureExistingFinancial = async (
+    c: DbTx,
+    reservation: t.TenantConsumptionReservation,
+    usageEventId: string | null,
+  ): Promise<boolean> => {
+    const op = await findFinancialOp(c, reservation.tenantId, reservation.reservationId)
+    if (reservation.bucket !== 'overage') {
+      // Uma reserva reclassificada para franquia nunca captura a antiga
+      // operação de excedente. Saldos ainda reservados são devolvidos; uma
+      // captura divergente exige análise e nunca é estornada silenciosamente.
+      if (op?.status === 'captured') {
+        throw new ConsumptionServiceError(
+          'FINANCIAL_OPERATION_AMBIGUOUS',
+          'Existe captura financeira associada a uma reserva de franquia',
+          409,
+        )
+      }
+      if (op && (op.status === 'reserved' || op.status === 'failed')) {
+        await releaseFinancialOp(c, op, 'reserva confirmada como franquia')
+      }
+      return true
+    }
+    if (!op) return false
+    await captureFinancialOp(c, op, { usageEventId })
+    return true
+  }
+
+  /** Libera a operação financeira existente, se houver. */
+  const releaseExistingFinancial = async (
+    c: DbTx,
+    tenantId: string,
+    reservationId: string,
+    reason: string,
+  ): Promise<void> => {
+    const op = await findFinancialOp(c, tenantId, reservationId)
+    if (!op) return
+    await releaseFinancialOp(c, op, reason)
+  }
 
   /**
    * Reserva uma unidade de consumo antes da execução dos checkers.
@@ -545,6 +1136,10 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
       // Calcula franquia restante primeiro, depois decide se usa overage.
       const committedIncluded = calculation.confirmedConsumption + calculation.reservedConsumption
       const remainingFranquia = Math.max(0, conditions.includedValidations - committedIncluded)
+      // Em reservas com múltiplas unidades, somente a parcela acima da
+      // franquia é limitada/cobrada como excedente. A reserva de consumo
+      // mantém `units` total; a operação financeira usa `overageUnits`.
+      const overageUnits = Math.max(0, units - remainingFranquia)
 
       // Limite efetivo de excedente: o mais restritivo entre o teto comercial
       // do snapshot e o limite adicional configurado no tenant. Calculado
@@ -578,7 +1173,7 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
 
         if (effectiveMaxOverage !== null) {
           const committedOverage = calculation.reservedOverage
-          if (committedOverage + units > effectiveMaxOverage) {
+          if (committedOverage + overageUnits > effectiveMaxOverage) {
             throw new ConsumptionServiceError(
               'OVERAGE_ABOVE_COMMERCIAL_CEILING',
               `O limite adicional excede o teto comercial efetivo (${effectiveMaxOverage})`,
@@ -602,7 +1197,7 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
         }
         if (bucket === 'overage') {
           const committedOverage = calculation.reservedOverage
-          if (effectiveMaxOverage !== null && committedOverage + units > effectiveMaxOverage) {
+          if (effectiveMaxOverage !== null && committedOverage + overageUnits > effectiveMaxOverage) {
             throw new ConsumptionServiceError(
               'OVERAGE_ABOVE_COMMERCIAL_CEILING',
               `Não há excedente disponível para reabrir esta reserva (${effectiveMaxOverage})`,
@@ -623,6 +1218,44 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
         units,
         expiresAt,
       })
+
+      // Ciclo financeiro: apenas excedente reserva fundos. A reserva de
+      // consumo e a reserva financeira são atômicas nesta transação. Em caso
+      // de saldo insuficiente, a reserva é marcada como liberada antes de
+      // propagar o erro (importante quando o chamador continua a transação,
+      // como no fluxo profundo) — nunca fica reserva ativa órfã.
+      try {
+        await ensureFinancialReservation(c, {
+          tenantId: input.tenantId,
+          reservationId: reservation.reservationId,
+          validationId: reservation.validationId,
+          billingPeriodId: reservation.billingPeriodId,
+          units: overageUnits,
+          bucket,
+          conditions,
+        })
+      } catch (error) {
+        if (error instanceof ConsumptionServiceError) {
+          await c
+            .update(t.tenantConsumptionReservation)
+            .set({
+              status: 'released',
+              releasedAt: new Date(),
+              releaseReason:
+                error.code === 'INSUFFICIENT_WALLET_BALANCE'
+                  ? 'saldo insuficiente no wallet'
+                  : `falha financeira: ${error.code}`,
+              updatedAt: new Date(),
+            })
+            .where(
+              and(
+                eq(t.tenantConsumptionReservation.reservationId, reservation.reservationId),
+                eq(t.tenantConsumptionReservation.status, 'reserved'),
+              ),
+            )
+        }
+        throw error
+      }
 
       return presentReservation(c, reservation, period)
     }
@@ -669,6 +1302,10 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
       }
 
       if (reservation.status === 'confirmed') {
+        // Replay: garante que a operação financeira existente esteja capturada.
+        // Se não houver operação (ex.: franquia ou dado legado), não cria
+        // débito retroativo — a reconciliação sinaliza o caso ambíguo.
+        await captureExistingFinancial(c, reservation, input.usageEventId)
         return presentReservation(c, reservation)
       }
       if (reservation.status === 'released') {
@@ -740,17 +1377,17 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
           conditions.includedValidations - (committedIncluded - eventUnits),
         )
 
-        let bucket: ConsumptionBucket = reservation.bucket as ConsumptionBucket
-        if (bucket === 'included' && remainingFranquia < eventUnits) {
-          // Franquia esgotada: precisa de excedente. Revalida elegibilidade.
-          if (!conditions.eligibility.allowed) {
-            throw new ConsumptionServiceError(
-              'OVERAGE_NOT_ALLOWED',
-              'O plano atribuído à organização não permite uso excedente',
-              403,
-            )
-          }
-          bucket = 'overage'
+        // Reclassifica nos dois sentidos: uma reserva de excedente liberada
+        // pode voltar para a franquia se capacidade foi aberta, e uma reserva
+        // de franquia pode virar excedente se a franquia foi esgotada.
+        const overageUnits = Math.max(0, eventUnits - remainingFranquia)
+        const bucket: ConsumptionBucket = overageUnits === 0 ? 'included' : 'overage'
+        if (bucket === 'overage' && !conditions.eligibility.allowed) {
+          throw new ConsumptionServiceError(
+            'OVERAGE_NOT_ALLOWED',
+            'O plano atribuído à organização não permite uso excedente',
+            403,
+          )
         }
 
         if (bucket === 'overage') {
@@ -796,10 +1433,14 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
         }
 
         // Reabre a reserva: status volta para `confirmed` com o evento real.
+        // O bucket e as unidades são atualizados para a decisão revalidada
+        // (uma reserva liberada pode ter sido reclassificada).
         const [updated] = await c
           .update(t.tenantConsumptionReservation)
           .set({
             status: 'confirmed',
+            bucket,
+            units: eventUnits,
             usageEventId: input.usageEventId,
             confirmedAt: new Date(),
             releasedAt: null,
@@ -816,6 +1457,22 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
             409,
           )
         }
+
+        // Ciclo financeiro: garante a reserva financeira no bucket final e
+        // captura o valor. Se a reserva anterior era de franquia e agora é de
+        // excedente, a operação é criada com o preço do snapshot vigente e
+        // capturada na mesma transação.
+        await ensureFinancialReservation(c, {
+          tenantId: input.tenantId,
+          reservationId: updated.reservationId,
+          validationId: updated.validationId,
+          billingPeriodId: updated.billingPeriodId,
+          units: overageUnits,
+          bucket,
+          conditions,
+        })
+        await captureExistingFinancial(c, updated, input.usageEventId)
+
         return presentReservation(c, updated)
       }
       if (reservation.status === 'expired') {
@@ -860,6 +1517,19 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
         throw new ConsumptionServiceError('RESERVATION_NOT_FOUND', 'Falha ao confirmar a reserva', 409)
       }
 
+      // Ciclo financeiro: captura a reserva de excedente na mesma transação
+      // da confirmação do consumo. A operação foi criada na reserva. Um
+      // excedente sem operação financeira é ambíguo e NÃO pode ser confirmado
+      // silenciosamente sem débito; fica para revisão/reconciliação.
+      const financialCaptured = await captureExistingFinancial(c, updated, input.usageEventId)
+      if (updated.bucket === 'overage' && !financialCaptured) {
+        throw new ConsumptionServiceError(
+          'FINANCIAL_OPERATION_AMBIGUOUS',
+          'A reserva de excedente não possui operação financeira para captura',
+          409,
+        )
+      }
+
       return presentReservation(c, updated)
     }
   }
@@ -901,6 +1571,9 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
       }
 
       if (reservation.status === 'released') {
+        // Replay de liberação também conclui uma eventual liberação financeira
+        // pendente. Uma captura existente nunca é revertida por este retry.
+        await releaseExistingFinancial(c, input.tenantId, input.reservationId, input.reason)
         return presentReservation(c, reservation)
       }
       if (reservation.status === 'confirmed') {
@@ -920,6 +1593,10 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
           409,
         )
       }
+
+      // Ciclo financeiro: devolve os fundos reservados antes de marcar a
+      // reserva como liberada. Nunca libera uma operação já capturada.
+      await releaseExistingFinancial(c, input.tenantId, input.reservationId, input.reason)
 
       const [updated] = await c
         .update(t.tenantConsumptionReservation)
@@ -977,12 +1654,7 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
   const reconcileConsumptionReservations = async (
     tenantId: string,
     c?: DbTx,
-  ): Promise<{
-    readonly confirmed: number
-    readonly expired: number
-    readonly ambiguous: number
-    readonly processed: number
-  }> => {
+  ): Promise<ConsumptionReconciliationOutput> => {
     if (c) {
       return runReconcile(c, tenantId)
     }
@@ -990,25 +1662,65 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
       return runReconcile(client, tenantId)
     })
 
-    async function runReconcile(
-      c: DbTx,
-      tenantId: string,
-    ): Promise<{
-      readonly confirmed: number
-      readonly expired: number
-      readonly ambiguous: number
-      readonly processed: number
-    }> {
+    async function runReconcile(c: DbTx, tenantId: string): Promise<ConsumptionReconciliationOutput> {
+      // Serializa com reserve/confirm/release e com outro reconciler do mesmo
+      // tenant. As funções do wallet continuam sendo a segunda barreira de
+      // idempotência entre processos.
+      await c.execute(sql`SELECT 1 FROM tenant WHERE tenant_id = ${tenantId} FOR UPDATE`)
       const now = new Date()
+      const divergences: Array<ConsumptionReconciliationOutput['divergences'][number]> = []
+      let financialCaptured = 0
+      let financialReleased = 0
+      let financialAmbiguous = 0
+
+      const recordDivergence = (divergence: ConsumptionReconciliationOutput['divergences'][number]): void => {
+        divergences.push(divergence)
+        observeFinancial(
+          'reconcile',
+          divergence.type,
+          {
+            tenantId,
+            reservationId: divergence.reservationId,
+            financialOpId: divergence.financialOpId,
+          },
+          'warn',
+        )
+      }
+
+      const markReservationAmbiguous = async (reservationId: string, reason: string): Promise<void> => {
+        await c
+          .update(t.tenantConsumptionReservation)
+          .set({
+            status: 'ambiguous',
+            releaseReason: reason,
+            updatedAt: new Date(),
+          })
+          .where(
+            and(
+              eq(t.tenantConsumptionReservation.reservationId, reservationId),
+              eq(t.tenantConsumptionReservation.status, 'reserved'),
+            ),
+          )
+      }
+
+      const markFinancialAmbiguous = async (financialOpId: string, reason: string): Promise<void> => {
+        await c
+          .update(t.tenantConsumptionFinancialOp)
+          .set({
+            status: 'ambiguous',
+            failureReason: reason,
+            updatedAt: new Date(),
+          })
+          .where(eq(t.tenantConsumptionFinancialOp.financialOpId, financialOpId))
+      }
 
       // 1. Reservas 'reserved' com unidade de faturamento canônica em
-      //    usage_billing_unit → confirmar. A busca pela unidade canônica usa a
-      //    tabela usage_billing_unit (garantia de (tenant_id, validation_id)
-      //    única) em vez de filtrar reservas por usage_event_id, pois a coluna
-      //    pode estar NULL mesmo quando há evento canônico (ADR-0044 §3).
+      //    usage_billing_unit → confirmar (e capturar o financeiro, se houver).
       const toConfirm = await c
         .select({
           reservationId: t.tenantConsumptionReservation.reservationId,
+          bucket: t.tenantConsumptionReservation.bucket,
+          eventId: t.usageBillingUnit.eventId,
         })
         .from(t.tenantConsumptionReservation)
         .innerJoin(
@@ -1027,13 +1739,91 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
 
       let confirmedCount = 0
       for (const reservation of toConfirm) {
-        // UPDATE com condição de estado atual: só confirma se ainda estiver
-        // `reserved`. Evita sobrescrever uma transição concorrente (ex.:
-        // outra transação já confirmou ou liberou a reserva).
+        const op = await findFinancialOp(c, tenantId, reservation.reservationId)
+        if (reservation.bucket === 'included' && op?.status === 'captured') {
+          financialAmbiguous++
+          recordDivergence({
+            type: 'included_reservation_with_financial_op',
+            reservationId: reservation.reservationId,
+            financialOpId: op.financialOpId,
+            description: 'Reserva de franquia possui captura financeira; revisão manual necessária',
+          })
+          await markFinancialAmbiguous(op.financialOpId, 'captura associada a reserva de franquia')
+          await markReservationAmbiguous(
+            reservation.reservationId,
+            'captura financeira em reserva de franquia',
+          )
+          continue
+        }
+        if (op && reservation.bucket === 'included' && (op.status === 'reserved' || op.status === 'failed')) {
+          try {
+            await releaseFinancialOp(c, op, 'reserva confirmada como franquia')
+            financialReleased++
+          } catch (error) {
+            if (!(error instanceof ConsumptionServiceError)) throw error
+            financialAmbiguous++
+            recordDivergence({
+              type: 'financial_settlement_failed',
+              reservationId: reservation.reservationId,
+              financialOpId: op.financialOpId,
+              description: error.message,
+            })
+            await markReservationAmbiguous(reservation.reservationId, 'falha ao liberar saldo da franquia')
+            continue
+          }
+        } else if (op && reservation.bucket === 'overage') {
+          try {
+            const captured = await captureFinancialOp(c, op, {
+              usageEventId: reservation.eventId,
+              actor: 'reconciler',
+            })
+            if (captured.status === 'captured') financialCaptured++
+          } catch (error) {
+            if (!(error instanceof ConsumptionServiceError)) throw error
+            financialAmbiguous++
+            recordDivergence({
+              type: 'financial_settlement_failed',
+              reservationId: reservation.reservationId,
+              financialOpId: op.financialOpId,
+              description: error.message,
+            })
+            await markReservationAmbiguous(reservation.reservationId, 'falha na liquidação financeira')
+            continue
+          }
+        } else if (reservation.bucket === 'overage') {
+          // Excedente sem operação financeira: não debitamos retroativamente.
+          financialAmbiguous++
+          recordDivergence({
+            type: 'overage_without_financial_op',
+            reservationId: reservation.reservationId,
+            financialOpId: null,
+            description: 'Reserva de excedente sem operação financeira; requer revisão administrativa',
+          })
+          await markReservationAmbiguous(
+            reservation.reservationId,
+            'reserva de excedente sem operação financeira',
+          )
+          continue
+        }
+
+        if (reservation.eventId === null) {
+          // A constraint exige usage_event_id quando o status é confirmed.
+          financialAmbiguous++
+          recordDivergence({
+            type: 'financial_settlement_failed',
+            reservationId: reservation.reservationId,
+            financialOpId: op?.financialOpId ?? null,
+            description: 'Unidade de faturamento sem event_id; não é possível confirmar a reserva',
+          })
+          continue
+        }
+
+        // UPDATE condicional: só confirma se ainda estiver `reserved`.
         const [updated] = await c
           .update(t.tenantConsumptionReservation)
           .set({
             status: 'confirmed',
+            usageEventId: reservation.eventId,
             confirmedAt: new Date(),
             updatedAt: new Date(),
           })
@@ -1047,7 +1837,8 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
         if (updated) confirmedCount++
       }
 
-      // 2. Reservas 'reserved' expiradas sem conclusão → expirar.
+      // 2. Reservas 'reserved' expiradas sem conclusão → liberar financeiro e
+      //    expirar.
       const toExpire = await c
         .select({
           reservationId: t.tenantConsumptionReservation.reservationId,
@@ -1063,9 +1854,41 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
 
       let expiredCount = 0
       for (const reservation of toExpire) {
-        // UPDATE com condição de estado atual: só expira se ainda estiver
-        // `reserved` e o prazo tiver vencido. Evita expirar uma reserva que
-        // acabou de ser confirmada por outra transação.
+        const op = await findFinancialOp(c, tenantId, reservation.reservationId)
+        if (op) {
+          if (op.status === 'captured') {
+            // Captura sem consumo confirmado: não estornamos automaticamente.
+            await markFinancialAmbiguous(op.financialOpId, 'captura com consumo ainda não confirmado')
+            await markReservationAmbiguous(reservation.reservationId, 'captura financeira sem confirmação')
+            financialAmbiguous++
+            recordDivergence({
+              type: 'capture_with_reservation_not_confirmed',
+              reservationId: reservation.reservationId,
+              financialOpId: op.financialOpId,
+              description: 'Captura financeira existe, mas o consumo não foi confirmado',
+            })
+            continue
+          }
+          if (op.status === 'reserved' || op.status === 'failed') {
+            try {
+              await releaseFinancialOp(c, op, 'expirou sem conclusão confiável')
+              financialReleased++
+            } catch (error) {
+              if (!(error instanceof ConsumptionServiceError)) throw error
+              await markFinancialAmbiguous(op.financialOpId, 'falha ao liberar reserva expirada')
+              await markReservationAmbiguous(reservation.reservationId, 'falha ao liberar reserva financeira')
+              financialAmbiguous++
+              recordDivergence({
+                type: 'financial_settlement_failed',
+                reservationId: reservation.reservationId,
+                financialOpId: op.financialOpId,
+                description: error.message,
+              })
+              continue
+            }
+          }
+        }
+
         const [updated] = await c
           .update(t.tenantConsumptionReservation)
           .set({
@@ -1085,7 +1908,184 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
         if (updated) expiredCount++
       }
 
-      // 3. Contar reservas ambíguas (não alteradas).
+      // 3. Varredura de divergências financeiras (repeat-safe; cada correção
+      //    usa as funções idempotentes do wallet).
+      const financialOps = await c
+        .select({
+          op: t.tenantConsumptionFinancialOp,
+          reservationStatus: t.tenantConsumptionReservation.status,
+          reservationBucket: t.tenantConsumptionReservation.bucket,
+        })
+        .from(t.tenantConsumptionFinancialOp)
+        .innerJoin(
+          t.tenantConsumptionReservation,
+          and(
+            eq(t.tenantConsumptionReservation.tenantId, t.tenantConsumptionFinancialOp.tenantId),
+            eq(t.tenantConsumptionReservation.reservationId, t.tenantConsumptionFinancialOp.reservationId),
+          ),
+        )
+        .where(eq(t.tenantConsumptionFinancialOp.tenantId, tenantId))
+
+      for (const { op, reservationStatus, reservationBucket } of financialOps) {
+        if (reservationBucket === 'included') {
+          if (op.status === 'reserved' || op.status === 'failed') {
+            try {
+              await releaseFinancialOp(c, op, 'reserva de franquia não deve reter saldo')
+              financialReleased++
+              recordDivergence({
+                type: 'included_reservation_with_financial_op',
+                reservationId: op.reservationId,
+                financialOpId: op.financialOpId,
+                description: 'Saldo retido por reserva de franquia foi liberado',
+              })
+            } catch (error) {
+              if (!(error instanceof ConsumptionServiceError)) throw error
+              financialAmbiguous++
+              recordDivergence({
+                type: 'financial_settlement_failed',
+                reservationId: op.reservationId,
+                financialOpId: op.financialOpId,
+                description: error.message,
+              })
+            }
+          } else if (op.status === 'captured') {
+            await markFinancialAmbiguous(op.financialOpId, 'captura associada a reserva de franquia')
+            financialAmbiguous++
+            recordDivergence({
+              type: 'included_reservation_with_financial_op',
+              reservationId: op.reservationId,
+              financialOpId: op.financialOpId,
+              description: 'Captura financeira associada a franquia; revisão manual necessária',
+            })
+          }
+          continue
+        }
+
+        if (
+          (op.status === 'reserved' && reservationStatus === 'confirmed') ||
+          (op.status === 'released' && reservationStatus === 'confirmed') ||
+          (op.status === 'failed' && reservationStatus === 'confirmed')
+        ) {
+          try {
+            const captured = await captureFinancialOp(c, op, {
+              usageEventId: op.usageEventId,
+              actor: 'reconciler',
+            })
+            if (captured.status === 'captured') {
+              financialCaptured++
+              recordDivergence({
+                type: 'confirmed_without_capture',
+                reservationId: op.reservationId,
+                financialOpId: op.financialOpId,
+                description: 'Consumo confirmado sem captura financeira; captura aplicada',
+              })
+            }
+          } catch (error) {
+            if (!(error instanceof ConsumptionServiceError)) throw error
+            await markFinancialAmbiguous(op.financialOpId, 'falha ao capturar consumo confirmado')
+            financialAmbiguous++
+            recordDivergence({
+              type: 'financial_settlement_failed',
+              reservationId: op.reservationId,
+              financialOpId: op.financialOpId,
+              description: error.message,
+            })
+          }
+          continue
+        }
+
+        if (
+          op.status === 'reserved' &&
+          (reservationStatus === 'released' || reservationStatus === 'expired')
+        ) {
+          try {
+            await releaseFinancialOp(c, op, 'reserva de consumo não está mais ativa')
+            financialReleased++
+            recordDivergence({
+              type: 'reserved_financial_without_active_reservation',
+              reservationId: op.reservationId,
+              financialOpId: op.financialOpId,
+              description: 'Reserva financeira ativa sem reserva de consumo ativa; fundos liberados',
+            })
+          } catch (error) {
+            if (!(error instanceof ConsumptionServiceError)) throw error
+            await markFinancialAmbiguous(op.financialOpId, 'falha ao liberar reserva sem consumo ativo')
+            financialAmbiguous++
+            recordDivergence({
+              type: 'financial_settlement_failed',
+              reservationId: op.reservationId,
+              financialOpId: op.financialOpId,
+              description: error.message,
+            })
+          }
+          continue
+        }
+
+        if (op.status === 'captured' && reservationStatus !== 'confirmed') {
+          await markFinancialAmbiguous(op.financialOpId, 'captura sem consumo confirmado')
+          financialAmbiguous++
+          recordDivergence({
+            type: 'capture_with_reservation_not_confirmed',
+            reservationId: op.reservationId,
+            financialOpId: op.financialOpId,
+            description: 'Captura financeira com consumo não confirmado; revisão manual necessária',
+          })
+        }
+      }
+
+      // 3.1 Capturas duplicadas no ledger para a mesma reserva.
+      const duplicates = await c.execute<{ reference_id: string; debit_count: number }>(sql`
+        SELECT reference_id, count(*)::int AS debit_count
+        FROM wallet_ledger
+        WHERE tenant_id = ${tenantId}
+          AND reference_type = 'consumption_reservation'
+          AND reference_id IS NOT NULL
+          AND entry_type = 'debit'
+        GROUP BY reference_id
+        HAVING count(*) > 1
+      `)
+      for (const duplicate of duplicates) {
+        const op = await findFinancialOp(c, tenantId, duplicate.reference_id)
+        if (op) await markFinancialAmbiguous(op.financialOpId, 'capturas duplicadas no ledger')
+        financialAmbiguous++
+        recordDivergence({
+          type: 'duplicate_capture',
+          reservationId: duplicate.reference_id,
+          financialOpId: op?.financialOpId ?? null,
+          description: `Ledger possui ${Number(duplicate.debit_count)} capturas para a mesma reserva`,
+        })
+      }
+
+      // 3.2 Consumo de excedente confirmado sem operação financeira.
+      const missingFinancial = await c
+        .select({ reservationId: t.tenantConsumptionReservation.reservationId })
+        .from(t.tenantConsumptionReservation)
+        .leftJoin(
+          t.tenantConsumptionFinancialOp,
+          and(
+            eq(t.tenantConsumptionFinancialOp.tenantId, t.tenantConsumptionReservation.tenantId),
+            eq(t.tenantConsumptionFinancialOp.reservationId, t.tenantConsumptionReservation.reservationId),
+          ),
+        )
+        .where(
+          and(
+            eq(t.tenantConsumptionReservation.tenantId, tenantId),
+            eq(t.tenantConsumptionReservation.status, 'confirmed'),
+            eq(t.tenantConsumptionReservation.bucket, 'overage'),
+            isNull(t.tenantConsumptionFinancialOp.financialOpId),
+          ),
+        )
+      for (const missing of missingFinancial) {
+        financialAmbiguous++
+        recordDivergence({
+          type: 'overage_without_financial_op',
+          reservationId: missing.reservationId,
+          financialOpId: null,
+          description: 'Consumo de excedente confirmado sem operação financeira; revisão manual necessária',
+        })
+      }
+
+      // 4. Contar reservas ambíguas (não alteradas).
       const [ambiguousRow] = await c
         .select({ count: sql<number>`count(*)::int` })
         .from(t.tenantConsumptionReservation)
@@ -1101,6 +2101,10 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
         expired: expiredCount,
         ambiguous: Number(ambiguousRow?.count ?? 0),
         processed: confirmedCount + expiredCount,
+        financialCaptured,
+        financialReleased,
+        financialAmbiguous,
+        divergences,
       }
     }
   }
