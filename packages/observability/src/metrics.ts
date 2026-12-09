@@ -6,6 +6,7 @@ export interface Metrics {
   httpDuration: Histogram<string>
   httpErrors: Counter<string>
   holderDocumentUploads: Counter<string>
+  consumptionFinancialOperations: Counter<string>
 }
 
 export function createMetrics(): Metrics {
@@ -42,5 +43,22 @@ export function createMetrics(): Metrics {
     registers: [registry],
   })
 
-  return { registry, httpRequests, httpDuration, httpErrors, holderDocumentUploads }
+  // Ciclo financeiro do consumo excedente (reserva/captura/liberação e
+  // reconciliação). Não usa tenant nem validation como labels para evitar
+  // cardinalidade alta e exposição desnecessária de identificadores.
+  const consumptionFinancialOperations = new Counter({
+    name: 'consumption_financial_operations_total',
+    help: 'Consumption wallet financial lifecycle events',
+    labelNames: ['operation', 'outcome'],
+    registers: [registry],
+  })
+
+  return {
+    registry,
+    httpRequests,
+    httpDuration,
+    httpErrors,
+    holderDocumentUploads,
+    consumptionFinancialOperations,
+  }
 }

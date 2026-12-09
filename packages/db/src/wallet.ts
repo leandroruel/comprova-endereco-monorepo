@@ -162,6 +162,285 @@ export const creditWallet = async (
   }
 }
 
+/** Motivos de uma operação financeira de consumo não aplicada. */
+export type ConsumptionWalletSkipReason =
+  | 'no_wallet'
+  | 'insufficient_balance'
+  | 'already_captured'
+  | 'not_reserved'
+  | 'amount_mismatch'
+  | 'insufficient_reserved'
+
+/** Resultado de uma operação financeira de reserva de consumo. */
+export type ConsumptionWalletOutcome =
+  | {
+      readonly status: 'reserved' | 'captured' | 'released' | 'replayed'
+      readonly entryId: number | null
+      readonly availableBalanceMicros: number
+      readonly reservedBalanceMicros: number
+    }
+  | { readonly status: 'skipped'; readonly reason: ConsumptionWalletSkipReason }
+
+type ConsumptionWalletFunction =
+  'wallet_reserve_consumption' | 'wallet_capture_consumption' | 'wallet_release_consumption'
+
+/**
+ * Chama uma das funções SQL de operação financeira de consumo.
+ *
+ * As funções são SECURITY DEFINER, validam o tenant da sessão e são
+ * idempotentes por `idempotencyKey`. Elas devolvem `skipped` (em vez de
+ * levantar exceção) quando a operação não pode ser aplicada, mantendo a
+ * transação do chamador utilizável.
+ */
+const callConsumptionWallet = async (
+  tx: DbTx,
+  fn: ConsumptionWalletFunction,
+  params: {
+    readonly amountMicros: number
+    readonly reservationId: string
+    readonly actor: string
+    readonly reason: string
+    readonly idempotencyKey: string
+    readonly metadata?: Record<string, unknown>
+  },
+): Promise<ConsumptionWalletOutcome> => {
+  if (!Number.isSafeInteger(params.amountMicros) || params.amountMicros <= 0) {
+    throw new Error('amountMicros must be a positive safe integer')
+  }
+
+  const rows = await tx.execute(sql`
+    SELECT *
+    FROM ${sql.raw(fn)}(
+      app_tenant_id(),
+      ${params.amountMicros}::bigint,
+      ${params.reservationId}::uuid,
+      ${params.actor}::text,
+      ${params.reason}::text,
+      ${params.idempotencyKey}::text,
+      ${JSON.stringify(params.metadata ?? {})}::jsonb
+    )
+  `)
+
+  const row = rows[0] as
+    | {
+        status: string
+        entry_id: number | null
+        available_balance_micros: number | null
+        reserved_balance_micros: number | null
+        reason: string | null
+      }
+    | undefined
+
+  if (!row) {
+    throw new Error(`${fn} returned no rows`)
+  }
+
+  if (row.status === 'skipped') {
+    return { status: 'skipped', reason: row.reason as ConsumptionWalletSkipReason }
+  }
+
+  if (
+    row.status !== 'reserved' &&
+    row.status !== 'captured' &&
+    row.status !== 'released' &&
+    row.status !== 'replayed'
+  ) {
+    throw new Error(`Unexpected ${fn} status: ${row.status}`)
+  }
+
+  return {
+    status: row.status,
+    entryId: row.entry_id === null ? null : Number(row.entry_id),
+    availableBalanceMicros: Number(row.available_balance_micros ?? 0),
+    reservedBalanceMicros: Number(row.reserved_balance_micros ?? 0),
+  }
+}
+
+/** Reserva fundos de uma unidade de excedente antes da execução. */
+export const reserveConsumptionWallet = async (
+  tx: DbTx,
+  params: {
+    readonly amountMicros: number
+    readonly reservationId: string
+    readonly idempotencyKey: string
+    readonly reason: string
+    readonly metadata?: Record<string, unknown>
+  },
+): Promise<ConsumptionWalletOutcome> =>
+  callConsumptionWallet(tx, 'wallet_reserve_consumption', { ...params, actor: 'system' })
+
+/** Captura (débito definitivo) os fundos reservados por uma reserva. */
+export const captureConsumptionWallet = async (
+  tx: DbTx,
+  params: {
+    readonly amountMicros: number
+    readonly reservationId: string
+    readonly idempotencyKey: string
+    readonly reason: string
+    readonly metadata?: Record<string, unknown>
+  },
+): Promise<ConsumptionWalletOutcome> =>
+  callConsumptionWallet(tx, 'wallet_capture_consumption', { ...params, actor: 'system' })
+
+/** Libera os fundos reservados por uma reserva, sem débito definitivo. */
+export const releaseConsumptionWallet = async (
+  tx: DbTx,
+  params: {
+    readonly amountMicros: number
+    readonly reservationId: string
+    readonly idempotencyKey: string
+    readonly reason: string
+    readonly metadata?: Record<string, unknown>
+  },
+): Promise<ConsumptionWalletOutcome> =>
+  callConsumptionWallet(tx, 'wallet_release_consumption', { ...params, actor: 'system' })
+
+export type WalletAdminAdjustOutcome =
+  | {
+      readonly status: 'adjusted' | 'replayed'
+      readonly entryId: number
+      readonly availableBalanceMicros: number
+      readonly reservedBalanceMicros: number
+    }
+  | {
+      readonly status: 'skipped'
+      readonly reason: 'no_wallet' | 'insufficient_balance' | 'idempotency_mismatch'
+    }
+
+/**
+ * Aplica um ajuste administrativo idempotente. O valor pode ser positivo ou
+ * negativo; a justificativa e o ator são obrigatórios também no banco.
+ */
+export const adjustWallet = async (
+  tx: DbTx,
+  params: {
+    readonly amountMicros: number
+    readonly referenceId: string
+    readonly actor: string
+    readonly reason: string
+    readonly idempotencyKey: string
+    readonly metadata?: Record<string, unknown>
+  },
+): Promise<WalletAdminAdjustOutcome> => {
+  if (!Number.isSafeInteger(params.amountMicros) || params.amountMicros === 0) {
+    throw new Error('amountMicros must be a non-zero safe integer')
+  }
+
+  const rows = await tx.execute(sql`
+    SELECT *
+    FROM wallet_admin_adjust(
+      app_tenant_id(),
+      ${params.amountMicros}::bigint,
+      ${params.referenceId}::uuid,
+      ${params.actor}::text,
+      ${params.reason}::text,
+      ${params.idempotencyKey}::text,
+      ${JSON.stringify(params.metadata ?? {})}::jsonb
+    )
+  `)
+  const row = rows[0] as
+    | {
+        status: string
+        entry_id: number | null
+        available_balance_micros: number | null
+        reserved_balance_micros: number | null
+        reason: string | null
+      }
+    | undefined
+  if (!row) throw new Error('wallet_admin_adjust returned no rows')
+  if (row.status === 'skipped') {
+    return {
+      status: 'skipped',
+      reason: row.reason as 'no_wallet' | 'insufficient_balance' | 'idempotency_mismatch',
+    }
+  }
+  if (row.status !== 'adjusted' && row.status !== 'replayed') {
+    throw new Error(`Unexpected wallet_admin_adjust status: ${row.status}`)
+  }
+  return {
+    status: row.status,
+    entryId: Number(row.entry_id),
+    availableBalanceMicros: Number(row.available_balance_micros),
+    reservedBalanceMicros: Number(row.reserved_balance_micros),
+  }
+}
+
+/** Entrada de ledger financeiro pronta para apresentação. */
+export interface WalletLedgerEntry {
+  readonly entryId: number
+  readonly entryType: 'credit' | 'debit' | 'reservation' | 'release' | 'adjustment'
+  readonly amountMicros: number
+  readonly balanceAfterMicros: number
+  readonly reservedAfterMicros: number
+  readonly referenceType: string | null
+  readonly referenceId: string | null
+  readonly idempotencyKey: string | null
+  readonly actor: string
+  readonly reason: string | null
+  readonly metadata: Record<string, unknown>
+  readonly createdAt: Date
+}
+
+export interface ListWalletLedgerOptions {
+  readonly limit: number
+  readonly offset: number
+  readonly entryType?: string
+  readonly referenceType?: string
+}
+
+/** Lista o histórico financeiro do tenant, mais recente primeiro. */
+export const listWalletLedger = async (
+  tx: DbTx,
+  options: ListWalletLedgerOptions,
+): Promise<readonly WalletLedgerEntry[]> => {
+  const limit = Math.min(Math.max(options.limit, 1), 100)
+  const offset = Math.max(options.offset, 0)
+  const entryType = options.entryType ?? null
+  const referenceType = options.referenceType ?? null
+
+  const rows = await tx.execute(sql`
+    SELECT entry_id, entry_type, amount_micros, balance_after_micros, reserved_after_micros,
+           reference_type, reference_id, idempotency_key, actor, reason, metadata, created_at
+    FROM wallet_ledger
+    WHERE tenant_id = app_tenant_id()
+      AND (${entryType}::text IS NULL OR entry_type = ${entryType}::text)
+      AND (${referenceType}::text IS NULL OR reference_type = ${referenceType}::text)
+    ORDER BY entry_id DESC
+    LIMIT ${limit} OFFSET ${offset}
+  `)
+
+  return rows.map((raw) => {
+    const row = raw as {
+      entry_id: number | string
+      entry_type: WalletLedgerEntry['entryType']
+      amount_micros: number | string
+      balance_after_micros: number | string
+      reserved_after_micros: number | string
+      reference_type: string | null
+      reference_id: string | null
+      idempotency_key: string | null
+      actor: string
+      reason: string | null
+      metadata: Record<string, unknown> | null
+      created_at: Date
+    }
+    return {
+      entryId: Number(row.entry_id),
+      entryType: row.entry_type,
+      amountMicros: Number(row.amount_micros),
+      balanceAfterMicros: Number(row.balance_after_micros),
+      reservedAfterMicros: Number(row.reserved_after_micros),
+      referenceType: row.reference_type,
+      referenceId: row.reference_id,
+      idempotencyKey: row.idempotency_key,
+      actor: row.actor,
+      reason: row.reason,
+      metadata: row.metadata ?? {},
+      createdAt: row.created_at,
+    }
+  })
+}
+
 /**
  * Obtém o saldo atual da wallet do tenant.
  */

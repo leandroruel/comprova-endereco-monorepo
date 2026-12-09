@@ -443,3 +443,67 @@ export const tenantConsumptionReservation = pgTable(
 
 export type TenantConsumptionReservation = typeof tenantConsumptionReservation.$inferSelect
 export type NewTenantConsumptionReservation = typeof tenantConsumptionReservation.$inferInsert
+
+// ============================================================================
+// tenant_consumption_financial_op — Operação financeira da reserva de consumo
+// ============================================================================
+// Criada pela migration 0111. Liga a reserva de consumo de excedente ao
+// wallet e ao ledger financeiro. Unidades de franquia nunca geram linha aqui.
+
+export const tenantConsumptionFinancialOp = pgTable(
+  'tenant_consumption_financial_op',
+  {
+    financialOpId: uuid('financial_op_id').primaryKey().defaultRandom(),
+    tenantId: uuid('tenant_id')
+      .notNull()
+      .references(() => tenant.tenantId, { onDelete: 'cascade' }),
+    reservationId: uuid('reservation_id')
+      .notNull()
+      .references(() => tenantConsumptionReservation.reservationId, { onDelete: 'cascade' }),
+    validationId: uuid('validation_id').notNull(),
+    billingPeriodId: uuid('billing_period_id').notNull(),
+    bucket: text('bucket').notNull().default('overage').$type<'overage'>(),
+    units: integer('units').notNull(),
+    unitPriceMicros: bigint('unit_price_micros', { mode: 'number' }).notNull(),
+    amountMicros: bigint('amount_micros', { mode: 'number' }).notNull(),
+    currency: text('currency').notNull(),
+    status: text('status')
+      .notNull()
+      .default('reserved')
+      .$type<'not_required' | 'reserved' | 'captured' | 'released' | 'failed' | 'ambiguous'>(),
+    reserveIdempotencyKey: text('reserve_idempotency_key').notNull(),
+    captureIdempotencyKey: text('capture_idempotency_key'),
+    releaseIdempotencyKey: text('release_idempotency_key'),
+    reserveAttempts: integer('reserve_attempts').notNull().default(0),
+    releaseAttempts: integer('release_attempts').notNull().default(0),
+    reserveLedgerEntryId: bigint('reserve_ledger_entry_id', { mode: 'number' }),
+    captureLedgerEntryId: bigint('capture_ledger_entry_id', { mode: 'number' }),
+    releaseLedgerEntryId: bigint('release_ledger_entry_id', { mode: 'number' }),
+    usageEventId: uuid('usage_event_id'),
+    failureReason: text('failure_reason'),
+    metadata: jsonb('metadata').$type<Record<string, unknown>>().notNull().default({}),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+    capturedAt: timestamp('captured_at', { withTimezone: true }),
+    releasedAt: timestamp('released_at', { withTimezone: true }),
+  },
+  (t) => [
+    unique('uq_tenant_consumption_financial_op_reservation').on(t.tenantId, t.reservationId),
+    index('idx_tenant_consumption_financial_op_tenant_status').on(t.tenantId, t.status),
+    index('idx_tenant_consumption_financial_op_tenant_created').on(t.tenantId, t.createdAt),
+    check('ck_tenant_consumption_financial_op_bucket', sql`bucket = 'overage'`),
+    check('ck_tenant_consumption_financial_op_units', sql`units > 0`),
+    check('ck_tenant_consumption_financial_op_unit_price', sql`unit_price_micros >= 0`),
+    check(
+      'ck_tenant_consumption_financial_op_amount',
+      sql`(status = 'not_required' AND amount_micros = 0) OR (status <> 'not_required' AND amount_micros > 0)`,
+    ),
+    check(
+      'ck_tenant_consumption_financial_op_status',
+      sql`status IN ('not_required', 'reserved', 'captured', 'released', 'failed', 'ambiguous')`,
+    ),
+  ],
+)
+
+export type TenantConsumptionFinancialOp = typeof tenantConsumptionFinancialOp.$inferSelect
+export type NewTenantConsumptionFinancialOp = typeof tenantConsumptionFinancialOp.$inferInsert

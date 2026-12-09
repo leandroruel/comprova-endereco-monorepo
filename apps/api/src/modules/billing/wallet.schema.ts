@@ -1,0 +1,133 @@
+import { z } from 'zod'
+
+export const WalletTenantParams = z.object({ tenantId: z.uuid() })
+
+export const WalletEntriesQuery = z.object({
+  limit: z.coerce.number().int().min(1).max(100).default(50),
+  offset: z.coerce.number().int().min(0).default(0),
+  entryType: z.enum(['credit', 'debit', 'reservation', 'release', 'adjustment']).optional(),
+  referenceType: z.enum(['consumption_reservation', 'payment', 'adjustment', 'refund', 'plan']).optional(),
+})
+
+export const WalletOperationsQuery = z.object({
+  limit: z.coerce.number().int().min(1).max(100).default(50),
+  offset: z.coerce.number().int().min(0).default(0),
+  status: z.enum(['not_required', 'reserved', 'captured', 'released', 'failed', 'ambiguous']).optional(),
+})
+
+export const WalletLedgerEntryResponse = z.object({
+  entryId: z.number().int(),
+  entryType: z.enum(['credit', 'debit', 'reservation', 'release', 'adjustment']),
+  amountMicros: z.number().int(),
+  balanceAfterMicros: z.number().int(),
+  reservedAfterMicros: z.number().int(),
+  referenceType: z.string().nullable(),
+  referenceId: z.string().nullable(),
+  validationId: z.string().nullable(),
+  usageEventId: z.string().nullable(),
+  billingPeriodId: z.string().nullable(),
+  actor: z.string(),
+  reason: z.string().nullable(),
+  createdAt: z.string(),
+})
+
+export const WalletOverviewResponse = z.object({
+  tenantId: z.uuid(),
+  balance: z.object({
+    availableBalanceMicros: z.number().int(),
+    reservedBalanceMicros: z.number().int(),
+    totalBalanceMicros: z.number().int(),
+    version: z.number().int(),
+    updatedAt: z.string().nullable(),
+  }),
+  totals: z.object({
+    overageDebitMicros: z.number().int(),
+    creditMicros: z.number().int(),
+    releaseMicros: z.number().int(),
+    adjustmentMicros: z.number().int(),
+  }),
+  overage: z.object({
+    enabled: z.boolean(),
+    unitPriceMicros: z.number().int(),
+    currency: z.string(),
+    hasSufficientBalance: z.boolean(),
+  }),
+})
+
+export const WalletEntriesResponse = z.object({
+  entries: z.array(WalletLedgerEntryResponse),
+  limit: z.number().int(),
+  offset: z.number().int(),
+})
+
+export const WalletOperationResponse = z.object({
+  financialOpId: z.uuid(),
+  reservationId: z.uuid(),
+  validationId: z.uuid(),
+  billingPeriodId: z.uuid(),
+  usageEventId: z.uuid().nullable(),
+  status: z.enum(['not_required', 'reserved', 'captured', 'released', 'failed', 'ambiguous']),
+  units: z.number().int(),
+  unitPriceMicros: z.number().int(),
+  amountMicros: z.number().int(),
+  currency: z.string(),
+  failureReason: z.string().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  capturedAt: z.string().nullable(),
+  releasedAt: z.string().nullable(),
+})
+
+export const WalletOperationsResponse = z.object({
+  operations: z.array(WalletOperationResponse),
+  limit: z.number().int(),
+  offset: z.number().int(),
+})
+
+export const AdminWalletMutationBody = z.object({
+  amountMicros: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+  reason: z.string().trim().min(10).max(1000),
+  idempotencyKey: z.string().trim().min(8).max(200),
+})
+
+export const AdminWalletAdjustmentBody = AdminWalletMutationBody.extend({
+  amountMicros: z
+    .number()
+    .int()
+    .min(-Number.MAX_SAFE_INTEGER)
+    .max(Number.MAX_SAFE_INTEGER)
+    .refine((value) => value !== 0, { message: 'amountMicros não pode ser zero' }),
+})
+
+export const AdminWalletMutationResponse = z.object({
+  status: z.enum(['adjusted', 'replayed']),
+  entryId: z.number().int(),
+  balance: z.object({
+    availableBalanceMicros: z.number().int(),
+    reservedBalanceMicros: z.number().int(),
+    totalBalanceMicros: z.number().int(),
+  }),
+})
+
+export const WalletReconciliationResponse = z.object({
+  confirmed: z.number().int(),
+  expired: z.number().int(),
+  ambiguous: z.number().int(),
+  processed: z.number().int(),
+  financialCaptured: z.number().int(),
+  financialReleased: z.number().int(),
+  financialAmbiguous: z.number().int(),
+  divergences: z.array(
+    z.object({
+      type: z.string(),
+      reservationId: z.string().nullable(),
+      financialOpId: z.string().nullable(),
+      description: z.string(),
+    }),
+  ),
+})
+
+export type WalletEntriesQuery = z.infer<typeof WalletEntriesQuery>
+export type WalletOperationsQuery = z.infer<typeof WalletOperationsQuery>
+export type AdminWalletMutationBody = z.infer<typeof AdminWalletMutationBody>
+export type AdminWalletAdjustmentBody = z.infer<typeof AdminWalletAdjustmentBody>

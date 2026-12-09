@@ -9,6 +9,7 @@ import { verifyFiscalTick } from './modules/fiscal-verification/fiscal-verificat
 import { holderSubmissionProcessingTick } from './modules/holder-submission-processing/holder-submission-processing.service.js'
 import { validationRetentionTick } from './modules/retention/retention.service.js'
 import { ensurePartitions } from './modules/partitions/partitions.service.js'
+import { consumptionReconciliationTick } from './modules/billing/consumption-reconciliation.service.js'
 
 const DAY_MS = 86_400_000
 
@@ -191,6 +192,12 @@ export const startHolderSubmissionProcessingLoop = (
     logger,
   )
 }
+
+export const startConsumptionReconciliationLoop = (
+  adminDb: Db,
+  logger: Logger,
+  intervalMs = 60_000,
+): StopLoop => startLoop(() => consumptionReconciliationTick({ adminDb, logger }), intervalMs, logger)
 
 export const startPartitionLoop = (db: Db, intervalMs = DAY_MS): StopLoop =>
   startLoop(() => ensurePartitions(db), intervalMs)

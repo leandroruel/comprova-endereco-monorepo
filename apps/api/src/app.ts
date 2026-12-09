@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { PROBLEM_CONTENT_TYPE, problem } from '@comprova/contracts'
 import { makeT0Checkers } from '@comprova/checkers'
+import { ConsumptionServiceError } from '@comprova/billing-core'
 import { systemClock } from '@comprova/core'
 import { type Logger, type Metrics } from '@comprova/observability'
 import {
@@ -62,6 +63,7 @@ import { registerMetaRoutes } from './modules/meta/meta.routes.js'
 import { registerStatsRoutes } from './modules/stats/stats.routes.js'
 import { registerSubjectRoutes } from './modules/subjects/subjects.routes.js'
 import { registerUsageRoutes } from './modules/usage/usage.routes.js'
+import { registerWalletRoutes } from './modules/billing/wallet.routes.js'
 import { registerValidationRoutes } from './modules/validations/validations.routes.js'
 import { registerDocumentRoutes } from './modules/documents/documents.routes.js'
 import { registerWebhookRoutes } from './modules/webhooks/webhooks.routes.js'
@@ -99,6 +101,8 @@ export const buildFastPathDeps = (
   cache?: ReturnType<typeof makeRedisCache>,
   /** Conexão do database de referência (CNEFE/Receita). Ausente = modo single-database. */
   referenceDb?: Db,
+  logger?: Logger,
+  metrics?: Metrics,
 ): FastPathDeps => {
   const refDb = referenceDb ?? db
   const cached = cache !== undefined ? makeCachedReaders(db, cache, referenceDb) : null
@@ -121,6 +125,8 @@ export const buildFastPathDeps = (
     policyHash,
     clock: systemClock,
     docHmacKey: docHmacKeyFromPepper(config.API_KEY_PEPPER),
+    ...(logger !== undefined ? { logger } : {}),
+    ...(metrics !== undefined ? { metrics } : {}),
   }
 }
 
@@ -374,6 +380,13 @@ export const buildApp = async (deps: AppDeps): Promise<FastifyInstance> => {
         .send(problem(429, 'QUOTA_EXCEEDED', err.message))
       return
     }
+    if (err instanceof ConsumptionServiceError) {
+      reply
+        .code(err.status)
+        .type(PROBLEM_CONTENT_TYPE)
+        .send(problem(err.status, err.code, err.message))
+      return
+    }
     deps.logger.error(
       {
         err: err instanceof Error ? err.message : String(err),
@@ -404,7 +417,7 @@ export const buildApp = async (deps: AppDeps): Promise<FastifyInstance> => {
   const signingKeyProvider = await makeSigningKeyProvider(deps.config)
 
   const cache = makeRedisCache(deps.redis, deps.logger)
-  const fastPath = buildFastPathDeps(deps.db, deps.config, cache, deps.referenceDb)
+  const fastPath = buildFastPathDeps(deps.db, deps.config, cache, deps.referenceDb, deps.logger, deps.metrics)
   const objectStore = deps.objectStore ?? resolveObjectStore(deps.config)
   const credentialIssuer = {
     issuerOrigin: deps.config.CREDENTIAL_ISSUER_ORIGIN,
@@ -582,6 +595,7 @@ export const buildApp = async (deps: AppDeps): Promise<FastifyInstance> => {
       registerBatchRoutes(v1, { db: deps.db, termsVersion })
       registerStatsRoutes(v1, { db: deps.db })
       registerUsageRoutes(v1, { db: deps.db, termsVersion })
+      registerWalletRoutes(v1, { db: deps.db, logger: deps.logger, metrics: deps.metrics })
       registerMetaRoutes(v1, { db: deps.db, cache, referenceDb: deps.referenceDb })
       registerSubjectRoutes(v1, { db: deps.db })
     },

@@ -16,6 +16,7 @@ import { randomUUID } from 'node:crypto'
 import { ConsumptionServiceError } from '@comprova/billing-core'
 import type { PriorSignalRow } from './deep-enrich.signals.js'
 import { makeConsumptionService } from '@comprova/billing-core'
+import type { Logger } from '@comprova/observability'
 
 export interface ClaimKey {
   readonly tenantId: string
@@ -403,6 +404,7 @@ export interface OutcomeEventsWrite {
    * faturável, sem alterar o status técnico da validação.
    */
   readonly externalUnavailability: boolean
+  readonly logger?: Logger
 }
 
 /**
@@ -439,6 +441,37 @@ export const emitOutcomeEvents = async (
   // faturáveis (indisponibilidade de fonte externa) usam chave própria, para
   // nunca bloquearem um faturamento legítimo de uma reexecução posterior.
   if (write.stillPartial) {
+    // Resultado parcial ainda não é faturável: libera a reserva aberta antes
+    // dos checkers. Uma execução futura pode reabri-la com nova autorização em
+    // vez de deixar saldo retido até expirar e impedir o retry.
+    const [partialReservation] = await tx
+      .select({
+        reservationId: t.tenantConsumptionReservation.reservationId,
+        status: t.tenantConsumptionReservation.status,
+      })
+      .from(t.tenantConsumptionReservation)
+      .where(
+        and(
+          eq(t.tenantConsumptionReservation.tenantId, write.tenantId),
+          eq(t.tenantConsumptionReservation.validationId, write.validationId),
+        ),
+      )
+      .limit(1)
+    if (partialReservation?.status === 'reserved') {
+      const consumptionService = makeConsumptionService({
+        db: tx as unknown as import('@comprova/db').Db,
+        ...(write.logger !== undefined ? { logger: write.logger } : {}),
+      })
+      await consumptionService.releaseConsumption(
+        {
+          tenantId: write.tenantId,
+          reservationId: partialReservation.reservationId,
+          reason: 'resultado parcial; consumo ainda não faturável',
+        },
+        tx,
+      )
+    }
+
     // Idempotência: não duplica o mesmo evento lógico em retry de Activity.
     // A chave de idempotência é (aggregate, aggregateId, eventType, payload),
     // que representa a transição lógica e não apenas o tipo do evento.
@@ -490,6 +523,37 @@ export const emitOutcomeEvents = async (
       source: 'deep',
     })
 
+    // Se uma reserva foi aberta antes dos checkers, o resultado não faturável
+    // devolve franquia/excedente e libera os fundos na mesma transação. A
+    // ausência de reserva é válida em replays antigos e não cria cobrança.
+    const [pendingReservation] = await tx
+      .select({
+        reservationId: t.tenantConsumptionReservation.reservationId,
+        status: t.tenantConsumptionReservation.status,
+      })
+      .from(t.tenantConsumptionReservation)
+      .where(
+        and(
+          eq(t.tenantConsumptionReservation.tenantId, write.tenantId),
+          eq(t.tenantConsumptionReservation.validationId, write.validationId),
+        ),
+      )
+      .limit(1)
+    if (pendingReservation?.status === 'reserved') {
+      const consumptionService = makeConsumptionService({
+        db: tx as unknown as import('@comprova/db').Db,
+        ...(write.logger !== undefined ? { logger: write.logger } : {}),
+      })
+      await consumptionService.releaseConsumption(
+        {
+          tenantId: write.tenantId,
+          reservationId: pendingReservation.reservationId,
+          reason: 'conclusão não faturável (indisponibilidade de fonte externa)',
+        },
+        tx,
+      )
+    }
+
     // Publica validation.completed para conclusões não faturáveis também.
     const nonBillablePayload = {
       tenant_id: write.tenantId,
@@ -524,7 +588,10 @@ export const emitOutcomeEvents = async (
   try {
     // Reserva de consumo (PR 4): reserva antes da execução dos checkers para
     // evitar que duas requisições simultâneas consumam a mesma unidade.
-    const consumptionService = makeConsumptionService({ db: tx as unknown as import('@comprova/db').Db })
+    const consumptionService = makeConsumptionService({
+      db: tx as unknown as import('@comprova/db').Db,
+      ...(write.logger !== undefined ? { logger: write.logger } : {}),
+    })
     const reservation = await consumptionService.reserveConsumption({
       tenantId: write.tenantId,
       validationId: write.validationId,
@@ -558,7 +625,8 @@ export const emitOutcomeEvents = async (
       updatedBy: undefined,
     })
 
-    // PR 4: NÃO faz débito de wallet aqui. O débito financeiro pertence ao PR 5.
+    // PR 5: a captura financeira do excedente ocorre dentro de
+    // confirmConsumption, na mesma transação da confirmação do consumo.
   } catch (err) {
     // Somente erros que representam efetivamente falta de capacidade seguem
     // o fluxo `blocked_quota`. Erros de configuração, snapshot inválido,
@@ -568,10 +636,41 @@ export const emitOutcomeEvents = async (
       (err instanceof ConsumptionServiceError &&
         (err.code === 'OVERAGE_NOT_ALLOWED' ||
           err.code === 'OVERAGE_ABOVE_COMMERCIAL_CEILING' ||
-          err.code === 'OVERAGE_UNLIMITED_NOT_ALLOWED')) ||
+          err.code === 'OVERAGE_UNLIMITED_NOT_ALLOWED' ||
+          err.code === 'INSUFFICIENT_WALLET_BALANCE')) ||
       err instanceof QuotaExceededError
 
     if (isCapacityError) {
+      // Se a autorização/capacidade mudou entre a reserva anterior aos
+      // checkers e a confirmação, não deixe consumo nem saldo retidos.
+      const [blockedReservation] = await tx
+        .select({
+          reservationId: t.tenantConsumptionReservation.reservationId,
+          status: t.tenantConsumptionReservation.status,
+        })
+        .from(t.tenantConsumptionReservation)
+        .where(
+          and(
+            eq(t.tenantConsumptionReservation.tenantId, write.tenantId),
+            eq(t.tenantConsumptionReservation.validationId, write.validationId),
+          ),
+        )
+        .limit(1)
+      if (blockedReservation?.status === 'reserved') {
+        const consumptionService = makeConsumptionService({
+          db: tx as unknown as import('@comprova/db').Db,
+          ...(write.logger !== undefined ? { logger: write.logger } : {}),
+        })
+        await consumptionService.releaseConsumption(
+          {
+            tenantId: write.tenantId,
+            reservationId: blockedReservation.reservationId,
+            reason: err instanceof Error ? err.message : String(err),
+          },
+          tx,
+        )
+      }
+
       await tx
         .update(t.validation)
         .set({

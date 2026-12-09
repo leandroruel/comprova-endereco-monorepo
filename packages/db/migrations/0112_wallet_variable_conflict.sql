@@ -1,0 +1,442 @@
+SET lock_timeout = '5s';
+SET statement_timeout = '60s';
+SET idle_in_transaction_session_timeout = '30s';
+SET application_name = 'comprova-migrations';
+
+-- ============================================================================
+-- 0112 — Eliminar ambiguidade entre OUT params e colunas nas funções da wallet
+-- ============================================================================
+-- As funções das migrations 0076/0085 usam RETURNS TABLE (entry_id, ...) e
+-- RETURNING entry_id. Sem a diretiva abaixo, o PL/pgSQL não consegue decidir se
+-- o identificador é a variável OUT ou a coluna do ledger. A correção preserva
+-- assinaturas, regras financeiras e todo o histórico existente.
+-- ============================================================================
+
+CREATE OR REPLACE FUNCTION wallet_credit(
+  p_tenant_id uuid,
+  p_amount_micros bigint,
+  p_reference_type text,
+  p_reference_id uuid,
+  p_actor text,
+  p_reason text,
+  p_idempotency_key text DEFAULT NULL,
+  p_metadata jsonb DEFAULT '{}'
+) RETURNS TABLE (
+  entry_id bigint,
+  available_balance_micros bigint,
+  reserved_balance_micros bigint
+) LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+#variable_conflict use_column
+DECLARE
+  v_entry_id bigint;
+  v_available bigint;
+  v_reserved bigint;
+BEGIN
+
+  IF p_tenant_id IS DISTINCT FROM app_tenant_id() THEN
+    RAISE EXCEPTION 'tenant mismatch: function called for tenant % but session is %', p_tenant_id, app_tenant_id();
+  END IF;
+
+  IF p_amount_micros <= 0 THEN
+    RAISE EXCEPTION 'amount_micros must be positive';
+  END IF;
+
+  LOCK TABLE wallet IN ROW EXCLUSIVE MODE;
+
+  INSERT INTO wallet (tenant_id, available_balance, reserved_balance, version)
+  VALUES (p_tenant_id, 0, 0, 1)
+  ON CONFLICT (tenant_id) DO NOTHING;
+
+  IF p_idempotency_key IS NOT NULL THEN
+    SELECT wl.entry_id, w.available_balance, w.reserved_balance
+    INTO v_entry_id, v_available, v_reserved
+    FROM wallet_ledger wl
+    JOIN wallet w ON w.tenant_id = wl.tenant_id
+    WHERE wl.tenant_id = p_tenant_id
+      AND wl.idempotency_key = p_idempotency_key
+    LIMIT 1;
+
+    IF FOUND THEN
+      RETURN QUERY SELECT v_entry_id, v_available, v_reserved;
+      RETURN;
+    END IF;
+  END IF;
+
+  SELECT available_balance, reserved_balance
+  INTO v_available, v_reserved
+  FROM wallet
+  WHERE tenant_id = p_tenant_id
+  FOR UPDATE;
+
+  v_available := v_available + p_amount_micros;
+
+  UPDATE wallet
+  SET available_balance = v_available,
+      version = version + 1,
+      updated_at = now()
+  WHERE tenant_id = p_tenant_id;
+
+  INSERT INTO wallet_ledger (
+    tenant_id, entry_type, amount_micros,
+    balance_after_micros, reserved_after_micros,
+    reference_type, reference_id,
+    idempotency_key, actor, reason, metadata
+  ) VALUES (
+    p_tenant_id, 'credit', p_amount_micros,
+    v_available, v_reserved,
+    p_reference_type, p_reference_id,
+    p_idempotency_key, p_actor, p_reason, COALESCE(p_metadata, '{}')
+  )
+  RETURNING entry_id, balance_after_micros, reserved_after_micros
+  INTO v_entry_id, v_available, v_reserved;
+
+  RETURN QUERY SELECT v_entry_id, v_available, v_reserved;
+END $$;
+
+CREATE OR REPLACE FUNCTION wallet_debit(
+  p_tenant_id uuid,
+  p_amount_micros bigint,
+  p_reference_type text,
+  p_reference_id uuid,
+  p_actor text,
+  p_reason text,
+  p_idempotency_key text DEFAULT NULL,
+  p_metadata jsonb DEFAULT '{}'
+) RETURNS TABLE (
+  status text,
+  entry_id bigint,
+  available_balance_micros bigint,
+  reserved_balance_micros bigint,
+  reason text
+) LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+#variable_conflict use_column
+DECLARE
+  v_entry_id bigint;
+  v_available bigint;
+  v_reserved bigint;
+BEGIN
+
+  IF p_tenant_id IS DISTINCT FROM app_tenant_id() THEN
+    RAISE EXCEPTION 'tenant mismatch: function called for tenant % but session is %', p_tenant_id, app_tenant_id();
+  END IF;
+
+  IF p_amount_micros <= 0 THEN
+    RAISE EXCEPTION 'amount_micros must be positive';
+  END IF;
+
+  LOCK TABLE wallet IN ROW EXCLUSIVE MODE;
+
+  IF p_idempotency_key IS NOT NULL THEN
+    SELECT wl.entry_id, w.available_balance, w.reserved_balance
+    INTO v_entry_id, v_available, v_reserved
+    FROM wallet_ledger wl
+    JOIN wallet w ON w.tenant_id = wl.tenant_id
+    WHERE wl.tenant_id = p_tenant_id
+      AND wl.idempotency_key = p_idempotency_key
+    LIMIT 1;
+
+    IF FOUND THEN
+      RETURN QUERY SELECT 'replayed', v_entry_id, v_available, v_reserved, NULL;
+      RETURN;
+    END IF;
+  END IF;
+
+  SELECT available_balance, reserved_balance
+  INTO v_available, v_reserved
+  FROM wallet
+  WHERE tenant_id = p_tenant_id
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RETURN QUERY SELECT 'skipped', NULL::bigint, NULL::bigint, NULL::bigint, 'no_wallet';
+    RETURN;
+  END IF;
+
+  IF p_idempotency_key IS NOT NULL THEN
+    SELECT wl.entry_id, w.available_balance, w.reserved_balance
+    INTO v_entry_id, v_available, v_reserved
+    FROM wallet_ledger wl
+    JOIN wallet w ON w.tenant_id = wl.tenant_id
+    WHERE wl.tenant_id = p_tenant_id
+      AND wl.idempotency_key = p_idempotency_key
+    LIMIT 1;
+
+    IF FOUND THEN
+      RETURN QUERY SELECT 'replayed', v_entry_id, v_available, v_reserved, NULL;
+      RETURN;
+    END IF;
+  END IF;
+
+  IF v_available < p_amount_micros THEN
+    RETURN QUERY SELECT 'skipped', NULL::bigint, NULL::bigint, NULL::bigint, 'insufficient_balance';
+    RETURN;
+  END IF;
+
+  v_available := v_available - p_amount_micros;
+
+  UPDATE wallet
+  SET available_balance = v_available,
+      version = version + 1,
+      updated_at = now()
+  WHERE tenant_id = p_tenant_id;
+
+  INSERT INTO wallet_ledger (
+    tenant_id, entry_type, amount_micros,
+    balance_after_micros, reserved_after_micros,
+    reference_type, reference_id,
+    idempotency_key, actor, reason, metadata
+  ) VALUES (
+    p_tenant_id, 'debit', p_amount_micros,
+    v_available, v_reserved,
+    p_reference_type, p_reference_id,
+    p_idempotency_key, p_actor, p_reason, COALESCE(p_metadata, '{}')
+  )
+  RETURNING entry_id, balance_after_micros, reserved_after_micros
+  INTO v_entry_id, v_available, v_reserved;
+
+  RETURN QUERY SELECT 'debited', v_entry_id, v_available, v_reserved, NULL;
+END $$;
+
+CREATE OR REPLACE FUNCTION wallet_reserve(
+  p_tenant_id uuid,
+  p_amount_micros bigint,
+  p_reference_type text,
+  p_reference_id uuid,
+  p_actor text,
+  p_reason text,
+  p_idempotency_key text DEFAULT NULL,
+  p_metadata jsonb DEFAULT '{}'
+) RETURNS TABLE (
+  entry_id bigint,
+  available_balance_micros bigint,
+  reserved_balance_micros bigint
+) LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+#variable_conflict use_column
+DECLARE
+  v_entry_id bigint;
+  v_available bigint;
+  v_reserved bigint;
+BEGIN
+
+  IF p_tenant_id IS DISTINCT FROM app_tenant_id() THEN
+    RAISE EXCEPTION 'tenant mismatch';
+  END IF;
+
+  IF p_amount_micros <= 0 THEN
+    RAISE EXCEPTION 'amount_micros must be positive';
+  END IF;
+
+  LOCK TABLE wallet IN ROW EXCLUSIVE MODE;
+
+  IF p_idempotency_key IS NOT NULL THEN
+    SELECT wl.entry_id, w.available_balance, w.reserved_balance
+    INTO v_entry_id, v_available, v_reserved
+    FROM wallet_ledger wl
+    JOIN wallet w ON w.tenant_id = wl.tenant_id
+    WHERE wl.tenant_id = p_tenant_id
+      AND wl.idempotency_key = p_idempotency_key
+    LIMIT 1;
+
+    IF FOUND THEN RETURN QUERY SELECT v_entry_id, v_available, v_reserved; RETURN; END IF;
+  END IF;
+
+  SELECT available_balance, reserved_balance
+  INTO v_available, v_reserved
+  FROM wallet
+  WHERE tenant_id = p_tenant_id
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Wallet not found for tenant %', p_tenant_id;
+  END IF;
+
+  IF v_available < p_amount_micros THEN
+    RAISE EXCEPTION 'Insufficient available balance for reservation: % < %', v_available, p_amount_micros;
+  END IF;
+
+  v_available := v_available - p_amount_micros;
+  v_reserved := v_reserved + p_amount_micros;
+
+  UPDATE wallet
+  SET available_balance = v_available,
+      reserved_balance = v_reserved,
+      version = version + 1,
+      updated_at = now()
+  WHERE tenant_id = p_tenant_id;
+
+  INSERT INTO wallet_ledger (
+    tenant_id, entry_type, amount_micros,
+    balance_after_micros, reserved_after_micros,
+    reference_type, reference_id,
+    idempotency_key, actor, reason, metadata
+  ) VALUES (
+    p_tenant_id, 'reservation', p_amount_micros,
+    v_available, v_reserved,
+    p_reference_type, p_reference_id,
+    p_idempotency_key, p_actor, p_reason, COALESCE(p_metadata, '{}')
+  )
+  RETURNING entry_id, balance_after_micros, reserved_after_micros
+  INTO v_entry_id, v_available, v_reserved;
+
+  RETURN QUERY SELECT v_entry_id, v_available, v_reserved;
+END $$;
+
+CREATE OR REPLACE FUNCTION wallet_release(
+  p_tenant_id uuid,
+  p_amount_micros bigint,
+  p_reference_type text,
+  p_reference_id uuid,
+  p_actor text,
+  p_reason text,
+  p_idempotency_key text DEFAULT NULL,
+  p_metadata jsonb DEFAULT '{}'
+) RETURNS TABLE (
+  entry_id bigint,
+  available_balance_micros bigint,
+  reserved_balance_micros bigint
+) LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+#variable_conflict use_column
+DECLARE
+  v_entry_id bigint;
+  v_available bigint;
+  v_reserved bigint;
+BEGIN
+
+  IF p_tenant_id IS DISTINCT FROM app_tenant_id() THEN
+    RAISE EXCEPTION 'tenant mismatch';
+  END IF;
+
+  IF p_amount_micros <= 0 THEN
+    RAISE EXCEPTION 'amount_micros must be positive';
+  END IF;
+
+  LOCK TABLE wallet IN ROW EXCLUSIVE MODE;
+
+  IF p_idempotency_key IS NOT NULL THEN
+    SELECT wl.entry_id, w.available_balance, w.reserved_balance
+    INTO v_entry_id, v_available, v_reserved
+    FROM wallet_ledger wl
+    JOIN wallet w ON w.tenant_id = wl.tenant_id
+    WHERE wl.tenant_id = p_tenant_id
+      AND wl.idempotency_key = p_idempotency_key
+    LIMIT 1;
+
+    IF FOUND THEN RETURN QUERY SELECT v_entry_id, v_available, v_reserved; RETURN; END IF;
+  END IF;
+
+  SELECT available_balance, reserved_balance
+  INTO v_available, v_reserved
+  FROM wallet
+  WHERE tenant_id = p_tenant_id
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Wallet not found for tenant %', p_tenant_id;
+  END IF;
+
+  IF v_reserved < p_amount_micros THEN
+    RAISE EXCEPTION 'Insufficient reserved balance: % < %', v_reserved, p_amount_micros;
+  END IF;
+
+  v_available := v_available + p_amount_micros;
+  v_reserved := v_reserved - p_amount_micros;
+
+  UPDATE wallet
+  SET available_balance = v_available,
+      reserved_balance = v_reserved,
+      version = version + 1,
+      updated_at = now()
+  WHERE tenant_id = p_tenant_id;
+
+  INSERT INTO wallet_ledger (
+    tenant_id, entry_type, amount_micros,
+    balance_after_micros, reserved_after_micros,
+    reference_type, reference_id,
+    idempotency_key, actor, reason, metadata
+  ) VALUES (
+    p_tenant_id, 'release', p_amount_micros,
+    v_available, v_reserved,
+    p_reference_type, p_reference_id,
+    p_idempotency_key, p_actor, p_reason, COALESCE(p_metadata, '{}')
+  )
+  RETURNING entry_id, balance_after_micros, reserved_after_micros
+  INTO v_entry_id, v_available, v_reserved;
+
+  RETURN QUERY SELECT v_entry_id, v_available, v_reserved;
+END $$;
+
+CREATE OR REPLACE FUNCTION wallet_adjust(
+  p_tenant_id uuid,
+  p_amount_micros bigint,
+  p_reference_type text,
+  p_reference_id uuid,
+  p_actor text,
+  p_reason text,
+  p_metadata jsonb DEFAULT '{}'
+) RETURNS TABLE (
+  entry_id bigint,
+  available_balance_micros bigint,
+  reserved_balance_micros bigint
+) LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+#variable_conflict use_column
+DECLARE
+  v_entry_id bigint;
+  v_available bigint;
+  v_reserved bigint;
+  v_entry_type text;
+BEGIN
+
+  IF p_tenant_id IS DISTINCT FROM app_tenant_id() THEN
+    RAISE EXCEPTION 'tenant mismatch';
+  END IF;
+
+  IF p_amount_micros = 0 THEN
+    RAISE EXCEPTION 'amount_micros cannot be zero';
+  END IF;
+
+  LOCK TABLE wallet IN ROW EXCLUSIVE MODE;
+
+  SELECT available_balance, reserved_balance
+  INTO v_available, v_reserved
+  FROM wallet
+  WHERE tenant_id = p_tenant_id
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Wallet not found for tenant %', p_tenant_id;
+  END IF;
+
+  IF p_amount_micros > 0 THEN
+    v_available := v_available + p_amount_micros;
+    v_entry_type := 'adjustment';
+  ELSE
+    IF v_available < abs(p_amount_micros) THEN
+      RAISE EXCEPTION 'Insufficient balance for negative adjustment';
+    END IF;
+    v_available := v_available - abs(p_amount_micros);
+    v_entry_type := 'adjustment';
+  END IF;
+
+  UPDATE wallet
+  SET available_balance = v_available,
+      version = version + 1,
+      updated_at = now()
+  WHERE tenant_id = p_tenant_id;
+
+  INSERT INTO wallet_ledger (
+    tenant_id, entry_type, amount_micros,
+    balance_after_micros, reserved_after_micros,
+    reference_type, reference_id,
+    actor, reason, metadata
+  ) VALUES (
+    p_tenant_id, v_entry_type, abs(p_amount_micros),
+    v_available, v_reserved,
+    p_reference_type, p_reference_id,
+    p_actor, p_reason, COALESCE(p_metadata, '{}')
+  )
+  RETURNING entry_id, balance_after_micros, reserved_after_micros
+  INTO v_entry_id, v_available, v_reserved;
+
+  RETURN QUERY SELECT v_entry_id, v_available, v_reserved;
+END $$;
+
