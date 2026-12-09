@@ -1221,6 +1221,45 @@ describe('usage metering — identidade comercial (uma unidade faturável por va
     expect(count1).toBe(1)
   })
 
+  it('quota hard conta evento legado sem billing_period_id dentro do período', async () => {
+    // Evento anterior à migration 0106: billing_period_id NULL, occurred_at
+    // dentro do período corrente. Deve continuar contando para a cota hard.
+    const legacyValidationId = randomUUID()
+    await adminPool.db.insert(t.usageEvent).values({
+      eventId: randomUUID(),
+      tenantId,
+      eventType: 'usage_event',
+      kind: 'fast',
+      units: 1,
+      validationId: legacyValidationId,
+      idempotencyKey: validationBillingKey(legacyValidationId),
+      billable: true,
+      source: 'fast',
+      occurredAt: new Date(),
+      billingPeriodId: null,
+    })
+    await setQuota(1)
+
+    const validationId = randomUUID()
+    const service = await getService()
+    await expect(
+      withTenant(appPool.db, tenantId, async (tx) => {
+        await service.recordUsageEventInTx(tx, {
+          tenantId,
+          eventType: 'usage_event',
+          kind: 'fast',
+          units: 1,
+          validationId,
+          idempotencyKey: validationBillingKey(validationId),
+          billable: true,
+          source: 'fast',
+        })
+      }),
+    ).rejects.toThrow(QuotaExceededError)
+
+    expect(await billableCount(tenantId, validationId)).toBe(0)
+  })
+
   it('retry após falha transacional: sem duplicação de unidade faturável', async () => {
     const validationId = randomUUID()
     const key = validationBillingKey(validationId)

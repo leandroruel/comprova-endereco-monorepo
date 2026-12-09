@@ -676,7 +676,11 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
         // A liberação não garante que ainda haja franquia ou excedente
         // disponível para esta operação. Primeiro validamos o evento real.
         const [eventRow] = await c
-          .select({ eventId: t.usageEvent.eventId, billable: t.usageEvent.billable })
+          .select({
+            eventId: t.usageEvent.eventId,
+            billable: t.usageEvent.billable,
+            units: t.usageEvent.units,
+          })
           .from(t.usageEvent)
           .where(eq(t.usageEvent.eventId, input.usageEventId))
           .limit(1)
@@ -687,6 +691,7 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
             400,
           )
         }
+        const eventUnits = eventRow.units
 
         // Revalida capacidade antes de reabrir: busca a atribuição e o período
         // originais da reserva, e calcula o consumo atual para verificar se
@@ -727,15 +732,16 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
           conditions.eligibility,
         )
         const committedIncluded = calculation.confirmedConsumption + calculation.reservedConsumption
-        // Subtrai as unidades da reserva do total comprometido para não contar
-        // a mesma unidade duas vezes (o evento já está no confirmado).
+        // Subtrai as unidades do evento sendo confirmado do total comprometido
+        // para não contar a mesma unidade duas vezes (o evento já está no
+        // confirmado). A unidade autoritativa é a do evento persistido.
         const remainingFranquia = Math.max(
           0,
-          conditions.includedValidations - (committedIncluded - reservation.units),
+          conditions.includedValidations - (committedIncluded - eventUnits),
         )
 
         let bucket: ConsumptionBucket = reservation.bucket as ConsumptionBucket
-        if (bucket === 'included' && remainingFranquia < reservation.units) {
+        if (bucket === 'included' && remainingFranquia < eventUnits) {
           // Franquia esgotada: precisa de excedente. Revalida elegibilidade.
           if (!conditions.eligibility.allowed) {
             throw new ConsumptionServiceError(
@@ -775,8 +781,11 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
             effectiveMaxOverage = overageLimitAdditional
           }
           if (effectiveMaxOverage !== null) {
+            // O evento já está no consumo confirmado, então
+            // `calculated.reservedOverage` já inclui a unidade sendo
+            // confirmada. Somar `eventUnits` de novo contaria duas vezes.
             const committedOverage = calculation.reservedOverage
-            if (committedOverage + reservation.units > effectiveMaxOverage) {
+            if (committedOverage > effectiveMaxOverage) {
               throw new ConsumptionServiceError(
                 'OVERAGE_ABOVE_COMMERCIAL_CEILING',
                 `O limite adicional excede o teto comercial efetivo (${effectiveMaxOverage})`,
