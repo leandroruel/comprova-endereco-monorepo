@@ -542,6 +542,86 @@ export async function getBillingState(tenantId: string): Promise<VerifierBilling
   return apiRequest<VerifierBillingState>(`/organizations/${tenantId}/billing`, { method: 'GET' })
 }
 
+// ---------------------------------------------------------------------------
+// Wallet pré-paga e cobrança de excedentes
+// ---------------------------------------------------------------------------
+
+export interface WalletOverview {
+  tenantId: string
+  balance: {
+    availableBalanceMicros: number
+    reservedBalanceMicros: number
+    totalBalanceMicros: number
+    version: number
+    updatedAt: string | null
+  }
+  totals: {
+    overageDebitMicros: number
+    creditMicros: number
+    releaseMicros: number
+    adjustmentMicros: number
+  }
+  overage: {
+    enabled: boolean
+    unitPriceMicros: number
+    currency: string
+    hasSufficientBalance: boolean
+  }
+}
+
+export type WalletEntryType = 'credit' | 'debit' | 'reservation' | 'release' | 'adjustment'
+
+export interface WalletLedgerEntry {
+  entryId: number
+  entryType: WalletEntryType
+  amountMicros: number
+  balanceAfterMicros: number
+  reservedAfterMicros: number
+  referenceType: string | null
+  referenceId: string | null
+  validationId: string | null
+  usageEventId: string | null
+  billingPeriodId: string | null
+  actor: string
+  reason: string | null
+  createdAt: string
+}
+
+export type WalletOperationStatus =
+  'not_required' | 'reserved' | 'captured' | 'released' | 'failed' | 'ambiguous'
+
+export interface WalletOperation {
+  financialOpId: string
+  reservationId: string
+  validationId: string
+  billingPeriodId: string
+  usageEventId: string | null
+  status: WalletOperationStatus
+  units: number
+  unitPriceMicros: number
+  amountMicros: number
+  currency: string
+  failureReason: string | null
+  createdAt: string
+  updatedAt: string
+  capturedAt: string | null
+  releasedAt: string | null
+}
+
+export async function getWalletOverview(tenantId: string): Promise<WalletOverview> {
+  return apiRequest<WalletOverview>(`/organizations/${tenantId}/wallet`)
+}
+
+export async function listWalletEntries(tenantId: string): Promise<{ entries: WalletLedgerEntry[] }> {
+  return apiRequest<{ entries: WalletLedgerEntry[] }>(`/organizations/${tenantId}/wallet/entries?limit=100`)
+}
+
+export async function listWalletOperations(tenantId: string): Promise<{ operations: WalletOperation[] }> {
+  return apiRequest<{ operations: WalletOperation[] }>(
+    `/organizations/${tenantId}/wallet/operations?limit=100`,
+  )
+}
+
 export async function activateBilling(
   tenantId: string,
   body: {

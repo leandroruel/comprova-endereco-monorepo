@@ -17,6 +17,7 @@ import { Select, SelectItem } from '@/components/base/select/select'
 import { Spinner } from '@/components/base/spinner/spinner'
 import { cx } from '@/utils/cx'
 import { PlanAssignmentSection } from './plan-assignment-section'
+import { WalletSection } from './wallet-section'
 
 const SUBSCRIPTION_LABELS: Record<AdminSubscriptionStatus, string> = {
   incomplete: 'Incompleta',
@@ -442,6 +443,8 @@ export default function OrganizationDetailPage({
         error={usagePeriod === 'previous' && usageQuery.isError ? usageQuery.error : null}
         onRetry={() => void usageQuery.refetch()}
       />
+
+      <WalletSection tenantId={tenantId} />
 
       <Section title="Financeiro">
         {finance.totals.map((total) => (

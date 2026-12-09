@@ -12,6 +12,7 @@ import { MembersPage } from '@/pages/members'
 import { IntegrationsPage } from '@/pages/integrations'
 import { ValidationsPage } from '@/pages/validations'
 import { ValidationDetailPage } from '@/pages/validation-detail'
+import { WalletPage } from '@/pages/wallet'
 import { HolderAccessPage } from '@/pages/HolderAccess'
 import { InvitationAcceptancePage } from '@/pages/invitation'
 import { consumeHolderTokenFromLocation, isHolderAccessPath } from '@/lib/holder-access-url'
@@ -27,6 +28,7 @@ type Route =
   | 'integrations'
   | 'validations'
   | 'validation-detail'
+  | 'wallet'
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -343,6 +345,14 @@ function AuthedApp() {
               activeOrgId={activeOrgId}
               validationId={selectedValidationId}
               onBack={() => setRoute('validations')}
+            />
+          ) : route === 'wallet' ? (
+            <WalletPage
+              activeOrgId={activeOrgId}
+              onSelectValidation={(validationId) => {
+                setSelectedValidationId(validationId)
+                setRoute('validation-detail')
+              }}
             />
           ) : (
             <DashboardPage
