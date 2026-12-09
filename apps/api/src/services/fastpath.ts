@@ -765,6 +765,10 @@ export const runFastPath = async (
             idempotencyKey: validationBillingKey(validationId),
             billable,
             source: 'validation',
+            // Preserva o período original da reserva: se a operação atravessa
+            // ciclos (reserva em P1, confirmação em P2), o evento permanece
+            // associado ao ciclo da reserva original (P1), não ao timestamp atual.
+            billingPeriodId: reservation.billingPeriodId,
           })
 
           await consumptionService.confirmConsumption(

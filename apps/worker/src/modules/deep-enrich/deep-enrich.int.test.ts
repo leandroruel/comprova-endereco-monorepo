@@ -1493,7 +1493,14 @@ describe('deepEnrich — quota excedida (blocked_quota)', () => {
   it('quota hard excedida: nenhum evento faturável novo, status blocked_quota', async () => {
     // Cria a validação e a deixa em estado `queued` (sem faturamento prévio)
     const validationId = await createQueuedValidation('quota-exceeded-1', '12345678000195')
-    // Pré-carrega 1 unidade faturável para esgotar quota = 1
+    // Pré-carrega 1 unidade faturável para esgotar quota = 1, associada ao
+    // período de cobrança atual (necessário para que a query por
+    // billing_period_id conte o consumo para quota).
+    const currentPeriod = await adminPool.db
+      .select({ id: t.tenantBillingPeriod.id })
+      .from(t.tenantBillingPeriod)
+      .where(eq(t.tenantBillingPeriod.tenantId, tenant))
+      .limit(1)
     await adminPool.db.insert(t.usageEvent).values({
       eventId: randomUUID(),
       tenantId: tenant,
@@ -1505,6 +1512,7 @@ describe('deepEnrich — quota excedida (blocked_quota)', () => {
       billable: true,
       source: 'fast',
       occurredAt: new Date(),
+      billingPeriodId: currentPeriod[0]?.id ?? null,
     })
     await setQuota(1)
 

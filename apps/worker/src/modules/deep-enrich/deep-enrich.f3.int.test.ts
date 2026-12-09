@@ -16,16 +16,12 @@ import {
   makeProfileReader,
   makeRegistryReader,
   runMigrations,
+  sql,
 } from '@comprova/db'
 import * as t from '@comprova/db'
 import { addressKeys, canonicalizeAddress, loadPolicy, policyHashOf, systemClock } from '@comprova/core'
-import { makeT0Checkers, makeT1Checkers, makeStreetViewVlm } from '@comprova/checkers'
-import {
-  makeFakeGeocoder,
-  makeFakeObjectStore,
-  makeFakeStreetView,
-  makeFakeVisionModel,
-} from '@comprova/providers'
+import { makeT0Checkers, makeT1Checkers } from '@comprova/checkers'
+import { makeFakeGeocoder, makeFakeObjectStore } from '@comprova/providers'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
@@ -71,26 +67,13 @@ const setQuota = async (quota: number | null) => {
 
 beforeEach(async () => {
   await setQuota(null)
+  await adminPool.db.execute(sql.raw(`SET app.tenant_id = '${tenant}'`))
 })
 
 const fakeStore = makeFakeObjectStore()
-const evidenceWriter = makeEvidenceWriter(adminPool.db, fakeStore)
-const t2Checkers = [
-  makeStreetViewVlm({
-    streetView: makeFakeStreetView(() => ({
-      status: 'IMAGE_AVAILABLE' as const,
-      image: new Uint8Array([9, 8, 7]),
-      capturedAt: new Date('2025-06-01'),
-    })),
-    vision: makeFakeVisionModel(() => ({
-      klass: 'RESIDENTIAL' as const,
-      other_business_name: null,
-      confidence: 0.8,
-      notes: null,
-    })),
-    evidenceWriter,
-  }),
-]
+// O worker não configura mais checkers T2: VLM/Street View estão fora do
+// escopo do MVP (`buildT2Checkers` retorna `[]` em apps/worker/src/context.ts).
+const t2Checkers = [] as const
 
 const fastPathDeps = {
   db: adminPool.db,
@@ -175,7 +158,7 @@ describe('deep T2: gating por ambiguidade e max_tier', () => {
     expect(afterRows.some((e) => e.checker !== 'document_integrity')).toBe(true)
   })
 
-  it('caso ambiguo com endereco roda T2, grava sinal contraditório e evidencia', async () => {
+  it('caso ambiguo com endereco nao roda T2 (VLM/Street View fora do MVP) e mantem claim/explicacao', async () => {
     const subjectId = randomUUID()
     await adminPool.db.insert(t.subject).values({
       subjectId,
@@ -233,20 +216,12 @@ describe('deep T2: gating por ambiguidade e max_tier', () => {
       { db: adminPool.db, t1Checkers, t2Checkers, policy, policyHash, clock: systemClock },
       { tenantId: tenant, validationId, maxTier: 2 },
     )
-    expect(result.t2Signals).toBe(1)
+    // Sem checkers T2 configurados, um caso ambíguo não recebe sinal de T2.
+    expect(result.t2Signals).toBe(0)
+    expect(result.status).toBe('partial')
 
     const signals = await adminPool.db.select().from(t.signal).where(eq(t.signal.validationId, validationId))
-    const t2 = signals.find((s) => s.checkerId === 'street_view_vlm')
-    expect(t2).toBeDefined()
-    expect(t2?.stance).toBe('contradicts')
-    expect(t2?.detail['facade']).toBe('residential')
-    expect(t2?.evidenceId).not.toBeNull()
-
-    const evidence = await adminPool.db
-      .select()
-      .from(t.evidence)
-      .where(eq(t.evidence.evidenceId, t2?.evidenceId as string))
-    expect(evidence[0]?.kind).toBe('vlm_output')
+    expect(signals.some((s) => s.checkerId === 'street_view_vlm')).toBe(false)
 
     // deep path cria claim (ausente) e liga claim_evidence aos signals
     const claims = await adminPool.db.select().from(t.claim).where(eq(t.claim.validationId, validationId))
@@ -261,10 +236,7 @@ describe('deep T2: gating por ambiguidade e max_tier', () => {
       .from(t.claimEvidence)
       .where(eq(t.claimEvidence.claimId, claimRow.claimId))
     expect(evidences.length).toBe(signals.length)
-    const t2Evidence = evidences.find((e) => e.checker === 'street_view_vlm')
-    expect(t2Evidence).toBeDefined()
-    expect(t2Evidence?.signalId).toBe(t2?.signalId)
-    expect(t2Evidence?.stance).toBe('contradicts')
+    expect(evidences.every((e) => e.signalId !== null)).toBe(true)
 
     // explicação estruturada persistida (code = veredito)
     const stored = await adminPool.db
@@ -300,7 +272,6 @@ describe('deep T2: gating por ambiguidade e max_tier', () => {
   })
 
   it('retention apaga evidencia expirada', async () => {
-    const evidenceId = randomUUID()
     const writer = makeEvidenceWriter(adminPool.db, fakeStore)
     const storedId = await writer({
       kind: 'vlm_output',
@@ -324,6 +295,5 @@ describe('deep T2: gating por ambiguidade e max_tier', () => {
       .from(t.evidence)
       .where(lte(t.evidence.retentionUntil, new Date()))
     expect(remaining.length).toBe(0)
-    evidenceId
   })
 })
