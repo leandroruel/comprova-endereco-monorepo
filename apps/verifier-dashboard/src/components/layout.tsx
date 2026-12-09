@@ -5,6 +5,7 @@ import {
   RiTeamLine as Users,
   RiShieldCheckLine as ShieldCheck,
   RiFileSearchLine as FileSearch,
+  RiWallet3Line as Wallet,
   RiMenuLine as Menu,
   RiCloseLine as X,
 } from '@remixicon/react'
@@ -23,12 +24,14 @@ interface LayoutProps {
   children: React.ReactNode
 }
 
-type Route = 'login' | 'onboarding' | 'terms' | 'dashboard' | 'members' | 'integrations' | 'validations'
+type Route =
+  'login' | 'onboarding' | 'terms' | 'dashboard' | 'members' | 'integrations' | 'validations' | 'wallet'
 type NavIcon = ComponentType<{ className?: string; 'aria-hidden'?: boolean | 'true' | 'false' }>
 
 const navItems: Array<{ label: string; route: Route; icon: NavIcon }> = [
   { label: 'Visão geral', route: 'dashboard', icon: LayoutDashboard },
   { label: 'Validações', route: 'validations', icon: FileSearch },
+  { label: 'Wallet', route: 'wallet', icon: Wallet },
   { label: 'Membros', route: 'members', icon: Users },
   { label: 'Integrações', route: 'integrations', icon: ShieldCheck },
 ]

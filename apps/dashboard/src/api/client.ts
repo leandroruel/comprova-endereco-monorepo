@@ -1163,3 +1163,86 @@ export async function replacePlanServices(
     body: JSON.stringify({ services }),
   })
 }
+
+// ---------------------------------------------------------------------------
+// Wallet da organização (consulta e ajustes administrativos auditados)
+// ---------------------------------------------------------------------------
+
+export interface AdminWalletOverview {
+  readonly balance: {
+    readonly availableBalanceMicros: number
+    readonly reservedBalanceMicros: number
+    readonly totalBalanceMicros: number
+    readonly version: number
+    readonly updatedAt: string | null
+  }
+  readonly totals: {
+    readonly overageDebitMicros: number
+    readonly creditMicros: number
+    readonly releaseMicros: number
+    readonly adjustmentMicros: number
+  }
+  readonly overage: {
+    readonly enabled: boolean
+    readonly unitPriceMicros: number
+    readonly currency: string
+    readonly hasSufficientBalance: boolean
+  }
+}
+
+export interface AdminWalletEntry {
+  readonly entryId: number
+  readonly entryType: 'credit' | 'debit' | 'reservation' | 'release' | 'adjustment'
+  readonly amountMicros: number
+  readonly balanceAfterMicros: number
+  readonly validationId: string | null
+  readonly actor: string
+  readonly reason: string | null
+  readonly createdAt: string
+}
+
+export interface AdminWalletOperation {
+  readonly financialOpId: string
+  readonly reservationId: string
+  readonly validationId: string
+  readonly status: 'not_required' | 'reserved' | 'captured' | 'released' | 'failed' | 'ambiguous'
+  readonly amountMicros: number
+  readonly currency: string
+  readonly failureReason: string | null
+  readonly updatedAt: string
+}
+
+export async function getAdminWallet(tenantId: string): Promise<AdminWalletOverview> {
+  return catalogRequest<AdminWalletOverview>(`/admin/organizations/${tenantId}/wallet`)
+}
+
+export async function getAdminWalletEntries(tenantId: string): Promise<{ entries: AdminWalletEntry[] }> {
+  return catalogRequest<{ entries: AdminWalletEntry[] }>(
+    `/admin/organizations/${tenantId}/wallet/entries?limit=50`,
+  )
+}
+
+export async function getAdminWalletOperations(
+  tenantId: string,
+): Promise<{ operations: AdminWalletOperation[] }> {
+  return catalogRequest<{ operations: AdminWalletOperation[] }>(
+    `/admin/organizations/${tenantId}/wallet/operations?limit=50`,
+  )
+}
+
+export async function mutateAdminWallet(
+  tenantId: string,
+  operation: 'credit' | 'adjust',
+  input: { readonly amountMicros: number; readonly reason: string; readonly idempotencyKey: string },
+): Promise<{ status: 'adjusted' | 'replayed'; entryId: number }> {
+  return catalogRequest<{ status: 'adjusted' | 'replayed'; entryId: number }>(
+    `/admin/organizations/${tenantId}/wallet/${operation}`,
+    { method: 'POST', body: JSON.stringify(input) },
+  )
+}
+
+export async function reconcileAdminWallet(tenantId: string): Promise<{ financialAmbiguous: number }> {
+  return catalogRequest<{ financialAmbiguous: number }>(`/admin/organizations/${tenantId}/wallet/reconcile`, {
+    method: 'POST',
+  })
+}
