@@ -920,6 +920,12 @@ export const runFastPath = async (
         // confirmou/capturou, a reserva está liquidada e o replay apenas
         // devolve o resultado persistido — nunca tentamos liberar.
         await withTenant(deps.db, tenant.tenantId, async (tx) => {
+          // Ordem de locks do motor: advisory do tenant ANTES da linha da
+          // reserva. Inverter aqui permitiria deadlock com outra chamada da
+          // mesma chave que já detém o advisory lock.
+          await tx.execute(
+            sql`SELECT pg_advisory_xact_lock(hashtextextended(${tenant.tenantId.toLowerCase()}::text, 0))`,
+          )
           const [current] = await tx
             .select({
               status: tenantConsumptionReservation.status,
