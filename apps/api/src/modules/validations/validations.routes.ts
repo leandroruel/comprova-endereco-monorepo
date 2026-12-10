@@ -80,6 +80,7 @@ export const registerValidationRoutes = (instance: FastifyInstance, deps: Valida
         body: CreateValidationRequestSchema,
         response: {
           200: ValidationDtoSchema,
+          402: ProblemSchema,
           422: ProblemSchema,
         },
       },

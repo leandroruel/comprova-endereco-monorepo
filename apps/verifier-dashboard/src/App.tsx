@@ -348,6 +348,7 @@ function AuthedApp() {
             />
           ) : route === 'wallet' ? (
             <WalletPage
+              key={activeOrgId ?? 'wallet'}
               activeOrgId={activeOrgId}
               onSelectValidation={(validationId) => {
                 setSelectedValidationId(validationId)

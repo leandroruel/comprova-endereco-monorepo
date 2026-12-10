@@ -12,6 +12,7 @@ import {
   listWalletLedger,
   runMigrations,
   sql,
+  validationBillingKey,
   withTenant,
 } from '@comprova/db'
 import * as t from '@comprova/db'
@@ -24,6 +25,7 @@ import {
   TEST_APP_DB_PASSWORD,
 } from '@comprova/testing'
 import { buildApp } from '../src/app.js'
+import { makeConsumptionService } from '@comprova/billing-core'
 
 const PEPPER = 'test-pepper-wallet-api'
 const testDb = await startTestDb()
@@ -182,7 +184,7 @@ describe('API da wallet e isolamento', () => {
     const own = await inject('GET', `/v1/organizations/${ownTenant}/wallet`, owner)
     expect(own.statusCode).toBe(200)
     expect(own.json()).toMatchObject({
-      balance: { availableBalanceMicros: 0, reservedBalanceMicros: 0, totalBalanceMicros: 0 },
+      balance: { availableBalanceMicros: '0', reservedBalanceMicros: '0', totalBalanceMicros: '0' },
     })
     const other = await inject('GET', `/v1/organizations/${otherTenant}/wallet`, owner)
     expect(other.statusCode).toBe(403)
@@ -285,6 +287,83 @@ describe('API da wallet e isolamento', () => {
   })
 })
 
+describe('Contratos de precisão e paginação da wallet', () => {
+  it('retorna saldo acumulado exato acima de MAX_SAFE_INTEGER', async () => {
+    const tenantId = await createTenant(adminPool.db)
+    const amount = '9000000000000000'
+    const body = { amountMicros: amount, reason: 'Crédito de precisão extrema', idempotencyKey: randomUUID() }
+    const first = await inject(
+      'POST',
+      `/v1/admin/organizations/${tenantId}/wallet/credit`,
+      adminSession,
+      body,
+    )
+    expect(first.statusCode).toBe(200)
+    expect(first.json()).toMatchObject({
+      balance: {
+        availableBalanceMicros: amount,
+        reservedBalanceMicros: '0',
+        totalBalanceMicros: amount,
+      },
+      currency: 'BRL',
+    })
+    const second = await inject('POST', `/v1/admin/organizations/${tenantId}/wallet/credit`, adminSession, {
+      ...body,
+      idempotencyKey: randomUUID(),
+    })
+    expect(second.statusCode).toBe(200)
+    expect(second.json().balance.totalBalanceMicros).toBe('18000000000000000')
+  })
+
+  it('filtra pendências antes do limit e pagina o histórico completo', async () => {
+    const tenantId = await makeOverageTenant()
+    const owner = await createOwner(tenantId)
+    const apiKey = (await createApiKey(adminPool.db, tenantId, PEPPER)).plaintext
+    await credit(tenantId, 40_000)
+    expect((await postValidation(apiKey, `captured:${randomUUID()}`)).statusCode).toBe(200)
+
+    const pendingValidation = randomUUID()
+    await withTenant(appPool.db, tenantId, (tx) =>
+      makeConsumptionService({ db: appPool.db }).reserveConsumption(
+        {
+          tenantId,
+          validationId: pendingValidation,
+          idempotencyKey: validationBillingKey(pendingValidation),
+          units: 1,
+          attemptId: randomUUID(),
+        },
+        tx,
+      ),
+    )
+
+    const first = await inject(
+      'GET',
+      `/v1/organizations/${tenantId}/wallet/operations?pending=true&limit=1&offset=0`,
+      owner,
+    )
+    expect(first.statusCode).toBe(200)
+    expect(first.json().operations).toHaveLength(1)
+    expect(first.json().operations[0]).toMatchObject({ validationId: pendingValidation, status: 'reserved' })
+    const second = await inject(
+      'GET',
+      `/v1/organizations/${tenantId}/wallet/operations?pending=true&limit=1&offset=1`,
+      owner,
+    )
+    expect(second.json().operations).toHaveLength(0)
+  })
+})
+
+describe('OpenAPI do bloqueio financeiro', () => {
+  it('declara 402 INSUFFICIENT_WALLET_BALANCE em POST /v1/validations', async () => {
+    const response = await app.inject({ method: 'GET', url: '/openapi.json' })
+    expect(response.statusCode).toBe(200)
+    const document = response.json() as {
+      paths: Record<string, { post?: { responses?: Record<string, unknown> } }>
+    }
+    expect(document.paths['/v1/validations']?.post?.responses?.['402']).toBeDefined()
+  })
+})
+
 describe('Fast Path com cobrança de excedente', () => {
   it('bloqueia antes de persistir validação quando não há saldo e cobra após recarga', async () => {
     const tenantId = await makeOverageTenant()
@@ -309,10 +388,10 @@ describe('Fast Path com cobrança de excedente', () => {
       listWalletLedger(tx, { limit: 100, offset: 0 }),
     )
     expect(entries.filter((entry) => entry.entryType === 'debit')).toHaveLength(1)
-    expect(entries.find((entry) => entry.entryType === 'debit')?.amountMicros).toBe(20_000)
+    expect(entries.find((entry) => entry.entryType === 'debit')?.amountMicros).toBe(20_000n)
     expect(await withTenant(appPool.db, tenantId, (tx) => getWalletBalance(tx))).toMatchObject({
-      availableBalanceMicros: 0,
-      reservedBalanceMicros: 0,
+      availableBalanceMicros: 0n,
+      reservedBalanceMicros: 0n,
     })
   })
 })

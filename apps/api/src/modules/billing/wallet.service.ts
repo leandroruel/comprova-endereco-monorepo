@@ -5,6 +5,7 @@ import {
   desc,
   eq,
   getWalletBalance,
+  inArray,
   listWalletLedger,
   normalizeCommercialSnapshot,
   sql,
@@ -67,7 +68,7 @@ export const makeWalletService = (deps: {
       const assignment = await makeAssignmentService({ db }).getActiveAssignment(tenantId, tx)
       let overage = {
         enabled: false,
-        unitPriceMicros: 0,
+        unitPriceMicros: '0',
         currency: 'BRL',
         hasSufficientBalance: false,
       }
@@ -82,12 +83,12 @@ export const makeWalletService = (deps: {
           const enabled = snapshot.overageAllowed && (settings?.overageEnabled ?? false)
           overage = {
             enabled,
-            unitPriceMicros: snapshot.pricePerValidationMicros,
+            unitPriceMicros: BigInt(snapshot.pricePerValidationMicros).toString(),
             currency: snapshot.currency,
             hasSufficientBalance:
               enabled &&
               snapshot.pricePerValidationMicros >= 0 &&
-              (balance?.availableBalanceMicros ?? 0) >= snapshot.pricePerValidationMicros,
+              (balance?.availableBalanceMicros ?? 0n) >= BigInt(snapshot.pricePerValidationMicros),
           }
         } catch {
           // Um snapshot inválido nunca deve autorizar excedente nem quebrar a
@@ -97,18 +98,19 @@ export const makeWalletService = (deps: {
 
       return {
         tenantId,
+        currency: balance?.currency ?? overage.currency,
         balance: {
-          availableBalanceMicros: balance?.availableBalanceMicros ?? 0,
-          reservedBalanceMicros: balance?.reservedBalanceMicros ?? 0,
-          totalBalanceMicros: balance?.totalBalanceMicros ?? 0,
+          availableBalanceMicros: (balance?.availableBalanceMicros ?? 0n).toString(),
+          reservedBalanceMicros: (balance?.reservedBalanceMicros ?? 0n).toString(),
+          totalBalanceMicros: (balance?.totalBalanceMicros ?? 0n).toString(),
           version: balance?.version ?? 0,
           updatedAt: balance?.updatedAt.toISOString() ?? null,
         },
         totals: {
-          overageDebitMicros: Number(totals?.overage_debit_micros ?? 0),
-          creditMicros: Number(totals?.credit_micros ?? 0),
-          releaseMicros: Number(totals?.release_micros ?? 0),
-          adjustmentMicros: Number(totals?.adjustment_micros ?? 0),
+          overageDebitMicros: BigInt(totals?.overage_debit_micros ?? 0).toString(),
+          creditMicros: BigInt(totals?.credit_micros ?? 0).toString(),
+          releaseMicros: BigInt(totals?.release_micros ?? 0).toString(),
+          adjustmentMicros: BigInt(totals?.adjustment_micros ?? 0).toString(),
         },
         overage,
       }
@@ -121,11 +123,12 @@ export const makeWalletService = (deps: {
         limit: query.limit,
         offset: query.offset,
         entries: entries.map((entry) => ({
-          entryId: entry.entryId,
+          entryId: entry.entryId.toString(),
           entryType: entry.entryType,
-          amountMicros: entry.amountMicros,
-          balanceAfterMicros: entry.balanceAfterMicros,
-          reservedAfterMicros: entry.reservedAfterMicros,
+          amountMicros: entry.amountMicros.toString(),
+          balanceAfterMicros: entry.balanceAfterMicros.toString(),
+          reservedAfterMicros: entry.reservedAfterMicros.toString(),
+          currency: entry.currency,
           referenceType: entry.referenceType,
           referenceId: entry.referenceId,
           validationId: metadataString(entry.metadata, 'validation_id'),
@@ -144,12 +147,17 @@ export const makeWalletService = (deps: {
         .select()
         .from(t.tenantConsumptionFinancialOp)
         .where(
-          query.status
+          query.pending
             ? and(
                 eq(t.tenantConsumptionFinancialOp.tenantId, tenantId),
-                eq(t.tenantConsumptionFinancialOp.status, query.status),
+                inArray(t.tenantConsumptionFinancialOp.status, ['reserved', 'failed', 'ambiguous']),
               )
-            : eq(t.tenantConsumptionFinancialOp.tenantId, tenantId),
+            : query.status
+              ? and(
+                  eq(t.tenantConsumptionFinancialOp.tenantId, tenantId),
+                  eq(t.tenantConsumptionFinancialOp.status, query.status),
+                )
+              : eq(t.tenantConsumptionFinancialOp.tenantId, tenantId),
         )
         .orderBy(desc(t.tenantConsumptionFinancialOp.createdAt))
         .limit(query.limit)
@@ -165,8 +173,8 @@ export const makeWalletService = (deps: {
           usageEventId: op.usageEventId,
           status: op.status,
           units: op.units,
-          unitPriceMicros: op.unitPriceMicros,
-          amountMicros: op.amountMicros,
+          unitPriceMicros: op.unitPriceMicros.toString(),
+          amountMicros: op.amountMicros.toString(),
           currency: op.currency,
           failureReason: op.failureReason,
           createdAt: op.createdAt.toISOString(),
@@ -191,21 +199,37 @@ export const makeWalletService = (deps: {
         .limit(1)
       if (!tenant) throw new WalletServiceError(404, 'ORGANIZATION_NOT_FOUND', 'Organização não encontrada')
 
+      const amountMicros = BigInt(body.amountMicros)
+      const wallet = await getWalletBalance(tx)
+      const currency = wallet?.currency ?? body.currency ?? 'BRL'
+      if (wallet && body.currency !== undefined && body.currency !== wallet.currency) {
+        throw new WalletServiceError(
+          409,
+          'WALLET_CURRENCY_MISMATCH',
+          'A moeda informada é diferente da moeda da wallet',
+        )
+      }
+      const expectedEntryType = amountMicros > 0n ? 'credit' : 'adjustment'
+
       const [existing] = await tx.execute<{
         amount_micros: number | string
         reason: string | null
         action: string | null
+        entry_type: string
+        currency: string
       }>(sql`
-        SELECT amount_micros, reason, metadata->>'action' AS action
+        SELECT amount_micros, reason, metadata->>'action' AS action, entry_type, currency
         FROM wallet_ledger
         WHERE tenant_id = app_tenant_id() AND idempotency_key = ${body.idempotencyKey}
         LIMIT 1
       `)
       if (
         existing &&
-        (Number(existing.amount_micros) !== Math.abs(body.amountMicros) ||
+        (BigInt(existing.amount_micros) !== (amountMicros < 0n ? -amountMicros : amountMicros) ||
           existing.reason !== body.reason ||
-          existing.action !== action)
+          existing.action !== action ||
+          existing.entry_type !== expectedEntryType ||
+          existing.currency !== currency)
       ) {
         throw new WalletServiceError(
           409,
@@ -216,14 +240,29 @@ export const makeWalletService = (deps: {
 
       const referenceId = randomUUID()
       const result = await adjustWallet(tx, {
-        amountMicros: body.amountMicros,
+        amountMicros,
         referenceId,
+        currency,
         actor: `admin:${actorAdminId}`,
         reason: body.reason,
         idempotencyKey: body.idempotencyKey,
         metadata: { action },
       })
       if (result.status === 'skipped') {
+        if (result.reason === 'currency_mismatch') {
+          throw new WalletServiceError(
+            409,
+            'WALLET_CURRENCY_MISMATCH',
+            'A moeda da operação é diferente da moeda da wallet',
+          )
+        }
+        if (result.reason === 'balance_overflow') {
+          throw new WalletServiceError(
+            409,
+            'WALLET_BALANCE_OVERFLOW',
+            'O crédito excede o saldo máximo suportado pela wallet',
+          )
+        }
         if (result.reason === 'idempotency_mismatch') {
           throw new WalletServiceError(
             409,
@@ -247,8 +286,8 @@ export const makeWalletService = (deps: {
         targetType: 'wallet',
         targetId: tenantId,
         details: {
-          entryId: result.entryId,
-          amountMicros: body.amountMicros,
+          entryId: result.entryId.toString(),
+          amountMicros: amountMicros.toString(),
           reason: body.reason,
           idempotencyKey: body.idempotencyKey,
           replayed: result.status === 'replayed',
@@ -257,11 +296,12 @@ export const makeWalletService = (deps: {
 
       return {
         status: result.status,
-        entryId: result.entryId,
+        entryId: result.entryId.toString(),
+        currency,
         balance: {
-          availableBalanceMicros: result.availableBalanceMicros,
-          reservedBalanceMicros: result.reservedBalanceMicros,
-          totalBalanceMicros: result.availableBalanceMicros + result.reservedBalanceMicros,
+          availableBalanceMicros: result.availableBalanceMicros.toString(),
+          reservedBalanceMicros: result.reservedBalanceMicros.toString(),
+          totalBalanceMicros: (result.availableBalanceMicros + result.reservedBalanceMicros).toString(),
         },
       }
     })

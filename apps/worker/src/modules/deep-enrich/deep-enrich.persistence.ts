@@ -404,6 +404,13 @@ export interface OutcomeEventsWrite {
    * faturável, sem alterar o status técnico da validação.
    */
   readonly externalUnavailability: boolean
+  readonly attemptId: string
+  /**
+   * Indica se esta execução é proprietária da reserva. Apenas o proprietário
+   * libera fundos; um replay concorrente compartilha o token para confirmar,
+   * mas nunca devolve o saldo de uma execução ainda ativa.
+   */
+  readonly attemptOwned: boolean
   readonly logger?: Logger
 }
 
@@ -457,7 +464,7 @@ export const emitOutcomeEvents = async (
         ),
       )
       .limit(1)
-    if (partialReservation?.status === 'reserved') {
+    if (write.attemptOwned && partialReservation?.status === 'reserved') {
       const consumptionService = makeConsumptionService({
         db: tx as unknown as import('@comprova/db').Db,
         ...(write.logger !== undefined ? { logger: write.logger } : {}),
@@ -466,6 +473,7 @@ export const emitOutcomeEvents = async (
         {
           tenantId: write.tenantId,
           reservationId: partialReservation.reservationId,
+          attemptId: write.attemptId,
           reason: 'resultado parcial; consumo ainda não faturável',
         },
         tx,
@@ -539,7 +547,7 @@ export const emitOutcomeEvents = async (
         ),
       )
       .limit(1)
-    if (pendingReservation?.status === 'reserved') {
+    if (write.attemptOwned && pendingReservation?.status === 'reserved') {
       const consumptionService = makeConsumptionService({
         db: tx as unknown as import('@comprova/db').Db,
         ...(write.logger !== undefined ? { logger: write.logger } : {}),
@@ -548,6 +556,7 @@ export const emitOutcomeEvents = async (
         {
           tenantId: write.tenantId,
           reservationId: pendingReservation.reservationId,
+          attemptId: write.attemptId,
           reason: 'conclusão não faturável (indisponibilidade de fonte externa)',
         },
         tx,
@@ -585,6 +594,17 @@ export const emitOutcomeEvents = async (
     return { blockedByQuota: false }
   }
 
+  // O advisory lock do tenant precisa ser adquirido ANTES do savepoint:
+  // `ROLLBACK TO SAVEPOINT` libera locks tomados depois dele, e a limpeza de
+  // quota precisa continuar serializada com a reconciliação.
+  await tx.execute(
+    sql`SELECT pg_advisory_xact_lock(hashtextextended(${write.tenantId.toLowerCase()}::text, 0))`,
+  )
+  // Savepoint da liquidação: se a metragem dura rejeitar a unidade, desfazemos
+  // também uma NOVA autorização aberta por este replay (que não é proprietário
+  // da reserva). Sem isso, o commit de `blocked_quota` deixaria saldo retido
+  // até a expiração. O savepoint não afeta holds de um concorrente ativo.
+  await tx.execute(sql`SAVEPOINT outcome_financial_settlement`)
   try {
     // Reserva de consumo (PR 4): reserva antes da execução dos checkers para
     // evitar que duas requisições simultâneas consumam a mesma unidade.
@@ -597,6 +617,7 @@ export const emitOutcomeEvents = async (
       validationId: write.validationId,
       idempotencyKey: validationBillingKey(write.validationId),
       units: 1,
+      attemptId: write.attemptId,
       updatedBy: undefined,
     })
 
@@ -622,11 +643,13 @@ export const emitOutcomeEvents = async (
       tenantId: write.tenantId,
       reservationId: reservation.reservationId,
       usageEventId: usageEventRecorded.eventId as string,
+      attemptId: write.attemptId,
       updatedBy: undefined,
     })
 
     // PR 5: a captura financeira do excedente ocorre dentro de
     // confirmConsumption, na mesma transação da confirmação do consumo.
+    await tx.execute(sql`RELEASE SAVEPOINT outcome_financial_settlement`)
   } catch (err) {
     // Somente erros que representam efetivamente falta de capacidade seguem
     // o fluxo `blocked_quota`. Erros de configuração, snapshot inválido,
@@ -641,6 +664,9 @@ export const emitOutcomeEvents = async (
       err instanceof QuotaExceededError
 
     if (isCapacityError) {
+      // Desfaz a reserva/confirmação tentada neste savepoint (inclusive uma
+      // autorização nova aberta por replay) antes de registrar o bloqueio.
+      await tx.execute(sql`ROLLBACK TO SAVEPOINT outcome_financial_settlement`)
       // Se a autorização/capacidade mudou entre a reserva anterior aos
       // checkers e a confirmação, não deixe consumo nem saldo retidos.
       const [blockedReservation] = await tx
@@ -656,7 +682,7 @@ export const emitOutcomeEvents = async (
           ),
         )
         .limit(1)
-      if (blockedReservation?.status === 'reserved') {
+      if (write.attemptOwned && blockedReservation?.status === 'reserved') {
         const consumptionService = makeConsumptionService({
           db: tx as unknown as import('@comprova/db').Db,
           ...(write.logger !== undefined ? { logger: write.logger } : {}),
@@ -665,6 +691,7 @@ export const emitOutcomeEvents = async (
           {
             tenantId: write.tenantId,
             reservationId: blockedReservation.reservationId,
+            attemptId: write.attemptId,
             reason: err instanceof Error ? err.message : String(err),
           },
           tx,

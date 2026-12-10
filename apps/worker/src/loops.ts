@@ -137,7 +137,7 @@ export const startEvidenceVerificationLoop = (
 export const startFiscalVerificationLoop = (
   db: Db,
   adapter: FiscalAdapter,
-  reassess: (tenantId: string, validationId: string) => Promise<unknown>,
+  reassess: (tenantId: string, validationId: string) => Promise<{ readonly status: string }>,
   logger: Logger,
   referenceDb?: Db,
   intervalMs = 2_000,

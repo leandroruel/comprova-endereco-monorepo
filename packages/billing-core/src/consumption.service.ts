@@ -31,7 +31,6 @@ import {
   captureConsumptionWallet,
   eq,
   isNull,
-  lt,
   releaseConsumptionWallet,
   reserveConsumptionWallet,
   sql,
@@ -61,9 +60,10 @@ export interface CommercialConditions {
 /** Estado financeiro apresentado junto com a reserva de consumo. */
 export interface ConsumptionFinancialOutput {
   readonly financialOpId: string
+  readonly walletReferenceId: string
   readonly status: ConsumptionFinancialStatus
-  readonly amountMicros: number
-  readonly unitPriceMicros: number
+  readonly amountMicros: bigint
+  readonly unitPriceMicros: bigint
   readonly currency: string
   readonly usageEventId: string | null
   readonly failureReason: string | null
@@ -81,6 +81,8 @@ export interface ConsumptionReservationOutput {
     readonly end: string
   } | null
   readonly idempotencyKey: string
+  readonly authorizationId: string
+  readonly attemptId: string | null
   readonly bucket: ConsumptionBucket
   readonly units: number
   readonly status: ConsumptionReservationStatus
@@ -111,6 +113,7 @@ export interface ConsumptionReconciliationOutput {
       | 'capture_with_reservation_not_confirmed'
       | 'duplicate_capture'
       | 'included_reservation_with_financial_op'
+      | 'late_canonical_replay'
       | 'financial_settlement_failed'
     readonly reservationId: string | null
     readonly financialOpId: string | null
@@ -140,6 +143,8 @@ export interface ReserveConsumptionInput {
   readonly validationId: string
   readonly idempotencyKey: string
   readonly units?: number
+  /** Fencing token desta execução. Omitido apenas em chamadas legadas. */
+  readonly attemptId?: string
   readonly updatedBy?: string
 }
 
@@ -147,6 +152,7 @@ export interface ConfirmConsumptionInput {
   readonly tenantId: string
   readonly reservationId: string
   readonly usageEventId: string
+  readonly attemptId?: string
   readonly updatedBy?: string
 }
 
@@ -154,6 +160,7 @@ export interface ReleaseConsumptionInput {
   readonly tenantId: string
   readonly reservationId: string
   readonly reason: string
+  readonly attemptId?: string
   readonly updatedBy?: string
 }
 
@@ -165,6 +172,10 @@ export type ConsumptionServiceErrorCode =
   | 'OVERAGE_ABOVE_COMMERCIAL_CEILING'
   | 'OVERAGE_UNLIMITED_NOT_ALLOWED'
   | 'INSUFFICIENT_WALLET_BALANCE'
+  | 'WALLET_CURRENCY_MISMATCH'
+  | 'FINANCIAL_AUTHORIZATION_REQUIRED'
+  | 'IDEMPOTENCY_MISMATCH'
+  | 'RESERVATION_ATTEMPT_FENCED'
   | 'FINANCIAL_OPERATION_AMBIGUOUS'
   | 'RESERVATION_NOT_FOUND'
   | 'RESERVATION_ALREADY_CONFIRMED'
@@ -232,10 +243,7 @@ const readCommercialConditionsFromSnapshot = (snapshotValue: unknown): Commercia
   }
 }
 
-/**
- * Cria a reserva se ainda não existir (idempotente por idempotency_key) e
- * retorna a linha existente ou criada.
- */
+/** Persiste uma nova autorização sem jamais reatribuir a chave a outra validação. */
 const ensureReservation = async (
   c: DbTx,
   input: {
@@ -243,6 +251,8 @@ const ensureReservation = async (
     readonly validationId: string
     readonly billingPeriodId: string
     readonly idempotencyKey: string
+    readonly authorizationId: string
+    readonly attemptId: string | null
     readonly bucket: ConsumptionBucket
     readonly units: number
     readonly expiresAt: Date
@@ -254,58 +264,47 @@ const ensureReservation = async (
     .where(
       and(
         eq(t.tenantConsumptionReservation.tenantId, input.tenantId),
-        eq(t.tenantConsumptionReservation.idempotencyKey, input.idempotencyKey),
-      ),
-    )
-    .limit(1)
-
-  // Uma reserva liberada precisa seguir para o caminho de reabertura abaixo,
-  // onde bucket e unidades são revalidados. Retorná-la aqui preservaria uma
-  // classificação antiga de excedente mesmo quando a franquia foi reaberta.
-  if (existing && existing.status !== 'released') return existing
-
-  // Verifica se já existe uma reserva para a validação (independente da
-  // idempotency_key). Se existir e estiver liberada, reabre-a em vez de
-  // inserir uma nova linha (a constraint única é por validação).
-  const [existingForValidation] = await c
-    .select()
-    .from(t.tenantConsumptionReservation)
-    .where(
-      and(
-        eq(t.tenantConsumptionReservation.tenantId, input.tenantId),
         eq(t.tenantConsumptionReservation.validationId, input.validationId),
       ),
     )
     .limit(1)
 
-  if (existingForValidation) {
-    if (existingForValidation.status === 'released') {
-      // Reabre a reserva liberada: volta para `reserved` com nova expiração.
-      const [reopened] = await c
-        .update(t.tenantConsumptionReservation)
-        .set({
-          status: 'reserved',
-          bucket: input.bucket,
-          units: input.units,
-          expiresAt: input.expiresAt,
-          releasedAt: null,
-          releaseReason: null,
-          updatedAt: new Date(),
-          updatedBy: null,
-        })
-        .where(eq(t.tenantConsumptionReservation.reservationId, existingForValidation.reservationId))
-        .returning()
-      if (!reopened) {
-        throw new ConsumptionServiceError(
-          'INVALID_INPUT',
-          'Não foi possível reabrir a reserva de consumo',
-          409,
-        )
-      }
-      return reopened
+  if (existing) {
+    // Fast e Deep podem usar chaves diferentes para a MESMA validação. A
+    // identidade lógica é validationId; a chave global nunca pode apontar
+    // para outra validação, mas não precisa ser idêntica entre os caminhos.
+    if (existing.status !== 'released' && existing.status !== 'expired') {
+      // O caminho ativo/confirmado é resolvido antes desta função. Chegar aqui
+      // indica uma corrida ou transição incompatível, nunca um replay livre.
+      throw new ConsumptionServiceError(
+        'IDEMPOTENCY_MISMATCH',
+        'A reserva existente não pode ser substituída por outra autorização',
+        409,
+      )
     }
-    // Se já existe (confirmed/reserved/expired/ambiguous), retorna a existente.
-    return existingForValidation
+    const [reopened] = await c
+      .update(t.tenantConsumptionReservation)
+      .set({
+        status: 'reserved',
+        authorizationId: input.authorizationId,
+        attemptId: input.attemptId,
+        attemptExpiresAt: input.expiresAt,
+        bucket: input.bucket,
+        units: input.units,
+        expiresAt: input.expiresAt,
+        usageEventId: null,
+        confirmedAt: null,
+        releasedAt: null,
+        releaseReason: null,
+        updatedAt: new Date(),
+        updatedBy: null,
+      })
+      .where(eq(t.tenantConsumptionReservation.reservationId, existing.reservationId))
+      .returning()
+    if (!reopened) {
+      throw new ConsumptionServiceError('INVALID_INPUT', 'Não foi possível reabrir a reserva de consumo', 409)
+    }
+    return reopened
   }
 
   try {
@@ -316,38 +315,27 @@ const ensureReservation = async (
         validationId: input.validationId,
         billingPeriodId: input.billingPeriodId,
         idempotencyKey: input.idempotencyKey,
+        authorizationId: input.authorizationId,
+        attemptId: input.attemptId,
+        attemptExpiresAt: input.expiresAt,
         bucket: input.bucket,
         units: input.units,
         status: 'reserved',
         expiresAt: input.expiresAt,
       })
       .returning()
-
     if (!inserted) {
       throw new ConsumptionServiceError('INVALID_INPUT', 'Não foi possível criar a reserva de consumo', 409)
     }
     return inserted
   } catch (error) {
-    // Violação de constraint única: outra requisição já criou a reserva para
-    // a mesma validação (constraint `(tenant_id, validation_id)`). Trata como
-    // replay idempotente: busca a reserva existente por validation_id em vez
-    // de idempotency_key, pois a constraint é por validação, não por chave.
-    const errorMessage = error instanceof Error ? error.message : String(error)
-    if (
-      errorMessage.includes('uq_tenant_consumption_reservation_validation') ||
-      errorMessage.includes('duplicate key')
-    ) {
-      const [replay] = await c
-        .select()
-        .from(t.tenantConsumptionReservation)
-        .where(
-          and(
-            eq(t.tenantConsumptionReservation.tenantId, input.tenantId),
-            eq(t.tenantConsumptionReservation.validationId, input.validationId),
-          ),
-        )
-        .limit(1)
-      if (replay) return replay
+    const message = error instanceof Error ? error.message : String(error)
+    if (message.includes('duplicate key') || message.includes('uq_tenant_consumption_reservation')) {
+      throw new ConsumptionServiceError(
+        'IDEMPOTENCY_MISMATCH',
+        'Já existe uma reserva para esta validação ou chave de idempotência',
+        409,
+      )
     }
     throw error
   }
@@ -357,6 +345,17 @@ const ensureReservation = async (
  * Calcula o estado atual de consumo do período: confirmado, reservado e
  * excedentes. Usado para validar se há franquia/excedente disponível.
  */
+/**
+ * Serializa operações financeiras por tenant sem depender de visibilidade de
+ * RLS na tabela `tenant`. A ordem é sempre tenant → reserva → operação
+ * financeira → wallet → ledger.
+ */
+const lockTenantForConsumption = async (c: DbTx, tenantId: string): Promise<void> => {
+  // UUID tem forma canônica minúscula; sem normalizar, um caller com maiúsculas
+  // usaria outro advisory lock e escaparia da serialização das funções SQL.
+  await c.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${tenantId.toLowerCase()}::text, 0))`)
+}
+
 const calculateConsumption = async (
   c: DbTx,
   tenantId: string,
@@ -442,6 +441,7 @@ async function presentReservation(
       and(
         eq(t.tenantConsumptionFinancialOp.tenantId, reservation.tenantId),
         eq(t.tenantConsumptionFinancialOp.reservationId, reservation.reservationId),
+        eq(t.tenantConsumptionFinancialOp.authorizationId, reservation.authorizationId),
       ),
     )
     .limit(1)
@@ -458,6 +458,8 @@ async function presentReservation(
         }
       : null,
     idempotencyKey: reservation.idempotencyKey,
+    authorizationId: reservation.authorizationId,
+    attemptId: reservation.attemptId ?? null,
     bucket: normalizeBucket(reservation.bucket),
     units: reservation.units,
     status: normalizeStatus(reservation.status),
@@ -471,6 +473,7 @@ async function presentReservation(
     financial: financialOp
       ? {
           financialOpId: financialOp.financialOpId,
+          walletReferenceId: financialOp.walletReferenceId,
           status: financialOp.status,
           amountMicros: financialOp.amountMicros,
           unitPriceMicros: financialOp.unitPriceMicros,
@@ -514,10 +517,18 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
   // Ciclo financeiro da reserva de excedente (wallet + ledger)
   // ==========================================================================
 
+  /** Padroniza reservation -> financial_op -> wallet em todos os caminhos. */
+  const lockReservation = async (c: DbTx, tenantId: string, reservationId: string): Promise<void> => {
+    await c.execute(
+      sql`SELECT 1 FROM tenant_consumption_reservation WHERE tenant_id = ${tenantId} AND reservation_id = ${reservationId} FOR UPDATE`,
+    )
+  }
+
   const findFinancialOp = async (
     c: DbTx,
     tenantId: string,
     reservationId: string,
+    authorizationId: string,
   ): Promise<t.TenantConsumptionFinancialOp | undefined> => {
     const [op] = await c
       .select()
@@ -526,6 +537,61 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
         and(
           eq(t.tenantConsumptionFinancialOp.tenantId, tenantId),
           eq(t.tenantConsumptionFinancialOp.reservationId, reservationId),
+          eq(t.tenantConsumptionFinancialOp.authorizationId, authorizationId),
+        ),
+      )
+      .limit(1)
+      .for('update')
+    return op
+  }
+
+  const findCanonicalBillingUnit = async (
+    c: DbTx,
+    tenantId: string,
+    validationId: string,
+  ): Promise<
+    | {
+        eventId: string
+        createdAt: Date
+        billingPeriodId: string | null
+        units: number
+      }
+    | undefined
+  > => {
+    const [row] = await c.execute<{
+      event_id: string
+      created_at: Date
+      billing_period_id: string | null
+      units: number
+    }>(sql`
+      SELECT u.event_id, u.created_at, e.billing_period_id, e.units
+      FROM usage_billing_unit u
+      JOIN usage_event e ON e.tenant_id = u.tenant_id AND e.event_id = u.event_id
+      WHERE u.tenant_id = ${tenantId} AND u.validation_id = ${validationId} AND e.billable = true
+      LIMIT 1
+    `)
+    return row
+      ? {
+          eventId: row.event_id,
+          createdAt: row.created_at,
+          billingPeriodId: row.billing_period_id,
+          units: row.units,
+        }
+      : undefined
+  }
+
+  const findFinancialOpByWalletReference = async (
+    c: DbTx,
+    tenantId: string,
+    walletReferenceId: string,
+  ): Promise<t.TenantConsumptionFinancialOp | undefined> => {
+    const [op] = await c
+      .select()
+      .from(t.tenantConsumptionFinancialOp)
+      .where(
+        and(
+          eq(t.tenantConsumptionFinancialOp.tenantId, tenantId),
+          eq(t.tenantConsumptionFinancialOp.walletReferenceId, walletReferenceId),
         ),
       )
       .limit(1)
@@ -538,23 +604,20 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
    * O preço é o do snapshot comercial persistido. Um preço zero é válido e
    * significa excedente sem cobrança (nunca inventamos um preço de catálogo).
    */
-  const computeFinancialAmountMicros = (units: number, unitPriceMicros: number): number => {
-    if (!Number.isSafeInteger(unitPriceMicros) || unitPriceMicros < 0) {
+  const computeFinancialAmountMicros = (units: number, unitPriceMicros: number): bigint => {
+    if (
+      !Number.isSafeInteger(unitPriceMicros) ||
+      unitPriceMicros < 0 ||
+      !Number.isSafeInteger(units) ||
+      units < 0
+    ) {
       throw new ConsumptionServiceError(
         'COMMERCIAL_SNAPSHOT_INVALID',
         'O snapshot comercial não define um preço de excedente válido',
         409,
       )
     }
-    const amountMicros = units * unitPriceMicros
-    if (!Number.isSafeInteger(amountMicros) || amountMicros < 0) {
-      throw new ConsumptionServiceError(
-        'INVALID_INPUT',
-        'O valor financeiro da reserva excede o limite representável',
-        400,
-      )
-    }
-    return amountMicros
+    return BigInt(units) * BigInt(unitPriceMicros)
   }
 
   /**
@@ -597,7 +660,8 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
     const idempotencyKey = `consumption-reserve:${op.financialOpId}:${attempt}`
     const result = await reserveConsumptionWallet(c, {
       amountMicros: op.amountMicros,
-      reservationId: op.reservationId,
+      walletReferenceId: op.walletReferenceId,
+      currency: op.currency,
       idempotencyKey,
       reason,
       metadata: {
@@ -610,6 +674,13 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
     })
 
     if (result.status === 'skipped') {
+      if (result.reason === 'currency_mismatch') {
+        throw new ConsumptionServiceError(
+          'WALLET_CURRENCY_MISMATCH',
+          'A moeda do snapshot comercial é diferente da moeda da wallet',
+          409,
+        )
+      }
       return failFinancialReservation(c, op, result.reason)
     }
 
@@ -689,7 +760,8 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
     const idempotencyKey = `consumption-release:${op.financialOpId}:${attempt}`
     const result = await releaseConsumptionWallet(c, {
       amountMicros: op.amountMicros,
-      reservationId: op.reservationId,
+      walletReferenceId: op.walletReferenceId,
+      currency: op.currency,
       idempotencyKey,
       reason,
       metadata: {
@@ -755,7 +827,7 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
     return updated ?? op
   }
 
-  /** Captura os fundos da operação. Reabre uma liberação antes de capturar. */
+  /** Captura os fundos da operação atual. Nunca reabre uma operação terminal. */
   const captureFinancialOp = async (
     c: DbTx,
     op: t.TenantConsumptionFinancialOp,
@@ -791,15 +863,20 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
       return updated ?? op
     }
 
-    let current = op
-    if (current.status === 'released' || current.status === 'failed') {
-      current = await attemptFinancialReserve(c, current, 're-reserva antes da captura do excedente')
+    if (op.status === 'released' || op.status === 'failed') {
+      throw new ConsumptionServiceError(
+        'FINANCIAL_OPERATION_AMBIGUOUS',
+        'Uma operação financeira terminal não pode ser reutilizada como nova autorização',
+        409,
+      )
     }
 
+    const current = op
     const idempotencyKey = `consumption-capture:${current.financialOpId}`
     const result = await captureConsumptionWallet(c, {
       amountMicros: current.amountMicros,
-      reservationId: current.reservationId,
+      walletReferenceId: current.walletReferenceId,
+      currency: current.currency,
       idempotencyKey,
       reason: 'captura de excedente confirmado',
       metadata: {
@@ -875,6 +952,7 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
     params: {
       readonly tenantId: string
       readonly reservationId: string
+      readonly authorizationId: string
       readonly validationId: string
       readonly billingPeriodId: string
       readonly units: number
@@ -882,9 +960,16 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
       readonly conditions: CommercialConditions
     },
   ): Promise<t.TenantConsumptionFinancialOp | null> => {
-    const existing = await findFinancialOp(c, params.tenantId, params.reservationId)
+    const existing = await findFinancialOp(c, params.tenantId, params.reservationId, params.authorizationId)
 
     if (params.bucket !== 'overage') {
+      if (existing?.status === 'captured') {
+        throw new ConsumptionServiceError(
+          'FINANCIAL_OPERATION_AMBIGUOUS',
+          'Existe captura financeira associada a uma reserva de franquia',
+          409,
+        )
+      }
       if (existing && existing.status === 'reserved') {
         await releaseFinancialOp(c, existing, 'reserva reclassificada para franquia')
       }
@@ -906,13 +991,17 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
       ) {
         return existing
       }
-      return attemptFinancialReserve(c, existing)
+      throw new ConsumptionServiceError(
+        'FINANCIAL_AUTHORIZATION_REQUIRED',
+        'A autorização anterior já foi encerrada; é necessária uma nova autorização financeira',
+        409,
+      )
     }
 
     const unitPriceMicros = params.conditions.pricePerValidationMicros
     const amountMicros = computeFinancialAmountMicros(params.units, unitPriceMicros)
     const financialOpId = randomUUID()
-    const status: t.TenantConsumptionFinancialOp['status'] = amountMicros === 0 ? 'not_required' : 'failed'
+    const status: t.TenantConsumptionFinancialOp['status'] = amountMicros === 0n ? 'not_required' : 'failed'
 
     const [inserted] = await c
       .insert(t.tenantConsumptionFinancialOp)
@@ -920,16 +1009,18 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
         financialOpId,
         tenantId: params.tenantId,
         reservationId: params.reservationId,
+        authorizationId: params.authorizationId,
+        walletReferenceId: params.authorizationId,
         validationId: params.validationId,
         billingPeriodId: params.billingPeriodId,
         bucket: 'overage',
         units: params.units,
-        unitPriceMicros,
+        unitPriceMicros: BigInt(unitPriceMicros),
         amountMicros,
         currency: params.conditions.currency,
         status,
         reserveIdempotencyKey: `consumption-reserve:${financialOpId}:0`,
-        failureReason: amountMicros === 0 ? null : 'reserva pendente',
+        failureReason: amountMicros === 0n ? null : 'reserva pendente',
         metadata: {
           source: 'consumption.service',
           snapshot_version: 2,
@@ -938,7 +1029,8 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
       .onConflictDoNothing()
       .returning()
 
-    const op = inserted ?? (await findFinancialOp(c, params.tenantId, params.reservationId))
+    const op =
+      inserted ?? (await findFinancialOp(c, params.tenantId, params.reservationId, params.authorizationId))
     if (!op) {
       throw new ConsumptionServiceError(
         'INVALID_INPUT',
@@ -950,13 +1042,47 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
     return attemptFinancialReserve(c, op)
   }
 
+  const loadBillableEventForReservation = async (
+    c: DbTx,
+    reservation: t.TenantConsumptionReservation,
+    usageEventId: string,
+  ): Promise<number> => {
+    const [row] = await c.execute<{ units: number }>(sql`
+      SELECT e.units
+      FROM usage_event e
+      JOIN usage_billing_unit u
+        ON u.tenant_id = e.tenant_id
+       AND u.validation_id = e.validation_id
+       AND u.event_id = e.event_id
+      WHERE e.tenant_id = ${reservation.tenantId}
+        AND e.event_id = ${usageEventId}
+        AND e.validation_id = ${reservation.validationId}
+        AND e.billing_period_id = ${reservation.billingPeriodId}
+        AND e.billable = true
+      LIMIT 1
+    `)
+    if (!row || row.units !== reservation.units) {
+      throw new ConsumptionServiceError(
+        'INVALID_INPUT',
+        'O evento não corresponde ao tenant, validação, período e unidades da reserva',
+        400,
+      )
+    }
+    return row.units
+  }
+
   /** Captura a operação financeira existente, se houver (replay idempotente). */
   const captureExistingFinancial = async (
     c: DbTx,
     reservation: t.TenantConsumptionReservation,
     usageEventId: string | null,
   ): Promise<boolean> => {
-    const op = await findFinancialOp(c, reservation.tenantId, reservation.reservationId)
+    const op = await findFinancialOp(
+      c,
+      reservation.tenantId,
+      reservation.reservationId,
+      reservation.authorizationId,
+    )
     if (reservation.bucket !== 'overage') {
       // Uma reserva reclassificada para franquia nunca captura a antiga
       // operação de excedente. Saldos ainda reservados são devolvidos; uma
@@ -978,14 +1104,46 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
     return true
   }
 
+  const drainHistoricalFinancialOps = async (
+    c: DbTx,
+    reservation: t.TenantConsumptionReservation,
+  ): Promise<void> => {
+    const operations = await c
+      .select()
+      .from(t.tenantConsumptionFinancialOp)
+      .where(
+        and(
+          eq(t.tenantConsumptionFinancialOp.tenantId, reservation.tenantId),
+          eq(t.tenantConsumptionFinancialOp.reservationId, reservation.reservationId),
+        ),
+      )
+      .for('update')
+    for (const op of operations) {
+      if (op.status === 'captured' || op.status === 'ambiguous') {
+        throw new ConsumptionServiceError(
+          'FINANCIAL_OPERATION_AMBIGUOUS',
+          'Uma operação histórica capturada ou ambígua impede a reabertura segura',
+          409,
+        )
+      }
+      if (op.status === 'reserved' || op.status === 'failed') {
+        await releaseFinancialOp(c, op, 'drenagem antes de nova autorização')
+      }
+    }
+  }
+
   /** Libera a operação financeira existente, se houver. */
   const releaseExistingFinancial = async (
     c: DbTx,
-    tenantId: string,
-    reservationId: string,
+    reservation: t.TenantConsumptionReservation,
     reason: string,
   ): Promise<void> => {
-    const op = await findFinancialOp(c, tenantId, reservationId)
+    const op = await findFinancialOp(
+      c,
+      reservation.tenantId,
+      reservation.reservationId,
+      reservation.authorizationId,
+    )
     if (!op) return
     await releaseFinancialOp(c, op, reason)
   }
@@ -1015,8 +1173,11 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
       c: DbTx,
       input: ReserveConsumptionInput,
     ): Promise<ConsumptionReservationOutput> {
-      // Lock do tenant para serializar reservas concorrentes.
-      await c.execute(sql`SELECT 1 FROM tenant WHERE tenant_id = ${input.tenantId} FOR UPDATE`)
+      // Advisory lock transacional por tenant. A tabela `tenant` tem RLS e o
+      // `SELECT ... FOR UPDATE` pode não enxergar a linha (ex.: tenant
+      // `technical`), tornando o lock um no-op. O advisory lock independe de
+      // RLS e serializa reservas/financeiro na mesma ordem em TS e SQL.
+      await lockTenantForConsumption(c, input.tenantId)
 
       const [tenantRow] = await c
         .select({ tenantId: t.tenant.tenantId })
@@ -1027,9 +1188,11 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
         throw new ConsumptionServiceError('ORGANIZATION_NOT_FOUND', 'Organização não encontrada', 404)
       }
 
-      // === Resolve replay primeiro: se já existe reserva para a validação,
-      // retorna-a com o validationId original (não gera novo UUID).
-      const [existingReservation] = await c
+      const now = new Date()
+      // Chamadas legadas sem token preservam attemptId NULL. Não geramos um
+      // token que o caller antigo não conheceria na confirmação/liberação.
+      const attemptId = input.attemptId ?? null
+      const [existingReservationRow] = await c
         .select()
         .from(t.tenantConsumptionReservation)
         .where(
@@ -1039,24 +1202,31 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
           ),
         )
         .limit(1)
+        .for('update')
+      let existingReservation = existingReservationRow
 
-      // Reserva já confirmada: replay puro, não consome nova unidade.
-      if (existingReservation?.status === 'confirmed') {
-        return presentReservation(c, existingReservation)
-      }
-      // Reserva ativa (`reserved`): replay puro, reutiliza a mesma reserva.
-      if (existingReservation?.status === 'reserved') {
-        return presentReservation(c, existingReservation)
-      }
-      // Reserva expirada: não pode ser reaberta sem nova autorização.
-      if (existingReservation?.status === 'expired') {
+      // A chave é global por tenant e nunca pode migrar para outra validação.
+      const [keyOwner] = await c
+        .select()
+        .from(t.tenantConsumptionReservation)
+        .where(
+          and(
+            eq(t.tenantConsumptionReservation.tenantId, input.tenantId),
+            eq(t.tenantConsumptionReservation.idempotencyKey, input.idempotencyKey),
+          ),
+        )
+        .limit(1)
+      if (keyOwner && keyOwner.validationId !== input.validationId) {
+        // A chave é global por tenant e nunca migra para outra validação. O
+        // caller que gerou um UUID otimista (ex.: Fast Path) deve reler o
+        // proprietário da chave e repetir a reserva com a identidade original.
         throw new ConsumptionServiceError(
-          'RESERVATION_ALREADY_EXPIRED',
-          'A reserva expirou; é necessária uma nova autorização',
+          'IDEMPOTENCY_MISMATCH',
+          'A chave de idempotência já pertence a outra validação ou autorização',
           409,
         )
       }
-      // Reserva ambígua: não pode ser confirmada sem revisão manual.
+
       if (existingReservation?.status === 'ambiguous') {
         throw new ConsumptionServiceError(
           'RESERVATION_ALREADY_AMBIGUOUS',
@@ -1105,7 +1275,6 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
       }
 
       // Período de cobrança vigente.
-      const now = new Date()
       const period = await findActiveBillingPeriod(c, input.tenantId, now)
       if (!period) {
         throw new ConsumptionServiceError(
@@ -1113,6 +1282,277 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
           'Não há período de cobrança vigente para reservar consumo',
           409,
         )
+      }
+
+      // A identidade comercial canônica prevalece sobre qualquer nova
+      // autorização. Se a validação já foi faturada, nunca capturamos de novo.
+      const canonical = await findCanonicalBillingUnit(c, input.tenantId, input.validationId)
+      if (canonical) {
+        if (existingReservation?.status === 'confirmed') {
+          if (existingReservation.usageEventId !== canonical.eventId) {
+            throw new ConsumptionServiceError(
+              'FINANCIAL_OPERATION_AMBIGUOUS',
+              'A reserva confirmada aponta para um evento diferente da unidade comercial canônica',
+              409,
+            )
+          }
+          if (existingReservation.bucket === 'overage') {
+            const financial = await findFinancialOp(
+              c,
+              input.tenantId,
+              existingReservation.reservationId,
+              existingReservation.authorizationId,
+            )
+            if (!financial || (financial.status !== 'captured' && financial.status !== 'not_required')) {
+              throw new ConsumptionServiceError(
+                'FINANCIAL_AUTHORIZATION_REQUIRED',
+                'A reserva de excedente já faturada não possui captura financeira válida; o replay foi bloqueado sem cobrança retroativa',
+                409,
+              )
+            }
+          }
+          return presentReservation(c, existingReservation)
+        }
+
+        const currentOp = existingReservation
+          ? await findFinancialOp(
+              c,
+              input.tenantId,
+              existingReservation.reservationId,
+              existingReservation.authorizationId,
+            )
+          : undefined
+        if (currentOp?.status === 'ambiguous') {
+          throw new ConsumptionServiceError(
+            'FINANCIAL_OPERATION_AMBIGUOUS',
+            'A operação financeira está ambígua e requer revisão antes do replay',
+            409,
+          )
+        }
+        if (currentOp && (currentOp.status === 'reserved' || currentOp.status === 'failed')) {
+          await releaseFinancialOp(c, currentOp, 'unidade comercial já faturada; autorização redundante')
+        }
+
+        // Sem captura válida, a unidade canônica representa consumo SEM débito
+        // de wallet. Guardar `overage` aqui faria o próximo replay falhar com
+        // FINANCIAL_AUTHORIZATION_REQUIRED; o estado precisa ser o mesmo que a
+        // reconciliação grava para um hold liberado (sem cobrança retroativa).
+        const settledWithoutCharge =
+          currentOp === undefined || (currentOp.status !== 'captured' && currentOp.status !== 'not_required')
+
+        let reservation = existingReservation
+        if (reservation) {
+          const [updated] = await c
+            .update(t.tenantConsumptionReservation)
+            .set({
+              status: 'confirmed',
+              usageEventId: canonical.eventId,
+              confirmedAt: new Date(),
+              updatedAt: now,
+              ...(settledWithoutCharge ? { bucket: 'included' as const } : {}),
+            })
+            .where(eq(t.tenantConsumptionReservation.reservationId, reservation.reservationId))
+            .returning()
+          reservation = updated
+        } else {
+          const [inserted] = await c
+            .insert(t.tenantConsumptionReservation)
+            .values({
+              tenantId: input.tenantId,
+              validationId: input.validationId,
+              billingPeriodId: canonical.billingPeriodId ?? period.id,
+              idempotencyKey: input.idempotencyKey,
+              // A unidade comercial já foi faturada. Sem autorização
+              // financeira nova, o replay é de franquia: não cria operação
+              // nem débito retroativo.
+              bucket: 'included',
+              units: canonical.units,
+              status: 'confirmed',
+              usageEventId: canonical.eventId,
+              confirmedAt: new Date(),
+              expiresAt: now,
+            })
+            .returning()
+          reservation = inserted
+        }
+        if (!reservation) {
+          throw new ConsumptionServiceError(
+            'INVALID_INPUT',
+            'Não foi possível registrar o replay canônico',
+            409,
+          )
+        }
+        return presentReservation(c, reservation, period)
+      }
+
+      if (existingReservation?.status === 'confirmed') {
+        const financial = await findFinancialOp(
+          c,
+          input.tenantId,
+          existingReservation.reservationId,
+          existingReservation.authorizationId,
+        )
+        const alreadyCaptured = financial?.status === 'captured' || financial?.status === 'not_required'
+        if (alreadyCaptured) {
+          return presentReservation(c, existingReservation)
+        }
+
+        // Sem unidade comercial canônica (tratada acima), verifica se o evento
+        // originalmente confirmado ainda existe como consumo faturável. Se não
+        // existe, a confirmação não representa faturamento vivo e pode ser
+        // reaberta com uma nova autorização.
+        const [stillBilled] = existingReservation.usageEventId
+          ? await c
+              .select({ eventId: t.usageEvent.eventId })
+              .from(t.usageEvent)
+              .where(
+                and(
+                  eq(t.usageEvent.tenantId, input.tenantId),
+                  eq(t.usageEvent.eventId, existingReservation.usageEventId),
+                  eq(t.usageEvent.billable, true),
+                ),
+              )
+              .limit(1)
+          : []
+        if (stillBilled) {
+          if (existingReservation.bucket === 'overage') {
+            throw new ConsumptionServiceError(
+              'FINANCIAL_AUTHORIZATION_REQUIRED',
+              'A reserva antiga de excedente não possui captura financeira válida; o reprocessamento foi impedido sem cobrança retroativa',
+              409,
+            )
+          }
+          return presentReservation(c, existingReservation)
+        }
+
+        if (existingReservation.bucket === 'overage') {
+          // Excedente confirmado sem captura válida nunca é recobrado nem
+          // reaberto silenciosamente: fail-closed para revisão.
+          throw new ConsumptionServiceError(
+            'FINANCIAL_AUTHORIZATION_REQUIRED',
+            'A reserva antiga de excedente não possui captura financeira válida; o reprocessamento foi impedido sem cobrança retroativa',
+            409,
+          )
+        }
+
+        // Franquia confirmada cujo consumo não existe mais: não houve débito.
+        // Drena operações residuais e reabre com nova autorização.
+        if (financial && (financial.status === 'reserved' || financial.status === 'failed')) {
+          await releaseFinancialOp(c, financial, 'confirmação de franquia sem consumo faturável')
+        }
+        const [reopened] = await c
+          .update(t.tenantConsumptionReservation)
+          .set({
+            status: 'released',
+            usageEventId: null,
+            confirmedAt: null,
+            releasedAt: now,
+            releaseReason: 'confirmação sem consumo faturável; reabertura permitida',
+            updatedAt: now,
+          })
+          .where(eq(t.tenantConsumptionReservation.reservationId, existingReservation.reservationId))
+          .returning()
+        existingReservation = reopened ?? existingReservation
+      }
+
+      if (existingReservation?.status === 'reserved') {
+        const attemptExpiresAt = existingReservation.attemptExpiresAt ?? existingReservation.expiresAt
+        if (attemptExpiresAt > now) {
+          if (existingReservation.attemptId !== null && input.attemptId === undefined) {
+            throw new ConsumptionServiceError(
+              'RESERVATION_ATTEMPT_FENCED',
+              'Uma chamada legada não pode assumir uma reserva com fencing ativo',
+              409,
+            )
+          }
+          // Uma tentativa concorrente (mesma validação/chave) reutiliza a
+          // reserva e o token do proprietário ativo. Nunca rouba o fencing:
+          // o token só muda quando o lease anterior expirou.
+          try {
+            const financial = await ensureFinancialReservation(c, {
+              tenantId: input.tenantId,
+              reservationId: existingReservation.reservationId,
+              authorizationId: existingReservation.authorizationId,
+              validationId: existingReservation.validationId,
+              billingPeriodId: existingReservation.billingPeriodId,
+              units: existingReservation.units,
+              bucket: normalizeBucket(existingReservation.bucket),
+              conditions,
+            })
+            if (financial?.status === 'captured') {
+              throw new ConsumptionServiceError(
+                'FINANCIAL_OPERATION_AMBIGUOUS',
+                'A reserva ativa possui captura financeira e requer revisão',
+                409,
+              )
+            }
+          } catch (error) {
+            if (error instanceof ConsumptionServiceError) {
+              await c
+                .update(t.tenantConsumptionReservation)
+                .set({
+                  status: 'released',
+                  releasedAt: now,
+                  releaseReason: `autorização anterior encerrada: ${error.code}`,
+                  updatedAt: now,
+                })
+                .where(eq(t.tenantConsumptionReservation.reservationId, existingReservation.reservationId))
+            }
+            throw error
+          }
+
+          if (existingReservation.attemptId === null && attemptId !== null) {
+            // Upgrade de uma reserva legada sem fencing: a primeira tentativa
+            // identificada assume o token. Callers legados posteriores são
+            // rejeitados (RESERVATION_ATTEMPT_FENCED), nunca silenciosamente.
+            const [owned] = await c
+              .update(t.tenantConsumptionReservation)
+              .set({
+                attemptId,
+                attemptExpiresAt: new Date(now.getTime() + RESERVATION_TTL_MS),
+                updatedAt: now,
+              })
+              .where(eq(t.tenantConsumptionReservation.reservationId, existingReservation.reservationId))
+              .returning()
+            return presentReservation(c, owned ?? existingReservation, period)
+          }
+          // Proprietário ativo: devolve o token dele para que confirmação e
+          // liberação concorrentes usem o mesmo fencing. Não estende o lease.
+          return presentReservation(c, existingReservation, period)
+        }
+
+        // O lease expirou: somente agora é seguro drenar a autorização antiga.
+        const previousOp = await findFinancialOp(
+          c,
+          input.tenantId,
+          existingReservation.reservationId,
+          existingReservation.authorizationId,
+        )
+        if (previousOp?.status === 'captured') {
+          await c
+            .update(t.tenantConsumptionReservation)
+            .set({ status: 'ambiguous', releaseReason: 'captura com tentativa expirada', updatedAt: now })
+            .where(eq(t.tenantConsumptionReservation.reservationId, existingReservation.reservationId))
+          throw new ConsumptionServiceError(
+            'FINANCIAL_OPERATION_AMBIGUOUS',
+            'A reserva expirada possui captura financeira e requer revisão',
+            409,
+          )
+        }
+        if (previousOp && (previousOp.status === 'reserved' || previousOp.status === 'failed')) {
+          await releaseFinancialOp(c, previousOp, 'autorização expirada antes de nova tentativa')
+        }
+        const [expired] = await c
+          .update(t.tenantConsumptionReservation)
+          .set({
+            status: 'expired',
+            releasedAt: now,
+            releaseReason: 'autorização expirada; nova tentativa permitida',
+            updatedAt: now,
+          })
+          .where(eq(t.tenantConsumptionReservation.reservationId, existingReservation.reservationId))
+          .returning()
+        existingReservation = expired
       }
 
       // Determina o bucket com base nas condições comerciais e estado atual.
@@ -1187,7 +1627,7 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
       // Se a reserva existente estava liberada, precisamos revalidar
       // capacidade antes de reabri-la. A liberação não garante que ainda haja
       // franquia ou excedente disponível para esta operação.
-      if (existingReservation?.status === 'released') {
+      if (existingReservation?.status === 'released' || existingReservation?.status === 'expired') {
         if (bucket === 'included' && remainingFranquia < units) {
           throw new ConsumptionServiceError(
             'OVERAGE_NOT_ALLOWED',
@@ -1209,11 +1649,17 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
 
       const expiresAt = new Date(now.getTime() + RESERVATION_TTL_MS)
 
+      if (existingReservation) {
+        await drainHistoricalFinancialOps(c, existingReservation)
+      }
+
       const reservation = await ensureReservation(c, {
         tenantId: input.tenantId,
         validationId: input.validationId,
         billingPeriodId: period.id,
         idempotencyKey: input.idempotencyKey,
+        authorizationId: randomUUID(),
+        attemptId,
         bucket,
         units,
         expiresAt,
@@ -1228,6 +1674,7 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
         await ensureFinancialReservation(c, {
           tenantId: input.tenantId,
           reservationId: reservation.reservationId,
+          authorizationId: reservation.authorizationId,
           validationId: reservation.validationId,
           billingPeriodId: reservation.billingPeriodId,
           units: overageUnits,
@@ -1285,7 +1732,7 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
       c: DbTx,
       input: ConfirmConsumptionInput,
     ): Promise<ConsumptionReservationOutput> {
-      await c.execute(sql`SELECT 1 FROM tenant WHERE tenant_id = ${input.tenantId} FOR UPDATE`)
+      await lockTenantForConsumption(c, input.tenantId)
 
       const [reservation] = await c
         .select()
@@ -1297,8 +1744,17 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
           ),
         )
         .limit(1)
+        .for('update')
       if (!reservation) {
         throw new ConsumptionServiceError('RESERVATION_NOT_FOUND', 'Reserva não encontrada', 404)
+      }
+
+      if (reservation.status === 'confirmed' && reservation.usageEventId !== input.usageEventId) {
+        throw new ConsumptionServiceError(
+          'INVALID_INPUT',
+          'O evento informado difere do evento originalmente confirmado',
+          400,
+        )
       }
 
       if (reservation.status === 'confirmed') {
@@ -1308,27 +1764,19 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
         await captureExistingFinancial(c, reservation, input.usageEventId)
         return presentReservation(c, reservation)
       }
+      if (reservation.attemptId !== null && input.attemptId !== reservation.attemptId) {
+        throw new ConsumptionServiceError(
+          'RESERVATION_ATTEMPT_FENCED',
+          'Esta tentativa não é mais proprietária da reserva e não pode confirmá-la',
+          409,
+        )
+      }
+
       if (reservation.status === 'released') {
         // Reabertura de reserva liberada exige revalidação de capacidade.
         // A liberação não garante que ainda haja franquia ou excedente
         // disponível para esta operação. Primeiro validamos o evento real.
-        const [eventRow] = await c
-          .select({
-            eventId: t.usageEvent.eventId,
-            billable: t.usageEvent.billable,
-            units: t.usageEvent.units,
-          })
-          .from(t.usageEvent)
-          .where(eq(t.usageEvent.eventId, input.usageEventId))
-          .limit(1)
-        if (!eventRow || !eventRow.billable) {
-          throw new ConsumptionServiceError(
-            'INVALID_INPUT',
-            'Não é possível confirmar a reserva sem um evento faturável válido',
-            400,
-          )
-        }
-        const eventUnits = eventRow.units
+        const eventUnits = await loadBillableEventForReservation(c, reservation, input.usageEventId)
 
         // Revalida capacidade antes de reabrir: busca a atribuição e o período
         // originais da reserva, e calcula o consumo atual para verificar se
@@ -1439,6 +1887,9 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
           .update(t.tenantConsumptionReservation)
           .set({
             status: 'confirmed',
+            authorizationId: randomUUID(),
+            attemptId: reservation.attemptId,
+            attemptExpiresAt: new Date(Date.now() + RESERVATION_TTL_MS),
             bucket,
             units: eventUnits,
             usageEventId: input.usageEventId,
@@ -1465,6 +1916,7 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
         await ensureFinancialReservation(c, {
           tenantId: input.tenantId,
           reservationId: updated.reservationId,
+          authorizationId: updated.authorizationId,
           validationId: updated.validationId,
           billingPeriodId: updated.billingPeriodId,
           units: overageUnits,
@@ -1488,18 +1940,7 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
 
       // Valida o evento real e faturável antes de confirmar. Não confirma
       // uma reserva sem um evento de consumo persistido válido.
-      const [eventRow] = await c
-        .select({ eventId: t.usageEvent.eventId, billable: t.usageEvent.billable })
-        .from(t.usageEvent)
-        .where(eq(t.usageEvent.eventId, input.usageEventId))
-        .limit(1)
-      if (!eventRow || !eventRow.billable) {
-        throw new ConsumptionServiceError(
-          'INVALID_INPUT',
-          'Não é possível confirmar a reserva sem um evento faturável válido',
-          400,
-        )
-      }
+      await loadBillableEventForReservation(c, reservation, input.usageEventId)
 
       // Confirma a reserva e grava o evento de consumo na mesma transação.
       const [updated] = await c
@@ -1554,7 +1995,7 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
       c: DbTx,
       input: ReleaseConsumptionInput,
     ): Promise<ConsumptionReservationOutput> {
-      await c.execute(sql`SELECT 1 FROM tenant WHERE tenant_id = ${input.tenantId} FOR UPDATE`)
+      await lockTenantForConsumption(c, input.tenantId)
 
       const [reservation] = await c
         .select()
@@ -1566,14 +2007,27 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
           ),
         )
         .limit(1)
+        .for('update')
       if (!reservation) {
         throw new ConsumptionServiceError('RESERVATION_NOT_FOUND', 'Reserva não encontrada', 404)
+      }
+
+      if (
+        reservation.status !== 'confirmed' &&
+        reservation.attemptId !== null &&
+        input.attemptId !== reservation.attemptId
+      ) {
+        throw new ConsumptionServiceError(
+          'RESERVATION_ATTEMPT_FENCED',
+          'Esta tentativa não é mais proprietária da reserva e não pode liberá-la',
+          409,
+        )
       }
 
       if (reservation.status === 'released') {
         // Replay de liberação também conclui uma eventual liberação financeira
         // pendente. Uma captura existente nunca é revertida por este retry.
-        await releaseExistingFinancial(c, input.tenantId, input.reservationId, input.reason)
+        await releaseExistingFinancial(c, reservation, input.reason)
         return presentReservation(c, reservation)
       }
       if (reservation.status === 'confirmed') {
@@ -1596,7 +2050,7 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
 
       // Ciclo financeiro: devolve os fundos reservados antes de marcar a
       // reserva como liberada. Nunca libera uma operação já capturada.
-      await releaseExistingFinancial(c, input.tenantId, input.reservationId, input.reason)
+      await releaseExistingFinancial(c, reservation, input.reason)
 
       const [updated] = await c
         .update(t.tenantConsumptionReservation)
@@ -1666,7 +2120,7 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
       // Serializa com reserve/confirm/release e com outro reconciler do mesmo
       // tenant. As funções do wallet continuam sendo a segunda barreira de
       // idempotência entre processos.
-      await c.execute(sql`SELECT 1 FROM tenant WHERE tenant_id = ${tenantId} FOR UPDATE`)
+      await lockTenantForConsumption(c, tenantId)
       const now = new Date()
       const divergences: Array<ConsumptionReconciliationOutput['divergences'][number]> = []
       let financialCaptured = 0
@@ -1711,7 +2165,12 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
             failureReason: reason,
             updatedAt: new Date(),
           })
-          .where(eq(t.tenantConsumptionFinancialOp.financialOpId, financialOpId))
+          .where(
+            and(
+              eq(t.tenantConsumptionFinancialOp.financialOpId, financialOpId),
+              sql`${t.tenantConsumptionFinancialOp.status} <> 'ambiguous'`,
+            ),
+          )
       }
 
       // 1. Reservas 'reserved' com unidade de faturamento canônica em
@@ -1719,8 +2178,10 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
       const toConfirm = await c
         .select({
           reservationId: t.tenantConsumptionReservation.reservationId,
+          authorizationId: t.tenantConsumptionReservation.authorizationId,
           bucket: t.tenantConsumptionReservation.bucket,
           eventId: t.usageBillingUnit.eventId,
+          billingUnitCreatedAt: t.usageBillingUnit.createdAt,
         })
         .from(t.tenantConsumptionReservation)
         .innerJoin(
@@ -1739,8 +2200,49 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
 
       let confirmedCount = 0
       for (const reservation of toConfirm) {
-        const op = await findFinancialOp(c, tenantId, reservation.reservationId)
-        if (reservation.bucket === 'included' && op?.status === 'captured') {
+        await lockReservation(c, tenantId, reservation.reservationId)
+        const op = await findFinancialOp(c, tenantId, reservation.reservationId, reservation.authorizationId)
+        // Replay tardio: a unidade comercial já existia antes desta
+        // autorização. O saldo é devolvido e a reserva é confirmada com o
+        // evento canônico, SEM nova captura (seria débito retroativo).
+        let lateReplaySettled = false
+        if (op && reservation.bucket === 'overage' && op.createdAt > reservation.billingUnitCreatedAt) {
+          if (op.status === 'reserved' || op.status === 'failed') {
+            try {
+              await releaseFinancialOp(c, op, 'unidade comercial anterior à autorização')
+              financialReleased++
+              lateReplaySettled = true
+            } catch (error) {
+              if (!(error instanceof ConsumptionServiceError)) throw error
+              financialAmbiguous++
+              recordDivergence({
+                type: 'financial_settlement_failed',
+                reservationId: reservation.reservationId,
+                financialOpId: op.financialOpId,
+                description: error.message,
+              })
+              await markFinancialAmbiguous(op.financialOpId, 'falha ao liberar autorização tardia')
+              await markReservationAmbiguous(reservation.reservationId, 'falha ao liberar autorização tardia')
+              continue
+            }
+          } else if (op.status === 'released') {
+            lateReplaySettled = true
+          } else if (op.status === 'captured') {
+            await markFinancialAmbiguous(
+              op.financialOpId,
+              'captura criada depois da unidade comercial existente',
+            )
+            financialAmbiguous++
+            recordDivergence({
+              type: 'duplicate_capture',
+              reservationId: reservation.reservationId,
+              financialOpId: op.financialOpId,
+              description: 'Autorização posterior à unidade comercial já faturada',
+            })
+            await markReservationAmbiguous(reservation.reservationId, 'captura posterior à unidade canônica')
+            continue
+          }
+        } else if (reservation.bucket === 'included' && op?.status === 'captured') {
           financialAmbiguous++
           recordDivergence({
             type: 'included_reservation_with_financial_op',
@@ -1771,7 +2273,7 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
             await markReservationAmbiguous(reservation.reservationId, 'falha ao liberar saldo da franquia')
             continue
           }
-        } else if (op && reservation.bucket === 'overage') {
+        } else if (op && reservation.bucket === 'overage' && !lateReplaySettled) {
           try {
             const captured = await captureFinancialOp(c, op, {
               usageEventId: reservation.eventId,
@@ -1790,7 +2292,7 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
             await markReservationAmbiguous(reservation.reservationId, 'falha na liquidação financeira')
             continue
           }
-        } else if (reservation.bucket === 'overage') {
+        } else if (reservation.bucket === 'overage' && !lateReplaySettled) {
           // Excedente sem operação financeira: não debitamos retroativamente.
           financialAmbiguous++
           recordDivergence({
@@ -1803,6 +2305,51 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
             reservation.reservationId,
             'reserva de excedente sem operação financeira',
           )
+          continue
+        }
+
+        if (lateReplaySettled) {
+          // A unidade canônica já existia antes desta autorização: o resultado
+          // é "confirmado sem débito". A reserva passa a representar consumo
+          // sem cobrança de wallet (bucket included), para que a varredura
+          // financeira não tente capturar a operação liberada e um replay
+          // posterior devolva o resultado canônico em vez de exigir revisão.
+          if (reservation.eventId === null) {
+            financialAmbiguous++
+            recordDivergence({
+              type: 'financial_settlement_failed',
+              reservationId: reservation.reservationId,
+              financialOpId: op?.financialOpId ?? null,
+              description: 'Unidade de faturamento sem event_id; não é possível confirmar a reserva',
+            })
+            continue
+          }
+          const [settled] = await c
+            .update(t.tenantConsumptionReservation)
+            .set({
+              status: 'confirmed',
+              bucket: 'included',
+              usageEventId: reservation.eventId,
+              confirmedAt: new Date(),
+              updatedAt: new Date(),
+            })
+            .where(
+              and(
+                eq(t.tenantConsumptionReservation.reservationId, reservation.reservationId),
+                eq(t.tenantConsumptionReservation.status, 'reserved'),
+              ),
+            )
+            .returning({ reservationId: t.tenantConsumptionReservation.reservationId })
+          if (settled) {
+            confirmedCount++
+            recordDivergence({
+              type: 'late_canonical_replay',
+              reservationId: reservation.reservationId,
+              financialOpId: op?.financialOpId ?? null,
+              description:
+                'Autorização posterior à unidade comercial canônica; saldo liberado e consumo confirmado sem novo débito',
+            })
+          }
           continue
         }
 
@@ -1842,19 +2389,23 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
       const toExpire = await c
         .select({
           reservationId: t.tenantConsumptionReservation.reservationId,
+          authorizationId: t.tenantConsumptionReservation.authorizationId,
+          attemptExpiresAt: t.tenantConsumptionReservation.attemptExpiresAt,
+          expiresAt: t.tenantConsumptionReservation.expiresAt,
         })
         .from(t.tenantConsumptionReservation)
         .where(
           and(
             eq(t.tenantConsumptionReservation.tenantId, tenantId),
             eq(t.tenantConsumptionReservation.status, 'reserved'),
-            lt(t.tenantConsumptionReservation.expiresAt, now),
+            sql`COALESCE(${t.tenantConsumptionReservation.attemptExpiresAt}, ${t.tenantConsumptionReservation.expiresAt}) < ${now.toISOString()}`,
           ),
         )
 
       let expiredCount = 0
       for (const reservation of toExpire) {
-        const op = await findFinancialOp(c, tenantId, reservation.reservationId)
+        await lockReservation(c, tenantId, reservation.reservationId)
+        const op = await findFinancialOp(c, tenantId, reservation.reservationId, reservation.authorizationId)
         if (op) {
           if (op.status === 'captured') {
             // Captura sem consumo confirmado: não estornamos automaticamente.
@@ -1901,7 +2452,7 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
             and(
               eq(t.tenantConsumptionReservation.reservationId, reservation.reservationId),
               eq(t.tenantConsumptionReservation.status, 'reserved'),
-              lt(t.tenantConsumptionReservation.expiresAt, now),
+              sql`COALESCE(${t.tenantConsumptionReservation.attemptExpiresAt}, ${t.tenantConsumptionReservation.expiresAt}) < ${now.toISOString()}`,
             ),
           )
           .returning({ reservationId: t.tenantConsumptionReservation.reservationId })
@@ -1915,6 +2466,8 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
           op: t.tenantConsumptionFinancialOp,
           reservationStatus: t.tenantConsumptionReservation.status,
           reservationBucket: t.tenantConsumptionReservation.bucket,
+          reservationUsageEventId: t.tenantConsumptionReservation.usageEventId,
+          staleAuthorization: sql<boolean>`${t.tenantConsumptionReservation.authorizationId} <> ${t.tenantConsumptionFinancialOp.authorizationId}`,
         })
         .from(t.tenantConsumptionFinancialOp)
         .innerJoin(
@@ -1924,9 +2477,66 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
             eq(t.tenantConsumptionReservation.reservationId, t.tenantConsumptionFinancialOp.reservationId),
           ),
         )
-        .where(eq(t.tenantConsumptionFinancialOp.tenantId, tenantId))
+        .where(
+          and(
+            eq(t.tenantConsumptionFinancialOp.tenantId, tenantId),
+            sql`(
+              (${t.tenantConsumptionReservation.bucket} = 'included' AND ${t.tenantConsumptionFinancialOp.status} IN ('reserved', 'failed', 'captured'))
+              OR (
+                ${t.tenantConsumptionReservation.bucket} = 'overage' AND (
+                  (${t.tenantConsumptionFinancialOp.status} IN ('reserved', 'released', 'failed') AND ${t.tenantConsumptionReservation.status} = 'confirmed')
+                  OR (${t.tenantConsumptionFinancialOp.status} = 'reserved' AND ${t.tenantConsumptionReservation.status} IN ('released', 'expired'))
+                  OR (${t.tenantConsumptionFinancialOp.status} = 'captured' AND ${t.tenantConsumptionReservation.status} <> 'confirmed')
+                )
+              )
+              OR (${t.tenantConsumptionFinancialOp.status} = 'reserved' AND ${t.tenantConsumptionReservation.authorizationId} <> ${t.tenantConsumptionFinancialOp.authorizationId})
+              OR (${t.tenantConsumptionFinancialOp.status} = 'captured' AND ${t.tenantConsumptionReservation.authorizationId} <> ${t.tenantConsumptionFinancialOp.authorizationId} AND ${t.tenantConsumptionReservation.status} <> 'confirmed')
+            )`,
+          ),
+        )
 
-      for (const { op, reservationStatus, reservationBucket } of financialOps) {
+      for (const {
+        op,
+        reservationStatus,
+        reservationBucket,
+        reservationUsageEventId,
+        staleAuthorization,
+      } of financialOps) {
+        await lockReservation(c, tenantId, op.reservationId)
+        if (staleAuthorization) {
+          if (op.status === 'reserved') {
+            try {
+              await releaseFinancialOp(c, op, 'autorização histórica substituída; liberação de saldo antigo')
+              financialReleased++
+              recordDivergence({
+                type: 'reserved_financial_without_active_reservation',
+                reservationId: op.reservationId,
+                financialOpId: op.financialOpId,
+                description: 'Saldo de uma autorização histórica foi liberado sem captura',
+              })
+            } catch (error) {
+              if (!(error instanceof ConsumptionServiceError)) throw error
+              financialAmbiguous++
+              recordDivergence({
+                type: 'financial_settlement_failed',
+                reservationId: op.reservationId,
+                financialOpId: op.financialOpId,
+                description: error.message,
+              })
+              await markFinancialAmbiguous(op.financialOpId, 'falha ao liberar autorização histórica')
+            }
+          } else if (op.status === 'captured' && reservationStatus !== 'confirmed') {
+            await markFinancialAmbiguous(op.financialOpId, 'captura histórica sem consumo confirmado')
+            financialAmbiguous++
+            recordDivergence({
+              type: 'capture_with_reservation_not_confirmed',
+              reservationId: op.reservationId,
+              financialOpId: op.financialOpId,
+              description: 'Captura de autorização histórica sem consumo confirmado',
+            })
+          }
+          continue
+        }
         if (reservationBucket === 'included') {
           if (op.status === 'reserved' || op.status === 'failed') {
             try {
@@ -1968,7 +2578,7 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
         ) {
           try {
             const captured = await captureFinancialOp(c, op, {
-              usageEventId: op.usageEventId,
+              usageEventId: reservationUsageEventId ?? op.usageEventId,
               actor: 'reconciler',
             })
             if (captured.status === 'captured') {
@@ -2045,7 +2655,7 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
         HAVING count(*) > 1
       `)
       for (const duplicate of duplicates) {
-        const op = await findFinancialOp(c, tenantId, duplicate.reference_id)
+        const op = await findFinancialOpByWalletReference(c, tenantId, duplicate.reference_id)
         if (op) await markFinancialAmbiguous(op.financialOpId, 'capturas duplicadas no ledger')
         financialAmbiguous++
         recordDivergence({
@@ -2065,6 +2675,10 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
           and(
             eq(t.tenantConsumptionFinancialOp.tenantId, t.tenantConsumptionReservation.tenantId),
             eq(t.tenantConsumptionFinancialOp.reservationId, t.tenantConsumptionReservation.reservationId),
+            eq(
+              t.tenantConsumptionFinancialOp.authorizationId,
+              t.tenantConsumptionReservation.authorizationId,
+            ),
           ),
         )
         .where(
