@@ -594,6 +594,12 @@ export const emitOutcomeEvents = async (
     return { blockedByQuota: false }
   }
 
+  // O advisory lock do tenant precisa ser adquirido ANTES do savepoint:
+  // `ROLLBACK TO SAVEPOINT` libera locks tomados depois dele, e a limpeza de
+  // quota precisa continuar serializada com a reconciliação.
+  await tx.execute(
+    sql`SELECT pg_advisory_xact_lock(hashtextextended(${write.tenantId.toLowerCase()}::text, 0))`,
+  )
   // Savepoint da liquidação: se a metragem dura rejeitar a unidade, desfazemos
   // também uma NOVA autorização aberta por este replay (que não é proprietário
   // da reserva). Sem isso, o commit de `blocked_quota` deixaria saldo retido

@@ -35,7 +35,8 @@ export const consumptionReconciliationTick = async (deps: {
        AND r.reservation_id = op.reservation_id
       WHERE (op.status = 'reserved' AND r.status IN ('reserved', 'confirmed', 'released', 'expired'))
          OR (op.status = 'reserved' AND r.authorization_id <> op.authorization_id)
-         OR (op.status IN ('released', 'failed') AND r.status = 'confirmed')
+         OR (op.status = 'failed' AND r.status = 'confirmed')
+         OR (op.status = 'released' AND r.status = 'confirmed' AND r.bucket = 'overage')
          OR (op.status = 'captured' AND r.status <> 'confirmed')
          OR (op.status = 'captured' AND r.status = 'confirmed' AND r.bucket = 'included')
       UNION
