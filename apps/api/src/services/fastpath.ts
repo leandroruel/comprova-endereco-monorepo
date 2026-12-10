@@ -846,17 +846,19 @@ export const runFastPath = async (
 
           // PR 5: a captura financeira do excedente ocorre dentro de
           // confirmConsumption, na mesma transação da confirmação do consumo.
-        } else if (ownsAttempt) {
-          await consumptionService.releaseConsumption(
-            {
-              tenantId: tenant.tenantId,
-              reservationId: reservation.reservationId,
-              attemptId: reservation.attemptId ?? undefined,
-              reason: 'conclusão não faturável (indisponibilidade de fonte externa)',
-              updatedBy: tenant.userId ?? undefined,
-            },
-            tx,
-          )
+        } else {
+          if (ownsAttempt) {
+            await consumptionService.releaseConsumption(
+              {
+                tenantId: tenant.tenantId,
+                reservationId: reservation.reservationId,
+                attemptId: reservation.attemptId ?? undefined,
+                reason: 'conclusão não faturável (indisponibilidade de fonte externa)',
+                updatedBy: tenant.userId ?? undefined,
+              },
+              tx,
+            )
+          }
 
           await usage.recordUsageEventInTx(tx, {
             tenantId: tenant.tenantId,
@@ -868,17 +870,19 @@ export const runFastPath = async (
             source: 'validation',
           })
         }
-      } else if (ownsAttempt) {
-        await consumptionService.releaseConsumption(
-          {
-            tenantId: tenant.tenantId,
-            reservationId: reservation.reservationId,
-            attemptId: reservation.attemptId ?? undefined,
-            reason: 'validação não concluída; consumo não faturável',
-            updatedBy: tenant.userId ?? undefined,
-          },
-          tx,
-        )
+      } else {
+        if (ownsAttempt) {
+          await consumptionService.releaseConsumption(
+            {
+              tenantId: tenant.tenantId,
+              reservationId: reservation.reservationId,
+              attemptId: reservation.attemptId ?? undefined,
+              reason: 'validação não concluída; consumo não faturável',
+              updatedBy: tenant.userId ?? undefined,
+            },
+            tx,
+          )
+        }
 
         await usage.recordUsageEventInTx(tx, {
           tenantId: tenant.tenantId,
@@ -912,9 +916,21 @@ export const runFastPath = async (
       if (ownsAttempt) {
         // Outra requisição já concluiu esta operação lógica. A reserva aberta
         // (ou reaberta) por esta tentativa precisa ser devolvida, senão os
-        // fundos ficam retidos até a reconciliação.
-        await withTenant(deps.db, tenant.tenantId, (tx) =>
-          consumptionService.releaseConsumption(
+        // fundos ficam retidos até a reconciliação. Se o concorrente já
+        // confirmou/capturou, a reserva está liquidada e o replay apenas
+        // devolve o resultado persistido — nunca tentamos liberar.
+        await withTenant(deps.db, tenant.tenantId, async (tx) => {
+          const [current] = await tx
+            .select({
+              status: tenantConsumptionReservation.status,
+              attemptId: tenantConsumptionReservation.attemptId,
+            })
+            .from(tenantConsumptionReservation)
+            .where(eq(tenantConsumptionReservation.reservationId, reservation.reservationId))
+            .limit(1)
+            .for('update')
+          if (current?.status !== 'reserved' || current.attemptId !== reservation.attemptId) return
+          await consumptionService.releaseConsumption(
             {
               tenantId: tenant.tenantId,
               reservationId: reservation.reservationId,
@@ -923,8 +939,8 @@ export const runFastPath = async (
               updatedBy: tenant.userId ?? undefined,
             },
             tx,
-          ),
-        )
+          )
+        })
       }
       return loadValidationForReplay(
         deps.db,
