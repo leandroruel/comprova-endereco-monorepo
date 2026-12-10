@@ -500,7 +500,7 @@ export const deepEnrich = async (deps: DeepEnrichDeps, input: DeepEnrichInput): 
     // executar checkers e devolve um resultado terminal ao worker.
     const state = await loadValidationState(deps.db, input.tenantId, input.validationId)
     const reason = error instanceof Error ? error.message : String(error)
-    await withTenant(deps.db, input.tenantId, async (tx) => {
+    const denialPersisted = await withTenant(deps.db, input.tenantId, async (tx) => {
       // Uma negação antiga não pode sobrescrever uma conclusão mais recente
       // (ex.: outra tentativa já capturou após recarga do wallet). O evento de
       // bloqueio só é publicado se a transição realmente acontecer.
@@ -511,7 +511,7 @@ export const deepEnrich = async (deps: DeepEnrichDeps, input: DeepEnrichInput): 
           and(eq(t.validation.validationId, input.validationId), sql`${t.validation.status} <> 'completed'`),
         )
         .returning({ validationId: t.validation.validationId })
-      if (!blocked) return
+      if (!blocked) return false
       // Invariante C1: ao deixar de estar concluída, a validação não pode
       // manter credenciais ativas emitidas pela conclusão anterior.
       await supersedeIssuedCredentials(tx, input.tenantId, input.validationId)
@@ -543,7 +543,22 @@ export const deepEnrich = async (deps: DeepEnrichDeps, input: DeepEnrichInput): 
           payload,
         })
       }
+      return true
     })
+    if (!denialPersisted) {
+      // Outra tentativa concluiu a validação enquanto esta era negada: o
+      // chamador precisa distinguir "negação aplicada" de "tentativa
+      // substituída", em vez de receber um terminal que não foi persistido.
+      return {
+        status: 'superseded',
+        verdict: state.validation.verdict ?? 'INSUFFICIENT_EVIDENCE',
+        confidence: 0,
+        score: 0,
+        explanation: 'Outra tentativa já concluiu esta validação; a negação de cota foi descartada',
+        newSignals: 0,
+        t2Signals: 0,
+      }
+    }
     return {
       status: 'blocked_quota',
       verdict: state.validation.verdict ?? 'INSUFFICIENT_EVIDENCE',

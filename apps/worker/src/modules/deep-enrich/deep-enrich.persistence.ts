@@ -594,6 +594,11 @@ export const emitOutcomeEvents = async (
     return { blockedByQuota: false }
   }
 
+  // Savepoint da liquidação: se a metragem dura rejeitar a unidade, desfazemos
+  // também uma NOVA autorização aberta por este replay (que não é proprietário
+  // da reserva). Sem isso, o commit de `blocked_quota` deixaria saldo retido
+  // até a expiração. O savepoint não afeta holds de um concorrente ativo.
+  await tx.execute(sql`SAVEPOINT outcome_financial_settlement`)
   try {
     // Reserva de consumo (PR 4): reserva antes da execução dos checkers para
     // evitar que duas requisições simultâneas consumam a mesma unidade.
@@ -638,6 +643,7 @@ export const emitOutcomeEvents = async (
 
     // PR 5: a captura financeira do excedente ocorre dentro de
     // confirmConsumption, na mesma transação da confirmação do consumo.
+    await tx.execute(sql`RELEASE SAVEPOINT outcome_financial_settlement`)
   } catch (err) {
     // Somente erros que representam efetivamente falta de capacidade seguem
     // o fluxo `blocked_quota`. Erros de configuração, snapshot inválido,
@@ -652,6 +658,9 @@ export const emitOutcomeEvents = async (
       err instanceof QuotaExceededError
 
     if (isCapacityError) {
+      // Desfaz a reserva/confirmação tentada neste savepoint (inclusive uma
+      // autorização nova aberta por replay) antes de registrar o bloqueio.
+      await tx.execute(sql`ROLLBACK TO SAVEPOINT outcome_financial_settlement`)
       // Se a autorização/capacidade mudou entre a reserva anterior aos
       // checkers e a confirmação, não deixe consumo nem saldo retidos.
       const [blockedReservation] = await tx

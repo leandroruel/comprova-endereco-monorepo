@@ -348,6 +348,47 @@ describe('Deep Enrich com wallet de excedente', () => {
     })
   })
 
+  it('negação tardia não substitui uma validação já concluída', async () => {
+    const { tenantId, assignmentId } = await makeOverageTenant(0)
+    const created = await runFast(tenantId)
+    await detachConsumption(tenantId, created.validationId)
+    await detachBillingUsage(tenantId, created.validationId)
+    await setPrice(assignmentId, 20_000)
+    await credit(tenantId, 20_000)
+    const deps = { db: adminPool.db, t1Checkers: successfulCheckers, policy, policyHash, clock: systemClock }
+    await deepEnrich(deps, { tenantId, validationId: created.validationId })
+    const [completed] = await adminPool.db
+      .select()
+      .from(t.validation)
+      .where(eq(t.validation.validationId, created.validationId))
+    expect(completed?.status).toBe('completed')
+
+    // Nova tentativa sem saldo e sem unidade canônica: a admissão é negada,
+    // mas a validação já foi concluída por outra execução. A negação não pode
+    // reescrever o estado nem publicar um terminal que não aconteceu.
+    await detachConsumption(tenantId, created.validationId)
+    await detachBillingUsage(tenantId, created.validationId)
+    const replay = await deepEnrich(deps, { tenantId, validationId: created.validationId })
+    expect(replay.status).toBe('superseded')
+
+    const [after] = await adminPool.db
+      .select()
+      .from(t.validation)
+      .where(eq(t.validation.validationId, created.validationId))
+    expect(after?.status).toBe('completed')
+    expect(after?.completedAt).not.toBeNull()
+    const blockedEvents = await adminPool.db
+      .select({ outboxId: t.outbox.outboxId })
+      .from(t.outbox)
+      .where(
+        and(
+          eq(t.outbox.aggregateId, created.validationId),
+          eq(t.outbox.eventType, 'validation.blocked_quota'),
+        ),
+      )
+    expect(blockedEvents).toHaveLength(0)
+  })
+
   it('falha de um replay concorrente não libera os fundos do proprietário ativo', async () => {
     const { tenantId } = await makeOverageTenant(20_000)
     await credit(tenantId, 20_000)
