@@ -905,6 +905,49 @@ describe('autorização, fencing e compatibilidade', () => {
   })
 })
 
+describe('replay canônico de reserva', () => {
+  it('hold liberado pelo replay não bloqueia novas tentativas nem cobra retroativo', async () => {
+    const { tenantId, period } = await createCommercialTenant()
+    await credit(tenantId, 20_000)
+    const first = await reserve(tenantId)
+    expect(first.financial).toMatchObject({ status: 'reserved', amountMicros: 20_000n })
+
+    // Unidade canônica anterior à autorização: o replay libera o hold e
+    // confirma o consumo sem débito.
+    const event = await withTenant(appPool.db, tenantId, (tx) =>
+      recordUsageEventInTx(tx, {
+        tenantId,
+        eventType: 'usage_event',
+        kind: 'validation',
+        units: 1,
+        validationId: first.validationId,
+        idempotencyKey: validationBillingKey(first.validationId),
+        billable: true,
+        source: 'test',
+        billingPeriodId: period.id,
+      }),
+    )
+    await adminPool.db
+      .update(t.usageBillingUnit)
+      .set({ createdAt: new Date(Date.now() - 3_600_000) })
+      .where(eq(t.usageBillingUnit.eventId, event.eventId!))
+
+    const replay = await reserve(tenantId, first.validationId)
+    expect(replay.status).toBe('confirmed')
+    expect(replay.bucket).toBe('included')
+    expect(replay.financial?.status).toBe('released')
+
+    // Uma nova tentativa não pode falhar com FINANCIAL_AUTHORIZATION_REQUIRED.
+    const third = await reserve(tenantId, first.validationId)
+    expect(third.status).toBe('confirmed')
+    expect((await ledger(tenantId)).filter((entry) => entry.entryType === 'debit')).toHaveLength(0)
+    expect(await balance(tenantId)).toMatchObject({
+      availableBalanceMicros: 20_000n,
+      reservedBalanceMicros: 0n,
+    })
+  })
+})
+
 describe('limites de saldo', () => {
   it('crédito que estoura o saldo total é rejeitado sem corromper o saldo', async () => {
     const { tenantId } = await createCommercialTenant()

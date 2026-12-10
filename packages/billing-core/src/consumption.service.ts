@@ -1333,6 +1333,13 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
           await releaseFinancialOp(c, currentOp, 'unidade comercial já faturada; autorização redundante')
         }
 
+        // Sem captura válida, a unidade canônica representa consumo SEM débito
+        // de wallet. Guardar `overage` aqui faria o próximo replay falhar com
+        // FINANCIAL_AUTHORIZATION_REQUIRED; o estado precisa ser o mesmo que a
+        // reconciliação grava para um hold liberado (sem cobrança retroativa).
+        const settledWithoutCharge =
+          currentOp === undefined || (currentOp.status !== 'captured' && currentOp.status !== 'not_required')
+
         let reservation = existingReservation
         if (reservation) {
           const [updated] = await c
@@ -1342,6 +1349,7 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
               usageEventId: canonical.eventId,
               confirmedAt: new Date(),
               updatedAt: now,
+              ...(settledWithoutCharge ? { bucket: 'included' as const } : {}),
             })
             .where(eq(t.tenantConsumptionReservation.reservationId, reservation.reservationId))
             .returning()
