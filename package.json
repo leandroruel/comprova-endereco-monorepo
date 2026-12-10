@@ -29,8 +29,7 @@
     "db:provision-kms-key": "tsx --env-file=.env apps/api/src/scripts/provision-aws-kms-signing-key.ts",
     "db:rotate-kms-key": "tsx --env-file=.env apps/api/src/scripts/rotate-aws-kms-signing-key.ts",
     "db:fence": "node node_modules/@flvmnt/pgfence/dist/index.js analyze --ci --max-risk high --disable-rules compounding-exclusive-locks --unknown warn -- packages/db/migrations/*.sql",
-    "start": "pnpm compose:up:essentials && pnpm db:migrate && pnpm db:seed && pnpm db:provision-key && pnpm --filter @comprova/api dev",
-    "prepare": "husky"
+    "start": "pnpm compose:up:essentials && pnpm db:migrate && pnpm db:seed && pnpm db:provision-key && pnpm --filter @comprova/api dev"
   },
   "devDependencies": {
     "@flvmnt/pgfence": "0.8.1",
@@ -55,7 +54,6 @@
     ]
   },
   "dependencies": {
-    "@supabase/supabase-js": "^2.119.2",
-    "husky": "^9.1.7"
+    "@supabase/supabase-js": "^2.119.2"
   }
 }
