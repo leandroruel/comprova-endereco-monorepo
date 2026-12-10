@@ -1169,32 +1169,34 @@ export async function replacePlanServices(
 // ---------------------------------------------------------------------------
 
 export interface AdminWalletOverview {
+  readonly currency: string
   readonly balance: {
-    readonly availableBalanceMicros: number
-    readonly reservedBalanceMicros: number
-    readonly totalBalanceMicros: number
+    readonly availableBalanceMicros: string
+    readonly reservedBalanceMicros: string
+    readonly totalBalanceMicros: string
     readonly version: number
     readonly updatedAt: string | null
   }
   readonly totals: {
-    readonly overageDebitMicros: number
-    readonly creditMicros: number
-    readonly releaseMicros: number
-    readonly adjustmentMicros: number
+    readonly overageDebitMicros: string
+    readonly creditMicros: string
+    readonly releaseMicros: string
+    readonly adjustmentMicros: string
   }
   readonly overage: {
     readonly enabled: boolean
-    readonly unitPriceMicros: number
+    readonly unitPriceMicros: string
     readonly currency: string
     readonly hasSufficientBalance: boolean
   }
 }
 
 export interface AdminWalletEntry {
-  readonly entryId: number
+  readonly entryId: string
   readonly entryType: 'credit' | 'debit' | 'reservation' | 'release' | 'adjustment'
-  readonly amountMicros: number
-  readonly balanceAfterMicros: number
+  readonly amountMicros: string
+  readonly balanceAfterMicros: string
+  readonly currency: string
   readonly validationId: string | null
   readonly actor: string
   readonly reason: string | null
@@ -1206,7 +1208,7 @@ export interface AdminWalletOperation {
   readonly reservationId: string
   readonly validationId: string
   readonly status: 'not_required' | 'reserved' | 'captured' | 'released' | 'failed' | 'ambiguous'
-  readonly amountMicros: number
+  readonly amountMicros: string
   readonly currency: string
   readonly failureReason: string | null
   readonly updatedAt: string
@@ -1216,26 +1218,35 @@ export async function getAdminWallet(tenantId: string): Promise<AdminWalletOverv
   return catalogRequest<AdminWalletOverview>(`/admin/organizations/${tenantId}/wallet`)
 }
 
-export async function getAdminWalletEntries(tenantId: string): Promise<{ entries: AdminWalletEntry[] }> {
-  return catalogRequest<{ entries: AdminWalletEntry[] }>(
-    `/admin/organizations/${tenantId}/wallet/entries?limit=50`,
+export async function getAdminWalletEntries(
+  tenantId: string,
+  page: { limit: number; offset: number } = { limit: 50, offset: 0 },
+): Promise<{ entries: AdminWalletEntry[]; limit: number; offset: number }> {
+  return catalogRequest<{ entries: AdminWalletEntry[]; limit: number; offset: number }>(
+    `/admin/organizations/${tenantId}/wallet/entries?limit=${page.limit}&offset=${page.offset}`,
   )
 }
 
 export async function getAdminWalletOperations(
   tenantId: string,
-): Promise<{ operations: AdminWalletOperation[] }> {
-  return catalogRequest<{ operations: AdminWalletOperation[] }>(
-    `/admin/organizations/${tenantId}/wallet/operations?limit=50`,
+  page: { limit: number; offset: number } = { limit: 50, offset: 0 },
+): Promise<{ operations: AdminWalletOperation[]; limit: number; offset: number }> {
+  return catalogRequest<{ operations: AdminWalletOperation[]; limit: number; offset: number }>(
+    `/admin/organizations/${tenantId}/wallet/operations?pending=true&limit=${page.limit}&offset=${page.offset}`,
   )
 }
 
 export async function mutateAdminWallet(
   tenantId: string,
   operation: 'credit' | 'adjust',
-  input: { readonly amountMicros: number; readonly reason: string; readonly idempotencyKey: string },
-): Promise<{ status: 'adjusted' | 'replayed'; entryId: number }> {
-  return catalogRequest<{ status: 'adjusted' | 'replayed'; entryId: number }>(
+  input: {
+    readonly amountMicros: string
+    readonly currency?: string
+    readonly reason: string
+    readonly idempotencyKey: string
+  },
+): Promise<{ status: 'adjusted' | 'replayed'; entryId: string }> {
+  return catalogRequest<{ status: 'adjusted' | 'replayed'; entryId: string }>(
     `/admin/organizations/${tenantId}/wallet/${operation}`,
     { method: 'POST', body: JSON.stringify(input) },
   )

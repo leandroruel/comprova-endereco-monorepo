@@ -548,22 +548,23 @@ export async function getBillingState(tenantId: string): Promise<VerifierBilling
 
 export interface WalletOverview {
   tenantId: string
+  currency: string
   balance: {
-    availableBalanceMicros: number
-    reservedBalanceMicros: number
-    totalBalanceMicros: number
+    availableBalanceMicros: string
+    reservedBalanceMicros: string
+    totalBalanceMicros: string
     version: number
     updatedAt: string | null
   }
   totals: {
-    overageDebitMicros: number
-    creditMicros: number
-    releaseMicros: number
-    adjustmentMicros: number
+    overageDebitMicros: string
+    creditMicros: string
+    releaseMicros: string
+    adjustmentMicros: string
   }
   overage: {
     enabled: boolean
-    unitPriceMicros: number
+    unitPriceMicros: string
     currency: string
     hasSufficientBalance: boolean
   }
@@ -572,11 +573,12 @@ export interface WalletOverview {
 export type WalletEntryType = 'credit' | 'debit' | 'reservation' | 'release' | 'adjustment'
 
 export interface WalletLedgerEntry {
-  entryId: number
+  entryId: string
   entryType: WalletEntryType
-  amountMicros: number
-  balanceAfterMicros: number
-  reservedAfterMicros: number
+  amountMicros: string
+  balanceAfterMicros: string
+  reservedAfterMicros: string
+  currency: string
   referenceType: string | null
   referenceId: string | null
   validationId: string | null
@@ -598,8 +600,8 @@ export interface WalletOperation {
   usageEventId: string | null
   status: WalletOperationStatus
   units: number
-  unitPriceMicros: number
-  amountMicros: number
+  unitPriceMicros: string
+  amountMicros: string
   currency: string
   failureReason: string | null
   createdAt: string
@@ -612,13 +614,21 @@ export async function getWalletOverview(tenantId: string): Promise<WalletOvervie
   return apiRequest<WalletOverview>(`/organizations/${tenantId}/wallet`)
 }
 
-export async function listWalletEntries(tenantId: string): Promise<{ entries: WalletLedgerEntry[] }> {
-  return apiRequest<{ entries: WalletLedgerEntry[] }>(`/organizations/${tenantId}/wallet/entries?limit=100`)
+export async function listWalletEntries(
+  tenantId: string,
+  page: { limit: number; offset: number },
+): Promise<{ entries: WalletLedgerEntry[]; limit: number; offset: number }> {
+  return apiRequest<{ entries: WalletLedgerEntry[]; limit: number; offset: number }>(
+    `/organizations/${tenantId}/wallet/entries?limit=${page.limit}&offset=${page.offset}`,
+  )
 }
 
-export async function listWalletOperations(tenantId: string): Promise<{ operations: WalletOperation[] }> {
-  return apiRequest<{ operations: WalletOperation[] }>(
-    `/organizations/${tenantId}/wallet/operations?limit=100`,
+export async function listWalletOperations(
+  tenantId: string,
+  page: { limit: number; offset: number },
+): Promise<{ operations: WalletOperation[]; limit: number; offset: number }> {
+  return apiRequest<{ operations: WalletOperation[]; limit: number; offset: number }>(
+    `/organizations/${tenantId}/wallet/operations?limit=${page.limit}&offset=${page.offset}`,
   )
 }
 
