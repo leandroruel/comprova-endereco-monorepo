@@ -1016,33 +1016,62 @@ describe('reconciliação financeira', () => {
     const { tenantId, period } = await createCommercialTenant()
     await credit(tenantId, 20_000)
     const reserved = await reserve(tenantId)
-    const { event } = await confirm(tenantId, reserved.reservationId, reserved.validationId, period.id)
+    expect(reserved.financial).toMatchObject({ status: 'reserved', amountMicros: 20_000n })
 
-    // Reabre artificialmente uma autorização NOVA sobre uma unidade comercial
-    // que já existia: o saldo deve ser devolvido e a reserva confirmada pelo
+    // Unidade comercial canônica criada ANTES desta autorização, com hold real
+    // e sem nenhum débito: o reconciler deve devolver o saldo e confirmar pelo
     // evento canônico, sem captura retroativa.
-    const lateAuthorization = randomUUID()
+    const event = await withTenant(appPool.db, tenantId, (tx) =>
+      recordUsageEventInTx(tx, {
+        tenantId,
+        eventType: 'usage_event',
+        kind: 'validation',
+        units: 1,
+        validationId: reserved.validationId,
+        idempotencyKey: validationBillingKey(reserved.validationId),
+        billable: true,
+        source: 'test',
+        billingPeriodId: period.id,
+      }),
+    )
     await adminPool.db
-      .update(t.tenantConsumptionReservation)
-      .set({ status: 'reserved', usageEventId: null, confirmedAt: null, authorizationId: lateAuthorization })
-      .where(eq(t.tenantConsumptionReservation.reservationId, reserved.reservationId))
-    await adminPool.db
-      .update(t.tenantConsumptionFinancialOp)
-      .set({
-        status: 'reserved',
-        capturedAt: null,
-        authorizationId: lateAuthorization,
-        // Autorização criada DEPOIS da unidade comercial: replay tardio.
-        createdAt: new Date(),
-      })
-      .where(eq(t.tenantConsumptionFinancialOp.financialOpId, reserved.financial!.financialOpId))
+      .update(t.usageBillingUnit)
+      .set({ createdAt: new Date(Date.now() - 3_600_000) })
+      .where(eq(t.usageBillingUnit.eventId, event.eventId!))
 
     const result = await withTenant(appPool.db, tenantId, (tx) =>
       service().reconcileConsumptionReservations(tenantId, tx),
     )
+    expect(result.financialReleased).toBe(1)
     expect(result.financialCaptured).toBe(0)
-    expect((await ledger(tenantId)).filter((entry) => entry.entryType === 'debit')).toHaveLength(1)
-    expect(event.eventId).not.toBeNull()
+    expect(result.financialAmbiguous).toBe(0)
+    expect((await ledger(tenantId)).filter((entry) => entry.entryType === 'debit')).toHaveLength(0)
+    expect(await balance(tenantId)).toMatchObject({
+      availableBalanceMicros: 20_000n,
+      reservedBalanceMicros: 0n,
+    })
+
+    const [reservation] = await adminPool.db
+      .select()
+      .from(t.tenantConsumptionReservation)
+      .where(eq(t.tenantConsumptionReservation.reservationId, reserved.reservationId))
+    expect(reservation?.status).toBe('confirmed')
+    expect(reservation?.usageEventId).toBe(event.eventId)
+    const [op] = await adminPool.db
+      .select()
+      .from(t.tenantConsumptionFinancialOp)
+      .where(eq(t.tenantConsumptionFinancialOp.financialOpId, reserved.financial!.financialOpId))
+    expect(op?.status).toBe('released')
+
+    // Repetível: a operação liberada não é capturada na varredura seguinte e
+    // nenhuma divergência nova é criada.
+    const second = await withTenant(appPool.db, tenantId, (tx) =>
+      service().reconcileConsumptionReservations(tenantId, tx),
+    )
+    expect(second.financialCaptured).toBe(0)
+    expect(second.financialReleased).toBe(0)
+    expect(second.financialAmbiguous).toBe(0)
+    expect((await ledger(tenantId)).filter((entry) => entry.entryType === 'debit')).toHaveLength(0)
   })
 
   it('falha ao liberar autorização histórica não aborta a reconciliação do tenant', async () => {

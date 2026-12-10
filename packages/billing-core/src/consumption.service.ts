@@ -113,6 +113,7 @@ export interface ConsumptionReconciliationOutput {
       | 'capture_with_reservation_not_confirmed'
       | 'duplicate_capture'
       | 'included_reservation_with_financial_op'
+      | 'late_canonical_replay'
       | 'financial_settlement_failed'
     readonly reservationId: string | null
     readonly financialOpId: string | null
@@ -350,7 +351,9 @@ const ensureReservation = async (
  * financeira → wallet → ledger.
  */
 const lockTenantForConsumption = async (c: DbTx, tenantId: string): Promise<void> => {
-  await c.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${tenantId}::text, 0))`)
+  // UUID tem forma canônica minúscula; sem normalizar, um caller com maiúsculas
+  // usaria outro advisory lock e escaparia da serialização das funções SQL.
+  await c.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${tenantId.toLowerCase()}::text, 0))`)
 }
 
 const calculateConsumption = async (
@@ -2281,7 +2284,7 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
             await markReservationAmbiguous(reservation.reservationId, 'falha na liquidação financeira')
             continue
           }
-        } else if (reservation.bucket === 'overage') {
+        } else if (reservation.bucket === 'overage' && !lateReplaySettled) {
           // Excedente sem operação financeira: não debitamos retroativamente.
           financialAmbiguous++
           recordDivergence({
@@ -2294,6 +2297,51 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
             reservation.reservationId,
             'reserva de excedente sem operação financeira',
           )
+          continue
+        }
+
+        if (lateReplaySettled) {
+          // A unidade canônica já existia antes desta autorização: o resultado
+          // é "confirmado sem débito". A reserva passa a representar consumo
+          // sem cobrança de wallet (bucket included), para que a varredura
+          // financeira não tente capturar a operação liberada e um replay
+          // posterior devolva o resultado canônico em vez de exigir revisão.
+          if (reservation.eventId === null) {
+            financialAmbiguous++
+            recordDivergence({
+              type: 'financial_settlement_failed',
+              reservationId: reservation.reservationId,
+              financialOpId: op?.financialOpId ?? null,
+              description: 'Unidade de faturamento sem event_id; não é possível confirmar a reserva',
+            })
+            continue
+          }
+          const [settled] = await c
+            .update(t.tenantConsumptionReservation)
+            .set({
+              status: 'confirmed',
+              bucket: 'included',
+              usageEventId: reservation.eventId,
+              confirmedAt: new Date(),
+              updatedAt: new Date(),
+            })
+            .where(
+              and(
+                eq(t.tenantConsumptionReservation.reservationId, reservation.reservationId),
+                eq(t.tenantConsumptionReservation.status, 'reserved'),
+              ),
+            )
+            .returning({ reservationId: t.tenantConsumptionReservation.reservationId })
+          if (settled) {
+            confirmedCount++
+            recordDivergence({
+              type: 'late_canonical_replay',
+              reservationId: reservation.reservationId,
+              financialOpId: op?.financialOpId ?? null,
+              description:
+                'Autorização posterior à unidade comercial canônica; saldo liberado e consumo confirmado sem novo débito',
+            })
+          }
           continue
         }
 
