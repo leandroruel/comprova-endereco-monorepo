@@ -322,7 +322,12 @@ export type WalletAdminAdjustOutcome =
     }
   | {
       readonly status: 'skipped'
-      readonly reason: 'no_wallet' | 'insufficient_balance' | 'idempotency_mismatch' | 'currency_mismatch'
+      readonly reason:
+        | 'no_wallet'
+        | 'insufficient_balance'
+        | 'idempotency_mismatch'
+        | 'currency_mismatch'
+        | 'balance_overflow'
     }
 
 /**
@@ -372,7 +377,11 @@ export const adjustWallet = async (
     return {
       status: 'skipped',
       reason: row.reason as
-        'no_wallet' | 'insufficient_balance' | 'idempotency_mismatch' | 'currency_mismatch',
+        | 'no_wallet'
+        | 'insufficient_balance'
+        | 'idempotency_mismatch'
+        | 'currency_mismatch'
+        | 'balance_overflow',
     }
   }
   if (row.status !== 'adjusted' && row.status !== 'replayed') {

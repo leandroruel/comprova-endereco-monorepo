@@ -102,6 +102,11 @@ export const recordUsageEventInTx = async (
   // suficiente (não modifica a chave primária) e evita promoção desnecessária
   // de KEY SHARE para FOR UPDATE, reduzindo risco de deadlock.
   if (billable) {
+    // Ordem de locks uniforme com o motor de consumo: primeiro o advisory lock
+    // transacional do tenant, depois a linha do tenant. Inverter essa ordem
+    // entre Fast Path e Deep Enrich permitiria deadlock entre validações
+    // distintas do mesmo tenant.
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${tenantId}::text, 0))`)
     await tx.execute(sql`SELECT 1 FROM tenant WHERE tenant_id = ${tenantId} FOR NO KEY UPDATE`)
   }
 

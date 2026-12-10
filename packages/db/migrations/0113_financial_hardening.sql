@@ -746,6 +746,16 @@ BEGIN
     RETURN;
   END IF;
 
+  -- O saldo TOTAL (disponível + reservado) também precisa caber em bigint:
+  -- a leitura do saldo soma as duas parcelas, e a liberação de uma reserva
+  -- devolve o valor ao disponível. A checagem usa numeric para não estourar
+  -- na própria comparação.
+  IF p_amount_micros > 0
+    AND (v_available::numeric + v_reserved::numeric + p_amount_micros::numeric) > 9223372036854775807::numeric THEN
+    RETURN QUERY SELECT 'skipped'::text, NULL::bigint, v_available, v_reserved, 'balance_overflow'::text;
+    RETURN;
+  END IF;
+
   v_available := v_available + p_amount_micros;
 
   UPDATE wallet
@@ -899,6 +909,11 @@ BEGIN
 
   IF v_currency <> p_currency THEN
     RAISE EXCEPTION 'wallet currency mismatch: wallet %, operation %', v_currency, p_currency;
+  END IF;
+
+  -- Mesmo limite do ajuste administrativo: disponível + reservado + crédito.
+  IF (v_available::numeric + v_reserved::numeric + p_amount_micros::numeric) > 9223372036854775807::numeric THEN
+    RAISE EXCEPTION 'wallet balance overflow';
   END IF;
 
   v_available := v_available + p_amount_micros;
