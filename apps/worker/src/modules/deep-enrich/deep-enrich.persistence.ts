@@ -404,6 +404,7 @@ export interface OutcomeEventsWrite {
    * faturável, sem alterar o status técnico da validação.
    */
   readonly externalUnavailability: boolean
+  readonly attemptId: string
   readonly logger?: Logger
 }
 
@@ -466,6 +467,7 @@ export const emitOutcomeEvents = async (
         {
           tenantId: write.tenantId,
           reservationId: partialReservation.reservationId,
+          attemptId: write.attemptId,
           reason: 'resultado parcial; consumo ainda não faturável',
         },
         tx,
@@ -548,6 +550,7 @@ export const emitOutcomeEvents = async (
         {
           tenantId: write.tenantId,
           reservationId: pendingReservation.reservationId,
+          attemptId: write.attemptId,
           reason: 'conclusão não faturável (indisponibilidade de fonte externa)',
         },
         tx,
@@ -597,6 +600,7 @@ export const emitOutcomeEvents = async (
       validationId: write.validationId,
       idempotencyKey: validationBillingKey(write.validationId),
       units: 1,
+      attemptId: write.attemptId,
       updatedBy: undefined,
     })
 
@@ -622,6 +626,7 @@ export const emitOutcomeEvents = async (
       tenantId: write.tenantId,
       reservationId: reservation.reservationId,
       usageEventId: usageEventRecorded.eventId as string,
+      attemptId: write.attemptId,
       updatedBy: undefined,
     })
 
@@ -665,6 +670,7 @@ export const emitOutcomeEvents = async (
           {
             tenantId: write.tenantId,
             reservationId: blockedReservation.reservationId,
+            attemptId: write.attemptId,
             reason: err instanceof Error ? err.message : String(err),
           },
           tx,

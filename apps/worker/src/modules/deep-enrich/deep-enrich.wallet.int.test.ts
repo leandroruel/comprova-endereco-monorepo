@@ -33,7 +33,7 @@ import {
   startTestDb,
   TEST_APP_DB_PASSWORD,
 } from '@comprova/testing'
-import { ConsumptionServiceError, makeConsumptionService } from '@comprova/billing-core'
+import { makeConsumptionService } from '@comprova/billing-core'
 import { createLogger } from '@comprova/observability'
 import { consumptionReconciliationTick } from '../billing/consumption-reconciliation.service.js'
 import { runFastPath } from '../../../../api/src/services/fastpath.js'
@@ -203,8 +203,8 @@ describe('Deep Enrich com wallet de excedente', () => {
       validation_id: created.validationId,
     })
     expect(await withTenant(appPool.db, tenantId, (tx) => getWalletBalance(tx))).toMatchObject({
-      availableBalanceMicros: 0,
-      reservedBalanceMicros: 0,
+      availableBalanceMicros: 0n,
+      reservedBalanceMicros: 0n,
     })
   })
 
@@ -226,8 +226,8 @@ describe('Deep Enrich com wallet de excedente', () => {
     expect(entries.filter((entry) => entry.entryType === 'debit')).toHaveLength(0)
     expect(entries.filter((entry) => entry.entryType === 'release')).toHaveLength(1)
     expect(await withTenant(appPool.db, tenantId, (tx) => getWalletBalance(tx))).toMatchObject({
-      availableBalanceMicros: 20_000,
-      reservedBalanceMicros: 0,
+      availableBalanceMicros: 20_000n,
+      reservedBalanceMicros: 0n,
     })
   })
 
@@ -248,17 +248,54 @@ describe('Deep Enrich com wallet de excedente', () => {
       },
     }
 
-    try {
-      await deepEnrich(
-        { db: adminPool.db, t1Checkers: [probe], policy, policyHash, clock: systemClock },
-        { tenantId, validationId },
-      )
-      throw new Error('expected insufficient wallet balance')
-    } catch (error) {
-      expect(error).toBeInstanceOf(ConsumptionServiceError)
-      expect((error as ConsumptionServiceError).code).toBe('INSUFFICIENT_WALLET_BALANCE')
-    }
+    const result = await deepEnrich(
+      { db: adminPool.db, t1Checkers: [probe], policy, policyHash, clock: systemClock },
+      { tenantId, validationId },
+    )
+    expect(result.status).toBe('blocked_quota')
     expect(calls).toBe(0)
+    const [blocked] = await adminPool.db
+      .select()
+      .from(t.validation)
+      .where(eq(t.validation.validationId, validationId))
+    expect(blocked?.status).toBe('blocked_quota')
+    expect(blocked?.quotaBlockedReason).toContain('Saldo insuficiente')
+  })
+
+  it('falha de uma tentativa não libera a outra e preserva o erro original do checker', async () => {
+    const { tenantId } = await makeOverageTenant(20_000)
+    await credit(tenantId, 20_000)
+    const subjectId = await createSubject(adminPool.db, tenantId)
+    const validationId = await createValidation(adminPool.db, tenantId, subjectId, { status: 'queued' })
+    const failing: Checker = {
+      id: 'wallet_failing_attempt',
+      version: '1.0.0',
+      tier: 1,
+      appliesTo: ['CNPJ'],
+      timeoutMs: 1000,
+      run: async (): Promise<readonly Signal[]> => {
+        await new Promise((resolve) => setTimeout(resolve, 50))
+        throw new Error('checker exploded')
+      },
+    }
+
+    const first = deepEnrich(
+      { db: adminPool.db, t1Checkers: [failing], policy, policyHash, clock: systemClock },
+      { tenantId, validationId },
+    )
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    const second = deepEnrich(
+      { db: adminPool.db, t1Checkers: [], policy, policyHash, clock: systemClock },
+      { tenantId, validationId },
+    )
+    const [failed, active] = await Promise.allSettled([first, second])
+    expect(failed.status).toBe('rejected')
+    expect((failed as PromiseRejectedResult).reason.message).toBe('checker exploded')
+    expect(active.status).toBe('fulfilled')
+    expect(await withTenant(appPool.db, tenantId, (tx) => getWalletBalance(tx))).toMatchObject({
+      availableBalanceMicros: 20_000n,
+      reservedBalanceMicros: 0n,
+    })
   })
 
   it('resultado parcial libera a reserva e permite retry sem expirar o fluxo', async () => {
@@ -271,8 +308,8 @@ describe('Deep Enrich com wallet de excedente', () => {
     const first = await deepEnrich(deps, { tenantId, validationId })
     expect(first.status).toBe('partial')
     expect(await withTenant(appPool.db, tenantId, (tx) => getWalletBalance(tx))).toMatchObject({
-      availableBalanceMicros: 20_000,
-      reservedBalanceMicros: 0,
+      availableBalanceMicros: 20_000n,
+      reservedBalanceMicros: 0n,
     })
     const [reservation] = await adminPool.db
       .select()
@@ -284,7 +321,7 @@ describe('Deep Enrich com wallet de excedente', () => {
     // reautorizada em vez de bloquear definitivamente o deep enrich.
     await adminPool.db
       .update(t.tenantConsumptionReservation)
-      .set({ expiresAt: new Date(Date.now() - 1000) })
+      .set({ expiresAt: new Date(Date.now() - 1000), attemptExpiresAt: new Date(Date.now() - 1000) })
       .where(eq(t.tenantConsumptionReservation.reservationId, reservation!.reservationId))
     const retry = await deepEnrich(deps, { tenantId, validationId })
     expect(retry.status).toBe('partial')
@@ -292,6 +329,75 @@ describe('Deep Enrich com wallet de excedente', () => {
       listWalletLedger(tx, { limit: 100, offset: 0 }),
     )
     expect(entries.filter((entry) => entry.entryType === 'debit')).toHaveLength(0)
+  })
+
+  it('operações terminais não escondem uma pendência além da antiga janela', async () => {
+    const { tenantId } = await makeOverageTenant(20_000)
+    await credit(tenantId, 20_000)
+    const [period] = await adminPool.db
+      .select()
+      .from(t.tenantBillingPeriod)
+      .where(eq(t.tenantBillingPeriod.tenantId, tenantId))
+    for (let index = 0; index < 55; index += 1) {
+      const reservationId = randomUUID()
+      const authorizationId = randomUUID()
+      await adminPool.db.insert(t.tenantConsumptionReservation).values({
+        reservationId,
+        tenantId,
+        validationId: randomUUID(),
+        billingPeriodId: period!.id,
+        idempotencyKey: `terminal:${reservationId}`,
+        authorizationId,
+        bucket: 'overage',
+        units: 1,
+        status: 'released',
+        releasedAt: new Date(),
+        expiresAt: new Date(),
+      })
+      await adminPool.db.insert(t.tenantConsumptionFinancialOp).values({
+        tenantId,
+        reservationId,
+        authorizationId,
+        walletReferenceId: authorizationId,
+        validationId: randomUUID(),
+        billingPeriodId: period!.id,
+        units: 1,
+        unitPriceMicros: 20_000n,
+        amountMicros: 20_000n,
+        currency: 'BRL',
+        status: 'released',
+        releasedAt: new Date(),
+        reserveIdempotencyKey: `terminal:${reservationId}`,
+      })
+    }
+
+    const pendingValidation = randomUUID()
+    const pending = await withTenant(appPool.db, tenantId, (tx) =>
+      makeConsumptionService({ db: appPool.db }).reserveConsumption(
+        {
+          tenantId,
+          validationId: pendingValidation,
+          idempotencyKey: validationBillingKey(pendingValidation),
+          units: 1,
+          attemptId: randomUUID(),
+        },
+        tx,
+      ),
+    )
+    await adminPool.db
+      .update(t.tenantConsumptionReservation)
+      .set({ expiresAt: new Date(Date.now() - 1000), attemptExpiresAt: new Date(Date.now() - 1000) })
+      .where(eq(t.tenantConsumptionReservation.reservationId, pending.reservationId))
+
+    const result = await consumptionReconciliationTick({
+      adminDb: adminPool.db,
+      logger: createLogger({ level: 'silent' }),
+    })
+    expect(result.released).toBeGreaterThan(0)
+    expect(await withTenant(appPool.db, tenantId, (tx) => getWalletBalance(tx))).toMatchObject({
+      availableBalanceMicros: 20_000n,
+      reservedBalanceMicros: 0n,
+    })
   })
 
   it('loop global encontra reserva abandonada e libera o saldo', async () => {
@@ -306,7 +412,7 @@ describe('Deep Enrich com wallet de excedente', () => {
     )
     await adminPool.db
       .update(t.tenantConsumptionReservation)
-      .set({ expiresAt: new Date(Date.now() - 1000) })
+      .set({ expiresAt: new Date(Date.now() - 1000), attemptExpiresAt: new Date(Date.now() - 1000) })
       .where(eq(t.tenantConsumptionReservation.reservationId, reserved.reservationId))
 
     const result = await consumptionReconciliationTick({
@@ -316,8 +422,8 @@ describe('Deep Enrich com wallet de excedente', () => {
     expect(result.tenants).toBeGreaterThan(0)
     expect(result.released).toBeGreaterThan(0)
     expect(await withTenant(appPool.db, tenantId, (tx) => getWalletBalance(tx))).toMatchObject({
-      availableBalanceMicros: 20_000,
-      reservedBalanceMicros: 0,
+      availableBalanceMicros: 20_000n,
+      reservedBalanceMicros: 0n,
     })
   })
 })

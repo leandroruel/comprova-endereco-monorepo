@@ -1,5 +1,11 @@
-import { validationBillingKey, withTenant, type Db } from '@comprova/db'
-import { makeConsumptionService } from '@comprova/billing-core'
+import { and, eq, sql, validationBillingKey, withTenant, type Db } from '@comprova/db'
+import * as t from '@comprova/db'
+import { randomUUID } from 'node:crypto'
+import {
+  ConsumptionServiceError,
+  makeConsumptionService,
+  type ConsumptionReservationOutput,
+} from '@comprova/billing-core'
 import type { Logger } from '@comprova/observability'
 import {
   buildAssessmentExplanation,
@@ -186,7 +192,11 @@ export const outcomeSupersedesCredentials = (
   )
 }
 
-const runDeepEnrich = async (deps: DeepEnrichDeps, input: DeepEnrichInput): Promise<DeepEnrichResult> => {
+const runDeepEnrich = async (
+  deps: DeepEnrichDeps,
+  input: DeepEnrichInput,
+  attemptId: string,
+): Promise<DeepEnrichResult> => {
   /**
    * Instante de AVALIAÇÃO: referência única dos cálculos (freshness/score/
    * decisão, em T1 e no resultado final) e do TTL dos sinais em cache. Os
@@ -384,6 +394,7 @@ const runDeepEnrich = async (deps: DeepEnrichDeps, input: DeepEnrichInput): Prom
       // fast path (sinal herdado em `signalsAfterT1`) não torna não-faturável
       // uma conclusão bem-sucedida do deep.
       externalUnavailability: hasExternalUnavailability([...newSignals, ...t2Signals]),
+      attemptId,
       ...(deps.logger !== undefined ? { logger: deps.logger } : {}),
     })
 
@@ -459,32 +470,110 @@ export const deepEnrich = async (deps: DeepEnrichDeps, input: DeepEnrichInput): 
     db: deps.db,
     ...(deps.logger !== undefined ? { logger: deps.logger } : {}),
   })
-  const reservation = await withTenant(deps.db, input.tenantId, (tx) =>
-    consumptionService.reserveConsumption(
-      {
-        tenantId: input.tenantId,
-        validationId: input.validationId,
-        idempotencyKey: validationBillingKey(input.validationId),
-        units: 1,
-      },
-      tx,
-    ),
-  )
-
+  const attemptId = randomUUID()
+  let reservation: ConsumptionReservationOutput
   try {
-    return await runDeepEnrich(deps, input)
+    reservation = await withTenant(deps.db, input.tenantId, (tx) =>
+      consumptionService.reserveConsumption(
+        {
+          tenantId: input.tenantId,
+          validationId: input.validationId,
+          idempotencyKey: validationBillingKey(input.validationId),
+          units: 1,
+          attemptId,
+        },
+        tx,
+      ),
+    )
+  } catch (error) {
+    const denied =
+      error instanceof ConsumptionServiceError &&
+      (error.code === 'OVERAGE_NOT_ALLOWED' ||
+        error.code === 'OVERAGE_ABOVE_COMMERCIAL_CEILING' ||
+        error.code === 'OVERAGE_UNLIMITED_NOT_ALLOWED' ||
+        error.code === 'INSUFFICIENT_WALLET_BALANCE')
+    if (!denied) throw error
+
+    // Admissão negada não é processamento pendente: persiste o bloqueio sem
+    // executar checkers e devolve um resultado terminal ao worker.
+    const state = await loadValidationState(deps.db, input.tenantId, input.validationId)
+    const reason = error instanceof Error ? error.message : String(error)
+    await withTenant(deps.db, input.tenantId, async (tx) => {
+      await tx
+        .update(t.validation)
+        .set({ status: 'blocked_quota', quotaBlockedReason: reason, completedAt: null })
+        .where(eq(t.validation.validationId, input.validationId))
+      const payload = {
+        tenant_id: input.tenantId,
+        validation_id: input.validationId,
+        claim_id: null,
+        claim_type: claimTypeOf(state.subject.docType),
+        verdict: state.validation.verdict,
+        quota_blocked_reason: reason,
+      }
+      const existing = await tx
+        .select({ outboxId: t.outbox.outboxId })
+        .from(t.outbox)
+        .where(
+          and(
+            eq(t.outbox.aggregate, 'validation'),
+            eq(t.outbox.aggregateId, input.validationId),
+            eq(t.outbox.eventType, 'validation.blocked_quota'),
+            sql`${t.outbox.payload} = ${JSON.stringify(payload)}::jsonb`,
+          ),
+        )
+        .limit(1)
+      if (existing.length === 0) {
+        await tx.insert(t.outbox).values({
+          aggregate: 'validation',
+          aggregateId: input.validationId,
+          eventType: 'validation.blocked_quota',
+          payload,
+        })
+      }
+    })
+    return {
+      status: 'blocked_quota',
+      verdict: state.validation.verdict ?? 'INSUFFICIENT_EVIDENCE',
+      confidence: 0,
+      score: 0,
+      explanation: reason,
+      newSignals: 0,
+      t2Signals: 0,
+    }
+  }
+
+  // Reutiliza o token do proprietário ativo da reserva (retry/concorrência).
+  // Nunca assume um token que o dono atual não reconheceria.
+  const reservationAttemptId = reservation.attemptId ?? attemptId
+  try {
+    return await runDeepEnrich(deps, input, reservationAttemptId)
   } catch (error) {
     if (reservation.status === 'reserved') {
-      await withTenant(deps.db, input.tenantId, (tx) =>
-        consumptionService.releaseConsumption(
+      try {
+        await withTenant(deps.db, input.tenantId, (tx) =>
+          consumptionService.releaseConsumption(
+            {
+              tenantId: input.tenantId,
+              reservationId: reservation.reservationId,
+              attemptId: reservationAttemptId,
+              reason: `falha na execução do deep enrich: ${error instanceof Error ? error.message : String(error)}`,
+            },
+            tx,
+          ),
+        )
+      } catch (cleanupError) {
+        deps.logger?.error(
           {
+            event: 'consumption.financial.release_failed',
             tenantId: input.tenantId,
-            reservationId: reservation.reservationId,
-            reason: `falha na execução do deep enrich: ${error instanceof Error ? error.message : String(error)}`,
+            validationId: input.validationId,
+            original_error: error instanceof Error ? error.message : String(error),
+            cleanup_error: cleanupError instanceof Error ? cleanupError.message : String(cleanupError),
           },
-          tx,
-        ),
-      )
+          'deep enrich cleanup failed; original processing error preserved',
+        )
+      }
     }
     throw error
   }

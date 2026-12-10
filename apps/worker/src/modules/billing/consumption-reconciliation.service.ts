@@ -19,21 +19,31 @@ export interface ConsumptionReconciliationTickResult {
 export const consumptionReconciliationTick = async (deps: {
   readonly adminDb: Db
   readonly logger: Logger
-  readonly limit?: number
 }): Promise<ConsumptionReconciliationTickResult> => {
-  const limit = Math.min(Math.max(deps.limit ?? 50, 1), 200)
+  // Não há janela fixa: candidatos são filtrados por estado no banco e cada
+  // tenant é processado em transação própria. Assim, operações terminais ou
+  // ambíguas antigas não impedem a descoberta de pendências de outros tenants.
   const candidates = await deps.adminDb.execute<{ tenant_id: string }>(sql`
     SELECT tenant_id
     FROM (
       SELECT tenant_id FROM tenant_consumption_reservation WHERE status = 'reserved'
       UNION
-      SELECT tenant_id FROM tenant_consumption_financial_op WHERE status IN ('reserved', 'released', 'failed')
+      SELECT r.tenant_id
+      FROM tenant_consumption_financial_op op
+      JOIN tenant_consumption_reservation r
+        ON r.tenant_id = op.tenant_id
+       AND r.reservation_id = op.reservation_id
+      WHERE (op.status = 'reserved' AND r.status IN ('reserved', 'confirmed', 'released', 'expired'))
+         OR (op.status = 'reserved' AND r.authorization_id <> op.authorization_id)
+         OR (op.status IN ('released', 'failed') AND r.status = 'confirmed')
+         OR (op.status = 'captured' AND r.status <> 'confirmed')
       UNION
       SELECT r.tenant_id
       FROM tenant_consumption_reservation r
       WHERE r.status = 'confirmed' AND r.bucket = 'overage'
         AND NOT EXISTS (
-          SELECT 1 FROM tenant_consumption_financial_op op WHERE op.reservation_id = r.reservation_id
+          SELECT 1 FROM tenant_consumption_financial_op op
+          WHERE op.reservation_id = r.reservation_id AND op.authorization_id = r.authorization_id
         )
       UNION
       SELECT tenant_id
@@ -46,7 +56,6 @@ export const consumptionReconciliationTick = async (deps: {
       ) duplicate_captures
     ) candidates
     ORDER BY tenant_id
-    LIMIT ${limit}
   `)
 
   const totals = { tenants: 0, confirmed: 0, expired: 0, captured: 0, released: 0, ambiguous: 0 }
