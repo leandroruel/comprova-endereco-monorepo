@@ -131,18 +131,51 @@ function Pagination({
   )
 }
 
+interface WalletDraft {
+  readonly operation: 'credit' | 'adjust'
+  readonly amount: string
+  readonly reason: string
+  readonly idempotencyKey: string
+  readonly error: string | null
+  readonly unresolved: boolean
+}
+
+const emptyDraft = (): WalletDraft => ({
+  operation: 'credit',
+  amount: '',
+  reason: '',
+  idempotencyKey: '',
+  error: null,
+  unresolved: false,
+})
+
 export function WalletSection({ tenantId }: { readonly tenantId: string }) {
   const queryClient = useQueryClient()
   const { add } = useAlerts()
   const [entriesOffset, setEntriesOffset] = useState(0)
   const [operationsOffset, setOperationsOffset] = useState(0)
-  const [editorOpen, setEditorOpen] = useState(false)
-  const [operation, setOperation] = useState<'credit' | 'adjust'>('credit')
-  const [amount, setAmount] = useState('')
-  const [reason, setReason] = useState('')
-  const [idempotencyKey, setIdempotencyKey] = useState('')
-  const [error, setError] = useState<string | null>(null)
-  const [unresolved, setUnresolved] = useState(false)
+  // O editor pertence ao tenant que o abriu: trocar de organização fecha o
+  // modal, mas preserva o rascunho (e a chave) de cada tenant.
+  const [editorTenant, setEditorTenant] = useState<string | null>(null)
+  const editorOpen = editorTenant === tenantId
+  const setEditorOpen = (open: boolean) => setEditorTenant(open ? tenantId : null)
+  // O rascunho é vinculado ao tenant que o originou: trocar de organização sem
+  // perder a chave da operação pendente impede creditar B com a chave de A e,
+  // ao voltar para A, permite repetir a MESMA operação em vez de duplicá-la.
+  const [drafts, setDrafts] = useState<Record<string, WalletDraft>>({})
+  const draft = drafts[tenantId] ?? emptyDraft()
+  const { operation, amount, reason, idempotencyKey, error, unresolved } = draft
+  const updateDraft = (patch: Partial<WalletDraft>) =>
+    setDrafts((current) => ({
+      ...current,
+      [tenantId]: { ...(current[tenantId] ?? emptyDraft()), ...patch },
+    }))
+  const setOperation = (value: 'credit' | 'adjust') => updateDraft({ operation: value })
+  const setAmount = (value: string) => updateDraft({ amount: value })
+  const setReason = (value: string) => updateDraft({ reason: value })
+  const setIdempotencyKey = (value: string) => updateDraft({ idempotencyKey: value })
+  const setError = (value: string | null) => updateDraft({ error: value })
+  const setUnresolved = (value: boolean) => updateDraft({ unresolved: value })
 
   const overviewQuery = useQuery({
     queryKey: ['admin-wallet', tenantId],
@@ -184,11 +217,7 @@ export function WalletSection({ tenantId }: { readonly tenantId: string }) {
     },
     onSuccess: () => {
       setEditorOpen(false)
-      setAmount('')
-      setReason('')
-      setIdempotencyKey('')
-      setError(null)
-      setUnresolved(false)
+      updateDraft({ amount: '', reason: '', idempotencyKey: '', error: null, unresolved: false })
       invalidate()
       add({
         variant: 'info',
@@ -197,9 +226,8 @@ export function WalletSection({ tenantId }: { readonly tenantId: string }) {
       })
     },
     onError: (cause: Error) => {
-      setError(cause.message)
+      updateDraft({ error: cause.message, unresolved: true })
       // Timeout/resposta desconhecida nunca gera outra chave automaticamente.
-      setUnresolved(true)
     },
   })
 
@@ -213,7 +241,7 @@ export function WalletSection({ tenantId }: { readonly tenantId: string }) {
         message: `${result.financialAmbiguous} divergência(s) financeira(s) sinalizada(s) para análise.`,
       })
     },
-    onError: (cause: Error) => setError(cause.message),
+    onError: (cause: Error) => updateDraft({ error: cause.message }),
   })
 
   const overview = overviewQuery.data

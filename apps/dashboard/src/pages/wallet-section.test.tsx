@@ -44,15 +44,24 @@ const entry = (index: number) => ({
   createdAt: '2026-12-01T00:00:00.000Z',
 })
 
-const renderWallet = () => {
+const TENANT_B = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+
+const renderWallet = async (tenantId: string = TENANT_ID) => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(
+  const tree = (id: string) => (
     <QueryClientProvider client={client}>
       <AppProviders>
-        <WalletSection tenantId={TENANT_ID} />
+        <WalletSection tenantId={id} />
       </AppProviders>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   )
+  const rendered = await render(tree(tenantId))
+  return {
+    ...rendered,
+    switchTenant: async (id: string) => {
+      await rendered.rerender(tree(id))
+    },
+  }
 }
 
 afterEach(() => {
@@ -125,5 +134,56 @@ describe('WalletSection', () => {
     expect(bodies).toHaveLength(2)
     expect(bodies[0]?.idempotencyKey).toBe(bodies[1]?.idempotencyKey)
     expect(bodies[0]).toMatchObject({ amountMicros: '10000000', currency: 'USD' })
+  })
+
+  it('troca de tenant sem reutilizar a chave de outra organização', async () => {
+    const requests: Array<{ path: string; body: Record<string, unknown> }> = []
+    let attempts = 0
+    mockFetch(async ({ method, path, body }) => {
+      if (path.endsWith('/wallet')) {
+        const tenantId = path.includes(TENANT_B) ? TENANT_B : TENANT_ID
+        return jsonResponse({ ...overview, tenantId })
+      }
+      if (path.includes('/wallet/entries')) return jsonResponse({ entries: [], limit: 25, offset: 0 })
+      if (path.includes('/wallet/operations')) return jsonResponse({ operations: [], limit: 25, offset: 0 })
+      if (method === 'POST' && path.endsWith('/wallet/credit')) {
+        attempts += 1
+        requests.push({ path, body: body as Record<string, unknown> })
+        if (attempts === 1) throw new TypeError('network timeout')
+        return jsonResponse({ status: 'replayed', entryId: '1', balance: {}, currency: 'USD' })
+      }
+      return undefined
+    })
+    const { switchTenant } = await renderWallet()
+
+    await page.getByRole('button', { name: 'Crédito ou ajuste' }).click()
+    await page.getByRole('textbox', { name: 'Valor (USD)' }).fill('10,00')
+    await page.getByRole('textbox', { name: 'Justificativa' }).fill('Crédito de teste com timeout')
+    await page.getByRole('button', { name: 'Confirmar lançamento' }).click()
+    await expect.element(page.getByRole('button', { name: 'Consultar operação original' })).toBeVisible()
+    const keyA = requests[0]?.body.idempotencyKey
+    expect(keyA).toBeTruthy()
+
+    // Tenant B nunca herda o rascunho nem a chave de A.
+    switchTenant(TENANT_B)
+    await page.getByRole('button', { name: 'Crédito ou ajuste' }).click()
+    await expect.element(page.getByRole('textbox', { name: 'Justificativa' })).toHaveValue('')
+    await page.getByRole('textbox', { name: 'Valor (USD)' }).fill('5,00')
+    await page.getByRole('textbox', { name: 'Justificativa' }).fill('Crédito do tenant B')
+    await page.getByRole('button', { name: 'Confirmar lançamento' }).click()
+    await expect.element(page.getByRole('button', { name: 'Crédito ou ajuste' })).toBeVisible()
+    expect(requests).toHaveLength(2)
+    expect(requests[1]?.path).toContain(TENANT_B)
+    expect(requests[1]?.body.idempotencyKey).not.toBe(keyA)
+
+    // Voltando para A, a operação pendente e a chave original continuam lá.
+    switchTenant(TENANT_ID)
+    await page.getByRole('button', { name: 'Crédito ou ajuste' }).click()
+    await expect.element(page.getByRole('button', { name: 'Consultar operação original' })).toBeVisible()
+    await page.getByRole('button', { name: 'Consultar operação original' }).click()
+    await page.getByRole('button', { name: 'Confirmar lançamento' }).click()
+    expect(requests).toHaveLength(3)
+    expect(requests[2]?.path).toContain(TENANT_ID)
+    expect(requests[2]?.body.idempotencyKey).toBe(keyA)
   })
 })
