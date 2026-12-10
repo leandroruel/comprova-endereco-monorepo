@@ -138,6 +138,8 @@ interface WalletDraft {
   readonly idempotencyKey: string
   readonly error: string | null
   readonly unresolved: boolean
+  /** Corpo exato da última submissão: permite repetir a MESMA operação. */
+  readonly submission?: WalletSubmission
 }
 
 interface WalletSubmission {
@@ -184,7 +186,6 @@ export function WalletSection({ tenantId }: { readonly tenantId: string }) {
   const setReason = (value: string) => updateDraft({ reason: value })
   const setIdempotencyKey = (value: string) => updateDraft({ idempotencyKey: value })
   const setError = (value: string | null) => updateDraft({ error: value })
-  const setUnresolved = (value: boolean) => updateDraft({ unresolved: value })
 
   const overviewQuery = useQuery({
     queryKey: ['admin-wallet', tenantId],
@@ -210,6 +211,11 @@ export function WalletSection({ tenantId }: { readonly tenantId: string }) {
   // Callbacks da mutation usam o tenant/chave SUBMETIDOS, não os do render
   // atual: trocar de organização durante uma requisição pendente não pode
   // limpar nem marcar o rascunho de outro tenant.
+  const submit = (submitted: WalletSubmission) => {
+    updateDraft({ submission: submitted })
+    mutation.mutate(submitted)
+  }
+
   const patchSubmittedDraft = (submitted: WalletSubmission, patch: Partial<WalletDraft>) =>
     setDrafts((current) => {
       const existing = current[submitted.tenantId]
@@ -232,6 +238,7 @@ export function WalletSection({ tenantId }: { readonly tenantId: string }) {
         idempotencyKey: '',
         error: null,
         unresolved: false,
+        submission: undefined,
       })
       setEditorTenant((current) => (current === submitted.tenantId ? null : current))
       invalidate(submitted.tenantId)
@@ -443,7 +450,7 @@ export function WalletSection({ tenantId }: { readonly tenantId: string }) {
                     setError('Consulte a moeda da wallet antes de ajustar.')
                     return
                   }
-                  mutation.mutate({
+                  submit({
                     tenantId,
                     operation,
                     amountMicros: parsed,
@@ -495,8 +502,12 @@ export function WalletSection({ tenantId }: { readonly tenantId: string }) {
                       leadingIcon={RiRefreshLine}
                       onClick={() => {
                         invalidate(tenantId)
-                        setUnresolved(false)
-                        setError(null)
+                        // Repete a MESMA operação (mesma chave e corpo original):
+                        // o servidor responde `replayed` se ela já foi aplicada,
+                        // então o resultado fica conhecido em vez de apenas
+                        // limpar o aviso. Edições posteriores no formulário não
+                        // alteram a operação que está sendo confirmada.
+                        if (draft.submission) submit(draft.submission)
                       }}
                     >
                       Consultar operação original

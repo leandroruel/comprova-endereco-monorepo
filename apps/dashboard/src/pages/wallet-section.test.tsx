@@ -127,13 +127,15 @@ describe('WalletSection', () => {
     await page.getByRole('textbox', { name: 'Justificativa' }).fill('Crédito de teste com timeout')
     await page.getByRole('button', { name: 'Confirmar lançamento' }).click()
     await expect.element(page.getByRole('button', { name: 'Consultar operação original' })).toBeVisible()
+    // Mesmo editando o formulário, a confirmação repete o corpo ORIGINAL.
+    await page.getByRole('textbox', { name: 'Valor (USD)' }).fill('20,00')
     await page.getByRole('button', { name: 'Consultar operação original' }).click()
-    await page.getByRole('button', { name: 'Confirmar lançamento' }).click()
 
     await expect.element(page.getByRole('button', { name: 'Crédito ou ajuste' })).toBeVisible()
     expect(bodies).toHaveLength(2)
     expect(bodies[0]?.idempotencyKey).toBe(bodies[1]?.idempotencyKey)
     expect(bodies[0]).toMatchObject({ amountMicros: '10000000', currency: 'USD' })
+    expect(bodies[1]).toMatchObject({ amountMicros: '10000000', currency: 'USD' })
   })
 
   it('troca de tenant sem reutilizar a chave de outra organização', async () => {
@@ -181,7 +183,6 @@ describe('WalletSection', () => {
     await page.getByRole('button', { name: 'Crédito ou ajuste' }).click()
     await expect.element(page.getByRole('button', { name: 'Consultar operação original' })).toBeVisible()
     await page.getByRole('button', { name: 'Consultar operação original' }).click()
-    await page.getByRole('button', { name: 'Confirmar lançamento' }).click()
     expect(requests).toHaveLength(3)
     expect(requests[2]?.path).toContain(TENANT_ID)
     expect(requests[2]?.body.idempotencyKey).toBe(keyA)
