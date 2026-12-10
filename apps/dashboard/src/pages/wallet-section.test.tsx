@@ -186,4 +186,47 @@ describe('WalletSection', () => {
     expect(requests[2]?.path).toContain(TENANT_ID)
     expect(requests[2]?.body.idempotencyKey).toBe(keyA)
   })
+
+  it('conclusão da mutation vale para o tenant submetido, não para o aberto', async () => {
+    let finishCredit!: (response: Response) => void
+    const pendingCredit = new Promise<Response>((resolve) => {
+      finishCredit = resolve
+    })
+    mockFetch(async ({ method, path }) => {
+      if (path.endsWith('/wallet')) {
+        const tenantId = path.includes(TENANT_B) ? TENANT_B : TENANT_ID
+        return jsonResponse({ ...overview, tenantId })
+      }
+      if (path.includes('/wallet/entries')) return jsonResponse({ entries: [], limit: 25, offset: 0 })
+      if (path.includes('/wallet/operations')) return jsonResponse({ operations: [], limit: 25, offset: 0 })
+      if (method === 'POST' && path.endsWith('/wallet/credit')) return pendingCredit
+      return undefined
+    })
+    const { switchTenant } = await renderWallet()
+
+    await page.getByRole('button', { name: 'Crédito ou ajuste' }).click()
+    await page.getByRole('textbox', { name: 'Valor (USD)' }).fill('10,00')
+    await page.getByRole('textbox', { name: 'Justificativa' }).fill('Crédito do tenant A em voo')
+    await page.getByRole('button', { name: 'Confirmar lançamento' }).click()
+
+    // Troca de tenant com a requisição de A ainda pendente.
+    switchTenant(TENANT_B)
+    await page.getByRole('button', { name: 'Crédito ou ajuste' }).click()
+    await page.getByRole('textbox', { name: 'Valor (USD)' }).fill('5,00')
+    await page.getByRole('textbox', { name: 'Justificativa' }).fill('Rascunho do tenant B')
+
+    finishCredit(jsonResponse({ status: 'adjusted', entryId: '1', balance: {}, currency: 'USD' }))
+
+    // O sucesso de A não fecha o editor de B nem apaga o rascunho de B.
+    await expect
+      .element(page.getByRole('textbox', { name: 'Justificativa' }))
+      .toHaveValue('Rascunho do tenant B')
+    await expect.element(page.getByRole('textbox', { name: 'Valor (USD)' })).toHaveValue('5,00')
+
+    // Em A, a operação concluída foi limpa: nova operação começa do zero.
+    switchTenant(TENANT_ID)
+    await page.getByRole('button', { name: 'Crédito ou ajuste' }).click()
+    await expect.element(page.getByRole('textbox', { name: 'Justificativa' })).toHaveValue('')
+    await expect.element(page.getByRole('textbox', { name: 'Valor (USD)' })).toHaveValue('')
+  })
 })

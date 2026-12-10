@@ -140,6 +140,15 @@ interface WalletDraft {
   readonly unresolved: boolean
 }
 
+interface WalletSubmission {
+  readonly tenantId: string
+  readonly operation: 'credit' | 'adjust'
+  readonly amountMicros: string
+  readonly currency: string
+  readonly reason: string
+  readonly idempotencyKey: string
+}
+
 const emptyDraft = (): WalletDraft => ({
   operation: 'credit',
   amount: '',
@@ -192,49 +201,56 @@ export function WalletSection({ tenantId }: { readonly tenantId: string }) {
     placeholderData: keepPreviousData,
   })
 
-  const invalidate = () => {
-    void queryClient.invalidateQueries({ queryKey: ['admin-wallet', tenantId] })
-    void queryClient.invalidateQueries({ queryKey: ['admin-wallet-entries', tenantId] })
-    void queryClient.invalidateQueries({ queryKey: ['admin-wallet-operations', tenantId] })
+  const invalidate = (targetTenantId: string) => {
+    void queryClient.invalidateQueries({ queryKey: ['admin-wallet', targetTenantId] })
+    void queryClient.invalidateQueries({ queryKey: ['admin-wallet-entries', targetTenantId] })
+    void queryClient.invalidateQueries({ queryKey: ['admin-wallet-operations', targetTenantId] })
   }
 
+  // Callbacks da mutation usam o tenant/chave SUBMETIDOS, não os do render
+  // atual: trocar de organização durante uma requisição pendente não pode
+  // limpar nem marcar o rascunho de outro tenant.
+  const patchSubmittedDraft = (submitted: WalletSubmission, patch: Partial<WalletDraft>) =>
+    setDrafts((current) => {
+      const existing = current[submitted.tenantId]
+      if (!existing || existing.idempotencyKey !== submitted.idempotencyKey) return current
+      return { ...current, [submitted.tenantId]: { ...existing, ...patch } }
+    })
+
   const mutation = useMutation({
-    mutationFn: async () => {
-      const amountMicros = parseMoneyMicros(amount)
-      if (amountMicros === null) throw new Error('Informe um valor válido com até 6 casas decimais.')
-      if (operation === 'credit' && amountMicros.startsWith('-'))
-        throw new Error('O crédito deve ser positivo.')
-      if (reason.trim().length < 10)
-        throw new Error('Informe uma justificativa com pelo menos 10 caracteres.')
-      if (!idempotencyKey) throw new Error('Reabra o formulário para gerar uma chave de idempotência.')
-      if (!overviewQuery.data?.currency) throw new Error('Consulte a moeda da wallet antes de ajustar.')
-      return mutateAdminWallet(tenantId, operation, {
-        amountMicros,
-        currency: overviewQuery.data.currency,
-        reason: reason.trim(),
-        idempotencyKey,
+    mutationFn: async (submitted: WalletSubmission) =>
+      mutateAdminWallet(submitted.tenantId, submitted.operation, {
+        amountMicros: submitted.amountMicros,
+        currency: submitted.currency,
+        reason: submitted.reason,
+        idempotencyKey: submitted.idempotencyKey,
+      }),
+    onSuccess: (_result, submitted) => {
+      patchSubmittedDraft(submitted, {
+        amount: '',
+        reason: '',
+        idempotencyKey: '',
+        error: null,
+        unresolved: false,
       })
-    },
-    onSuccess: () => {
-      setEditorOpen(false)
-      updateDraft({ amount: '', reason: '', idempotencyKey: '', error: null, unresolved: false })
-      invalidate()
+      setEditorTenant((current) => (current === submitted.tenantId ? null : current))
+      invalidate(submitted.tenantId)
       add({
         variant: 'info',
         title: 'Wallet atualizada',
         message: 'O lançamento e a auditoria foram registrados.',
       })
     },
-    onError: (cause: Error) => {
-      updateDraft({ error: cause.message, unresolved: true })
+    onError: (cause: Error, submitted) => {
       // Timeout/resposta desconhecida nunca gera outra chave automaticamente.
+      patchSubmittedDraft(submitted, { error: cause.message, unresolved: true })
     },
   })
 
   const reconcileMutation = useMutation({
     mutationFn: () => reconcileAdminWallet(tenantId),
     onSuccess: (result) => {
-      invalidate()
+      invalidate(tenantId)
       add({
         variant: 'info',
         title: 'Reconciliação concluída',
@@ -418,7 +434,23 @@ export function WalletSection({ tenantId }: { readonly tenantId: string }) {
                     setError('Informe uma justificativa com pelo menos 10 caracteres.')
                     return
                   }
-                  mutation.mutate()
+                  if (!idempotencyKey) {
+                    setError('Reabra o formulário para gerar uma chave de idempotência.')
+                    return
+                  }
+                  const walletCurrency = overviewQuery.data?.currency
+                  if (!walletCurrency) {
+                    setError('Consulte a moeda da wallet antes de ajustar.')
+                    return
+                  }
+                  mutation.mutate({
+                    tenantId,
+                    operation,
+                    amountMicros: parsed,
+                    currency: walletCurrency,
+                    reason: reason.trim(),
+                    idempotencyKey,
+                  })
                 }}
               >
                 <Select
