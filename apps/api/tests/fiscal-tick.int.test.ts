@@ -296,6 +296,7 @@ const runTick = async (
     logger,
     reassess: async (tenantId, validationId) => {
       reassessCalls.push({ tenantId, validationId })
+      return { status: 'completed' }
     },
     now: FIXED_NOW,
     ...override,
@@ -346,7 +347,7 @@ describe('fiscal verification tick — vertical slice', () => {
       logger,
       reassess: async (tenantId, id) => {
         reassessCalls.push({ tenantId, validationId: id })
-        await deepEnrich(
+        return deepEnrich(
           {
             db: adminPool.db,
             t1Checkers: [],
@@ -494,6 +495,27 @@ describe('fiscal verification tick — vertical slice', () => {
     expect(await reassessmentOf(validationId)).toBe('completed')
   })
 
+  it('reavaliação substituída permanece pendente e registra backoff', async () => {
+    const validationId = await uploadedAndVerified(tenantA, keyA)
+
+    const superseded = await runTick({
+      reassess: async () => ({ status: 'superseded' }),
+    })
+    expect(superseded.processed).toBe(1)
+    // A evidência foi materializada, mas a avaliação não foi aplicada: o
+    // cliente não pode ver a reavaliação como concluída com o veredito antigo.
+    expect(await reassessmentOf(validationId)).toBe('pending')
+    const attempts = await adminPool.db
+      .select({ lastErrorCode: t.evidenceVerificationAttempt.lastErrorCode })
+      .from(t.evidenceVerificationAttempt)
+      .where(eq(t.evidenceVerificationAttempt.tenantId, tenantA))
+    expect(attempts.map((row) => row.lastErrorCode)).toContain('REASSESSMENT_SUPERSEDED')
+
+    // Com backoff registrado, o próximo tick imediato não reprocessa.
+    const immediate = await runTick()
+    expect(immediate.processed).toBe(0)
+  })
+
   it('expõe a consulta fiscal no GET sem PII nem metadados de auditoria', async () => {
     const validationId = await uploadedAndVerified(tenantA, keyA)
     await runTick()
@@ -589,7 +611,7 @@ describe('fiscal verification tick — vertical slice', () => {
       logger,
       reassess: async (tenantId, id) => {
         if (id === validationId) progressDuringReassessment.push(await getProgress(id, keyA))
-        await deepEnrich(
+        return deepEnrich(
           {
             db: adminPool.db,
             t1Checkers: [],

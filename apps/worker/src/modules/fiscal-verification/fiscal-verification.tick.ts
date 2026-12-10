@@ -64,7 +64,7 @@ export interface FiscalVerificationTickDeps {
    * Reavalia o claim depois da materialização fiscal (deep path). Recebe o
    * pool do app/RLS do caller — nunca o pool admin.
    */
-  readonly reassess: (tenantId: string, validationId: string) => Promise<unknown>
+  readonly reassess: (tenantId: string, validationId: string) => Promise<{ readonly status: string }>
   readonly batchSize?: number
   readonly now?: () => Date
 }
@@ -266,7 +266,15 @@ export const verifyFiscalTick = async (deps: FiscalVerificationTickDeps): Promis
 
       // A evidência fiscal só entra no assessment quando o deep path roda
       // DEPOIS da materialização. A reavaliação é o último passo do fluxo.
-      await deps.reassess(candidate.tenantId, candidate.validationId)
+      const reassessment = await deps.reassess(candidate.tenantId, candidate.validationId)
+      if (reassessment.status === 'superseded') {
+        // A admissão foi negada e outra execução já concluiu a validação: a
+        // evidência materializada NÃO foi avaliada. Marcar `completed` aqui
+        // mostraria o veredito antigo como se fosse novo e impediria o retry.
+        await recordVerificationAttempt(deps.db, candidate, 'REASSESSMENT_SUPERSEDED')
+        await setFiscalReassessment(deps, candidate, 'pending')
+        continue
+      }
       // Só agora o resultado reflete a consulta fiscal: o cliente pode parar
       // de acompanhar sem ler o veredito anterior.
       await setFiscalReassessment(deps, candidate, 'completed')
