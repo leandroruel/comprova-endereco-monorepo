@@ -494,7 +494,7 @@ export function WalletSection({ tenantId }: { readonly tenantId: string }) {
                       variant="secondary"
                       leadingIcon={RiRefreshLine}
                       onClick={() => {
-                        invalidate()
+                        invalidate(tenantId)
                         setUnresolved(false)
                         setError(null)
                       }}
