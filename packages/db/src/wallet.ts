@@ -1,11 +1,25 @@
 import { sql } from 'drizzle-orm'
 import type { DbTx } from './client.js'
 
+export type WalletMicros = number | bigint
+
+const requireMicros = (value: WalletMicros, allowZero = false): bigint => {
+  const parsed = BigInt(value)
+  if ((!allowZero && parsed <= 0n) || (allowZero && parsed < 0n)) {
+    throw new Error('amountMicros must be positive')
+  }
+  return parsed
+}
+
+const micros = (value: number | string | bigint | null): bigint => BigInt(value ?? 0)
+const jsonMetadata = (metadata: Record<string, unknown>): string =>
+  JSON.stringify(metadata, (_key, value: unknown) => (typeof value === 'bigint' ? value.toString() : value))
+
 /** Resultado de uma operação de débito na wallet. */
 export interface WalletDebitResult {
-  readonly entryId: number
-  readonly availableBalanceMicros: number
-  readonly reservedBalanceMicros: number
+  readonly entryId: bigint
+  readonly availableBalanceMicros: bigint
+  readonly reservedBalanceMicros: bigint
 }
 
 /**
@@ -24,9 +38,9 @@ export type WalletDebitOutcome =
 
 /** Resultado de uma operação de crédito na wallet. */
 export interface WalletCreditResult {
-  readonly entryId: number
-  readonly availableBalanceMicros: number
-  readonly reservedBalanceMicros: number
+  readonly entryId: bigint
+  readonly availableBalanceMicros: bigint
+  readonly reservedBalanceMicros: bigint
 }
 
 /**
@@ -46,19 +60,17 @@ export interface WalletCreditResult {
  */
 export const debitWalletForValidation = async (
   tx: DbTx,
-  amountMicros: number,
+  amountMicros: WalletMicros,
   validationId: string,
   idempotencyKey: string,
 ): Promise<WalletDebitOutcome> => {
-  if (amountMicros <= 0) {
-    throw new Error('amountMicros must be positive')
-  }
+  const amount = requireMicros(amountMicros)
 
   const rows = await tx.execute(sql`
     SELECT *
     FROM wallet_debit(
       app_tenant_id(),
-      ${amountMicros}::bigint,
+      ${amount}::bigint,
       'validation'::text,
       ${validationId}::uuid,
       'system'::text,
@@ -89,9 +101,9 @@ export const debitWalletForValidation = async (
       // Replay inclui os saldos atuais
       return {
         status: 'replayed',
-        entryId: 0, // não aplicável para replay
-        availableBalanceMicros: Number(row.available_balance_micros ?? 0),
-        reservedBalanceMicros: Number(row.reserved_balance_micros ?? 0),
+        entryId: 0n, // não aplicável para replay
+        availableBalanceMicros: micros(row.available_balance_micros),
+        reservedBalanceMicros: micros(row.reserved_balance_micros),
       }
     }
     if (row.status === 'skipped') {
@@ -103,9 +115,9 @@ export const debitWalletForValidation = async (
   // Debitado com sucesso
   return {
     status: 'debited',
-    entryId: Number(row.entry_id),
-    availableBalanceMicros: Number(row.available_balance_micros),
-    reservedBalanceMicros: Number(row.reserved_balance_micros),
+    entryId: micros(row.entry_id),
+    availableBalanceMicros: micros(row.available_balance_micros),
+    reservedBalanceMicros: micros(row.reserved_balance_micros),
   }
 }
 
@@ -123,28 +135,28 @@ export const debitWalletForValidation = async (
  */
 export const creditWallet = async (
   tx: DbTx,
-  amountMicros: number,
+  amountMicros: WalletMicros,
   referenceType: string,
   referenceId: string,
   actor: string,
   reason: string,
   idempotencyKey: string,
+  currency = 'BRL',
 ): Promise<WalletCreditResult | null> => {
-  if (amountMicros <= 0) {
-    throw new Error('amountMicros must be positive')
-  }
+  const amount = requireMicros(amountMicros)
 
   const rows = await tx.execute(sql`
     SELECT *
     FROM wallet_credit(
       app_tenant_id(),
-      ${amountMicros}::bigint,
+      ${amount}::bigint,
       ${referenceType}::text,
       ${referenceId}::uuid,
       ${actor}::text,
       ${reason}::text,
       ${idempotencyKey}::text,
-      '{}'::jsonb
+      '{}'::jsonb,
+      ${currency}::text
     )
   `)
 
@@ -156,9 +168,9 @@ export const creditWallet = async (
   }
 
   return {
-    entryId: Number(row.entry_id),
-    availableBalanceMicros: Number(row.available_balance_micros),
-    reservedBalanceMicros: Number(row.reserved_balance_micros),
+    entryId: micros(row.entry_id),
+    availableBalanceMicros: micros(row.available_balance_micros),
+    reservedBalanceMicros: micros(row.reserved_balance_micros),
   }
 }
 
@@ -170,14 +182,16 @@ export type ConsumptionWalletSkipReason =
   | 'not_reserved'
   | 'amount_mismatch'
   | 'insufficient_reserved'
+  | 'currency_mismatch'
+  | 'idempotency_mismatch'
 
 /** Resultado de uma operação financeira de reserva de consumo. */
 export type ConsumptionWalletOutcome =
   | {
       readonly status: 'reserved' | 'captured' | 'released' | 'replayed'
-      readonly entryId: number | null
-      readonly availableBalanceMicros: number
-      readonly reservedBalanceMicros: number
+      readonly entryId: bigint | null
+      readonly availableBalanceMicros: bigint
+      readonly reservedBalanceMicros: bigint
     }
   | { readonly status: 'skipped'; readonly reason: ConsumptionWalletSkipReason }
 
@@ -196,28 +210,29 @@ const callConsumptionWallet = async (
   tx: DbTx,
   fn: ConsumptionWalletFunction,
   params: {
-    readonly amountMicros: number
-    readonly reservationId: string
+    readonly amountMicros: WalletMicros
+    readonly walletReferenceId: string
+    readonly currency: string
     readonly actor: string
     readonly reason: string
     readonly idempotencyKey: string
     readonly metadata?: Record<string, unknown>
   },
 ): Promise<ConsumptionWalletOutcome> => {
-  if (!Number.isSafeInteger(params.amountMicros) || params.amountMicros <= 0) {
-    throw new Error('amountMicros must be a positive safe integer')
-  }
+  const amount = requireMicros(params.amountMicros)
+  if (!/^[A-Z]{3}$/.test(params.currency)) throw new Error('currency must be an ISO 4217 uppercase code')
 
   const rows = await tx.execute(sql`
     SELECT *
     FROM ${sql.raw(fn)}(
       app_tenant_id(),
-      ${params.amountMicros}::bigint,
-      ${params.reservationId}::uuid,
+      ${amount}::bigint,
+      ${params.walletReferenceId}::uuid,
       ${params.actor}::text,
       ${params.reason}::text,
       ${params.idempotencyKey}::text,
-      ${JSON.stringify(params.metadata ?? {})}::jsonb
+      ${jsonMetadata(params.metadata ?? {})}::jsonb,
+      ${params.currency}::text
     )
   `)
 
@@ -250,9 +265,9 @@ const callConsumptionWallet = async (
 
   return {
     status: row.status,
-    entryId: row.entry_id === null ? null : Number(row.entry_id),
-    availableBalanceMicros: Number(row.available_balance_micros ?? 0),
-    reservedBalanceMicros: Number(row.reserved_balance_micros ?? 0),
+    entryId: row.entry_id === null ? null : micros(row.entry_id),
+    availableBalanceMicros: micros(row.available_balance_micros),
+    reservedBalanceMicros: micros(row.reserved_balance_micros),
   }
 }
 
@@ -260,8 +275,9 @@ const callConsumptionWallet = async (
 export const reserveConsumptionWallet = async (
   tx: DbTx,
   params: {
-    readonly amountMicros: number
-    readonly reservationId: string
+    readonly amountMicros: WalletMicros
+    readonly walletReferenceId: string
+    readonly currency: string
     readonly idempotencyKey: string
     readonly reason: string
     readonly metadata?: Record<string, unknown>
@@ -273,8 +289,9 @@ export const reserveConsumptionWallet = async (
 export const captureConsumptionWallet = async (
   tx: DbTx,
   params: {
-    readonly amountMicros: number
-    readonly reservationId: string
+    readonly amountMicros: WalletMicros
+    readonly walletReferenceId: string
+    readonly currency: string
     readonly idempotencyKey: string
     readonly reason: string
     readonly metadata?: Record<string, unknown>
@@ -286,8 +303,9 @@ export const captureConsumptionWallet = async (
 export const releaseConsumptionWallet = async (
   tx: DbTx,
   params: {
-    readonly amountMicros: number
-    readonly reservationId: string
+    readonly amountMicros: WalletMicros
+    readonly walletReferenceId: string
+    readonly currency: string
     readonly idempotencyKey: string
     readonly reason: string
     readonly metadata?: Record<string, unknown>
@@ -298,13 +316,13 @@ export const releaseConsumptionWallet = async (
 export type WalletAdminAdjustOutcome =
   | {
       readonly status: 'adjusted' | 'replayed'
-      readonly entryId: number
-      readonly availableBalanceMicros: number
-      readonly reservedBalanceMicros: number
+      readonly entryId: bigint
+      readonly availableBalanceMicros: bigint
+      readonly reservedBalanceMicros: bigint
     }
   | {
       readonly status: 'skipped'
-      readonly reason: 'no_wallet' | 'insufficient_balance' | 'idempotency_mismatch'
+      readonly reason: 'no_wallet' | 'insufficient_balance' | 'idempotency_mismatch' | 'currency_mismatch'
     }
 
 /**
@@ -314,28 +332,30 @@ export type WalletAdminAdjustOutcome =
 export const adjustWallet = async (
   tx: DbTx,
   params: {
-    readonly amountMicros: number
+    readonly amountMicros: WalletMicros
     readonly referenceId: string
+    readonly currency: string
     readonly actor: string
     readonly reason: string
     readonly idempotencyKey: string
     readonly metadata?: Record<string, unknown>
   },
 ): Promise<WalletAdminAdjustOutcome> => {
-  if (!Number.isSafeInteger(params.amountMicros) || params.amountMicros === 0) {
-    throw new Error('amountMicros must be a non-zero safe integer')
-  }
+  const amount = BigInt(params.amountMicros)
+  if (amount === 0n) throw new Error('amountMicros must be non-zero')
+  if (!/^[A-Z]{3}$/.test(params.currency)) throw new Error('currency must be an ISO 4217 uppercase code')
 
   const rows = await tx.execute(sql`
     SELECT *
     FROM wallet_admin_adjust(
       app_tenant_id(),
-      ${params.amountMicros}::bigint,
+      ${amount}::bigint,
       ${params.referenceId}::uuid,
       ${params.actor}::text,
       ${params.reason}::text,
       ${params.idempotencyKey}::text,
-      ${JSON.stringify(params.metadata ?? {})}::jsonb
+      ${jsonMetadata(params.metadata ?? {})}::jsonb,
+      ${params.currency}::text
     )
   `)
   const row = rows[0] as
@@ -351,7 +371,8 @@ export const adjustWallet = async (
   if (row.status === 'skipped') {
     return {
       status: 'skipped',
-      reason: row.reason as 'no_wallet' | 'insufficient_balance' | 'idempotency_mismatch',
+      reason: row.reason as
+        'no_wallet' | 'insufficient_balance' | 'idempotency_mismatch' | 'currency_mismatch',
     }
   }
   if (row.status !== 'adjusted' && row.status !== 'replayed') {
@@ -359,19 +380,20 @@ export const adjustWallet = async (
   }
   return {
     status: row.status,
-    entryId: Number(row.entry_id),
-    availableBalanceMicros: Number(row.available_balance_micros),
-    reservedBalanceMicros: Number(row.reserved_balance_micros),
+    entryId: micros(row.entry_id),
+    availableBalanceMicros: micros(row.available_balance_micros),
+    reservedBalanceMicros: micros(row.reserved_balance_micros),
   }
 }
 
 /** Entrada de ledger financeiro pronta para apresentação. */
 export interface WalletLedgerEntry {
-  readonly entryId: number
+  readonly entryId: bigint
   readonly entryType: 'credit' | 'debit' | 'reservation' | 'release' | 'adjustment'
-  readonly amountMicros: number
-  readonly balanceAfterMicros: number
-  readonly reservedAfterMicros: number
+  readonly amountMicros: bigint
+  readonly balanceAfterMicros: bigint
+  readonly reservedAfterMicros: bigint
+  readonly currency: string
   readonly referenceType: string | null
   readonly referenceId: string | null
   readonly idempotencyKey: string | null
@@ -400,7 +422,7 @@ export const listWalletLedger = async (
 
   const rows = await tx.execute(sql`
     SELECT entry_id, entry_type, amount_micros, balance_after_micros, reserved_after_micros,
-           reference_type, reference_id, idempotency_key, actor, reason, metadata, created_at
+           currency, reference_type, reference_id, idempotency_key, actor, reason, metadata, created_at
     FROM wallet_ledger
     WHERE tenant_id = app_tenant_id()
       AND (${entryType}::text IS NULL OR entry_type = ${entryType}::text)
@@ -416,6 +438,7 @@ export const listWalletLedger = async (
       amount_micros: number | string
       balance_after_micros: number | string
       reserved_after_micros: number | string
+      currency: string
       reference_type: string | null
       reference_id: string | null
       idempotency_key: string | null
@@ -425,11 +448,12 @@ export const listWalletLedger = async (
       created_at: Date
     }
     return {
-      entryId: Number(row.entry_id),
+      entryId: micros(row.entry_id),
       entryType: row.entry_type,
-      amountMicros: Number(row.amount_micros),
-      balanceAfterMicros: Number(row.balance_after_micros),
-      reservedAfterMicros: Number(row.reserved_after_micros),
+      amountMicros: micros(row.amount_micros),
+      balanceAfterMicros: micros(row.balance_after_micros),
+      reservedAfterMicros: micros(row.reserved_after_micros),
+      currency: row.currency,
       referenceType: row.reference_type,
       referenceId: row.reference_id,
       idempotencyKey: row.idempotency_key,
@@ -445,16 +469,17 @@ export const listWalletLedger = async (
  * Obtém o saldo atual da wallet do tenant.
  */
 export interface WalletBalance {
-  readonly availableBalanceMicros: number
-  readonly reservedBalanceMicros: number
-  readonly totalBalanceMicros: number
+  readonly availableBalanceMicros: bigint
+  readonly reservedBalanceMicros: bigint
+  readonly totalBalanceMicros: bigint
+  readonly currency: string
   readonly version: number
   readonly updatedAt: Date
 }
 
 export const getWalletBalance = async (tx: DbTx): Promise<WalletBalance | null> => {
   const rows = await tx.execute(sql`
-    SELECT available_balance, reserved_balance, (available_balance + reserved_balance) AS total_balance, version, updated_at
+    SELECT available_balance, reserved_balance, (available_balance + reserved_balance) AS total_balance, currency, version, updated_at
     FROM wallet_balance
     WHERE tenant_id = app_tenant_id()
     LIMIT 1
@@ -464,7 +489,8 @@ export const getWalletBalance = async (tx: DbTx): Promise<WalletBalance | null> 
     | {
         available_balance: number
         reserved_balance: number
-        total_balance: number
+        total_balance: number | string
+        currency: string
         version: number
         updated_at: Date
       }
@@ -473,9 +499,10 @@ export const getWalletBalance = async (tx: DbTx): Promise<WalletBalance | null> 
   if (!row) return null
 
   return {
-    availableBalanceMicros: Number(row.available_balance),
-    reservedBalanceMicros: Number(row.reserved_balance),
-    totalBalanceMicros: Number(row.total_balance),
+    availableBalanceMicros: micros(row.available_balance),
+    reservedBalanceMicros: micros(row.reserved_balance),
+    totalBalanceMicros: micros(row.total_balance),
+    currency: row.currency,
     version: Number(row.version),
     updatedAt: row.updated_at,
   }

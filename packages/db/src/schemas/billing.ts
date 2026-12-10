@@ -408,6 +408,11 @@ export const tenantConsumptionReservation = pgTable(
       .default('reserved')
       .$type<'reserved' | 'confirmed' | 'released' | 'expired' | 'ambiguous'>(),
     usageEventId: uuid('usage_event_id'),
+    /** Autorização lógica atual; uma reabertura cria outra, preservando o histórico. */
+    authorizationId: uuid('authorization_id').notNull().defaultRandom(),
+    /** Owner/fencing da tentativa que pode confirmar ou liberar esta autorização. */
+    attemptId: uuid('attempt_id'),
+    attemptExpiresAt: timestamp('attempt_expires_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
     confirmedAt: timestamp('confirmed_at', { withTimezone: true }),
@@ -462,10 +467,14 @@ export const tenantConsumptionFinancialOp = pgTable(
       .references(() => tenantConsumptionReservation.reservationId, { onDelete: 'cascade' }),
     validationId: uuid('validation_id').notNull(),
     billingPeriodId: uuid('billing_period_id').notNull(),
+    /** Autorização à qual esta operação pertence; operações antigas são imutáveis. */
+    authorizationId: uuid('authorization_id').notNull(),
+    /** Referência da wallet/ledger única por autorização (nunca compartilhada). */
+    walletReferenceId: uuid('wallet_reference_id').notNull(),
     bucket: text('bucket').notNull().default('overage').$type<'overage'>(),
     units: integer('units').notNull(),
-    unitPriceMicros: bigint('unit_price_micros', { mode: 'number' }).notNull(),
-    amountMicros: bigint('amount_micros', { mode: 'number' }).notNull(),
+    unitPriceMicros: bigint('unit_price_micros', { mode: 'bigint' }).notNull(),
+    amountMicros: bigint('amount_micros', { mode: 'bigint' }).notNull(),
     currency: text('currency').notNull(),
     status: text('status')
       .notNull()
@@ -476,9 +485,9 @@ export const tenantConsumptionFinancialOp = pgTable(
     releaseIdempotencyKey: text('release_idempotency_key'),
     reserveAttempts: integer('reserve_attempts').notNull().default(0),
     releaseAttempts: integer('release_attempts').notNull().default(0),
-    reserveLedgerEntryId: bigint('reserve_ledger_entry_id', { mode: 'number' }),
-    captureLedgerEntryId: bigint('capture_ledger_entry_id', { mode: 'number' }),
-    releaseLedgerEntryId: bigint('release_ledger_entry_id', { mode: 'number' }),
+    reserveLedgerEntryId: bigint('reserve_ledger_entry_id', { mode: 'bigint' }),
+    captureLedgerEntryId: bigint('capture_ledger_entry_id', { mode: 'bigint' }),
+    releaseLedgerEntryId: bigint('release_ledger_entry_id', { mode: 'bigint' }),
     usageEventId: uuid('usage_event_id'),
     failureReason: text('failure_reason'),
     metadata: jsonb('metadata').$type<Record<string, unknown>>().notNull().default({}),
@@ -488,7 +497,12 @@ export const tenantConsumptionFinancialOp = pgTable(
     releasedAt: timestamp('released_at', { withTimezone: true }),
   },
   (t) => [
-    unique('uq_tenant_consumption_financial_op_reservation').on(t.tenantId, t.reservationId),
+    unique('uq_tenant_consumption_financial_op_authorization').on(
+      t.tenantId,
+      t.reservationId,
+      t.authorizationId,
+    ),
+    unique('uq_tenant_consumption_financial_op_wallet_reference').on(t.tenantId, t.walletReferenceId),
     index('idx_tenant_consumption_financial_op_tenant_status').on(t.tenantId, t.status),
     index('idx_tenant_consumption_financial_op_tenant_created').on(t.tenantId, t.createdAt),
     check('ck_tenant_consumption_financial_op_bucket', sql`bucket = 'overage'`),
