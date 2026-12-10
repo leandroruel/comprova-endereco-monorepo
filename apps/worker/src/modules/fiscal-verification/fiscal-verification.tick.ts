@@ -4,7 +4,7 @@ import {
   type FiscalLookupInput,
   type FiscalReference,
 } from '@comprova/core'
-import { eq, sql, withTenant, type Db } from '@comprova/db'
+import { and, eq, sql, withTenant, type Db } from '@comprova/db'
 import * as t from '@comprova/db'
 import type { Logger } from '@comprova/observability'
 import {
@@ -271,8 +271,30 @@ export const verifyFiscalTick = async (deps: FiscalVerificationTickDeps): Promis
         // A admissão foi negada e outra execução já concluiu a validação: a
         // evidência materializada NÃO foi avaliada. Marcar `completed` aqui
         // mostraria o veredito antigo como se fosse novo e impediria o retry.
-        await recordVerificationAttempt(deps.db, candidate, 'REASSESSMENT_SUPERSEDED')
-        await setFiscalReassessment(deps, candidate, 'pending')
+        //
+        // `pending` e o registro de backoff são gravados na MESMA transação e
+        // o `pending` só é aplicado se outra execução ainda não concluiu. Um
+        // worker concorrente que conclui depois limpa o backoff junto com o
+        // `completed`; se concluiu antes, este branch não escreve nada. Assim
+        // nunca fica `pending` sem registro de retry.
+        await withTenant(deps.db, candidate.tenantId, async (tx) => {
+          const [pending] = await tx
+            .update(t.validation)
+            .set({ fiscalReassessment: 'pending' })
+            .where(
+              and(
+                eq(t.validation.validationId, candidate.validationId),
+                sql`${t.validation.fiscalReassessment} IS DISTINCT FROM 'completed'`,
+              ),
+            )
+            .returning({ validationId: t.validation.validationId })
+          if (!pending) return
+          await recordVerificationAttempt(
+            tx as unknown as FiscalVerificationTickDeps['db'],
+            candidate,
+            'REASSESSMENT_SUPERSEDED',
+          )
+        })
         continue
       }
       // Só agora o resultado reflete a consulta fiscal: o cliente pode parar
