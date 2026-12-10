@@ -256,6 +256,13 @@ export const makeWalletService = (deps: {
             'A moeda da operação é diferente da moeda da wallet',
           )
         }
+        if (result.reason === 'balance_overflow') {
+          throw new WalletServiceError(
+            409,
+            'WALLET_BALANCE_OVERFLOW',
+            'O crédito excede o saldo máximo suportado pela wallet',
+          )
+        }
         if (result.reason === 'idempotency_mismatch') {
           throw new WalletServiceError(
             409,

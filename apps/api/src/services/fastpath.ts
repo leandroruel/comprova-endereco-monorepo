@@ -522,6 +522,11 @@ export const runFastPath = async (
 
   const validationId = reservation.validationId
 
+  // Somente a tentativa proprietária pode liberar a reserva. Um replay
+  // concorrente recebe o token do dono ativo apenas para confirmar; se ele
+  // liberasse em caso de falha, devolveria os fundos de uma execução ainda viva.
+  const ownsAttempt = reservation.attemptId === attemptId
+
   // A partir da reserva, qualquer falha (inclusive em readers/checkers antes
   // da transação de persistência) precisa liberar consumo e saldo no catch.
   try {
@@ -841,7 +846,7 @@ export const runFastPath = async (
 
           // PR 5: a captura financeira do excedente ocorre dentro de
           // confirmConsumption, na mesma transação da confirmação do consumo.
-        } else {
+        } else if (ownsAttempt) {
           await consumptionService.releaseConsumption(
             {
               tenantId: tenant.tenantId,
@@ -863,7 +868,7 @@ export const runFastPath = async (
             source: 'validation',
           })
         }
-      } else {
+      } else if (ownsAttempt) {
         await consumptionService.releaseConsumption(
           {
             tenantId: tenant.tenantId,
@@ -904,6 +909,23 @@ export const runFastPath = async (
     })
 
     if (persisted.replay !== null) {
+      if (ownsAttempt) {
+        // Outra requisição já concluiu esta operação lógica. A reserva aberta
+        // (ou reaberta) por esta tentativa precisa ser devolvida, senão os
+        // fundos ficam retidos até a reconciliação.
+        await withTenant(deps.db, tenant.tenantId, (tx) =>
+          consumptionService.releaseConsumption(
+            {
+              tenantId: tenant.tenantId,
+              reservationId: reservation.reservationId,
+              attemptId: reservation.attemptId ?? undefined,
+              reason: 'replay idempotente; operação já concluída por outra requisição',
+              updatedBy: tenant.userId ?? undefined,
+            },
+            tx,
+          ),
+        )
+      }
       return loadValidationForReplay(
         deps.db,
         tenant.tenantId,
@@ -953,18 +975,23 @@ export const runFastPath = async (
     }
   } catch (error) {
     try {
-      await withTenant(deps.db, tenant.tenantId, (tx) =>
-        consumptionService.releaseConsumption(
-          {
-            tenantId: tenant.tenantId,
-            reservationId: reservation.reservationId,
-            attemptId: reservation.attemptId ?? undefined,
-            reason: `falha na execução: ${error instanceof Error ? error.message : String(error)}`,
-            updatedBy: tenant.userId ?? undefined,
-          },
-          tx,
-        ),
-      )
+      // Razão fixa: mensagens de erro do banco podem conter parâmetros da
+      // consulta (endereço/documento) e o motivo é exposto pelo ledger da
+      // wallet. O detalhe permanece apenas no log estruturado.
+      if (ownsAttempt) {
+        await withTenant(deps.db, tenant.tenantId, (tx) =>
+          consumptionService.releaseConsumption(
+            {
+              tenantId: tenant.tenantId,
+              reservationId: reservation.reservationId,
+              attemptId: reservation.attemptId ?? undefined,
+              reason: 'falha na execução da validação',
+              updatedBy: tenant.userId ?? undefined,
+            },
+            tx,
+          ),
+        )
+      }
     } catch (cleanupError) {
       // Cleanup nunca substitui a falha original nem o fencing da tentativa
       // atual. O reconciler recupera liberações que ficaram pendentes.
