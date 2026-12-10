@@ -183,24 +183,51 @@ const detachConsumption = async (tenantId: string, validationId: string) => {
     )
 }
 
+const detachBillingUsage = async (tenantId: string, validationId: string) => {
+  // Remove qualquer consumo previamente metrado, deixando a validação sem uso
+  // faturável anterior. Sem isso, uma nova reserva com preço atual seria
+  // cobrança retroativa sobre metragem já registrada.
+  await adminPool.db
+    .delete(t.usageBillingUnit)
+    .where(and(eq(t.usageBillingUnit.tenantId, tenantId), eq(t.usageBillingUnit.validationId, validationId)))
+  await adminPool.db
+    .delete(t.usageEvent)
+    .where(and(eq(t.usageEvent.tenantId, tenantId), eq(t.usageEvent.validationId, validationId)))
+  await adminPool.db
+    .delete(t.usageEventIdempotency)
+    .where(
+      and(
+        eq(t.usageEventIdempotency.tenantId, tenantId),
+        eq(t.usageEventIdempotency.idempotencyKey, validationBillingKey(validationId)),
+      ),
+    )
+}
+
 describe('Deep Enrich com wallet de excedente', () => {
+  const freshValidation = async (tenantId: string): Promise<string> => {
+    const subjectId = await createSubject(adminPool.db, tenantId)
+    return createValidation(adminPool.db, tenantId, subjectId, { status: 'queued' })
+  }
+
   it('captura uma vez e não duplica em reexecução do worker', async () => {
     const { tenantId, assignmentId } = await makeOverageTenant(0)
     const created = await runFast(tenantId)
     await detachConsumption(tenantId, created.validationId)
+    await detachBillingUsage(tenantId, created.validationId)
     await setPrice(assignmentId, 20_000)
     await credit(tenantId, 20_000)
+    const validationId = created.validationId
 
     const deps = { db: adminPool.db, t1Checkers: successfulCheckers, policy, policyHash, clock: systemClock }
-    await deepEnrich(deps, { tenantId, validationId: created.validationId })
-    await deepEnrich(deps, { tenantId, validationId: created.validationId })
+    await deepEnrich(deps, { tenantId, validationId })
+    await deepEnrich(deps, { tenantId, validationId })
 
     const entries = await withTenant(appPool.db, tenantId, (tx) =>
       listWalletLedger(tx, { limit: 100, offset: 0 }),
     )
     expect(entries.filter((entry) => entry.entryType === 'debit')).toHaveLength(1)
     expect(entries.find((entry) => entry.entryType === 'debit')?.metadata).toMatchObject({
-      validation_id: created.validationId,
+      validation_id: validationId,
     })
     expect(await withTenant(appPool.db, tenantId, (tx) => getWalletBalance(tx))).toMatchObject({
       availableBalanceMicros: 0n,
@@ -208,16 +235,39 @@ describe('Deep Enrich com wallet de excedente', () => {
     })
   })
 
-  it('resultado não faturável libera o saldo reservado antes dos checkers', async () => {
+  it('unidade legada sem reserva não é recobrada retroativamente', async () => {
     const { tenantId, assignmentId } = await makeOverageTenant(0)
     const created = await runFast(tenantId)
     await detachConsumption(tenantId, created.validationId)
     await setPrice(assignmentId, 20_000)
     await credit(tenantId, 20_000)
 
+    // A unidade já foi metrada e faturada (preço zero) pelo Fast Path.
+    // Recriar a reserva com o preço novo seria cobrança retroativa.
+    await deepEnrich(
+      { db: adminPool.db, t1Checkers: successfulCheckers, policy, policyHash, clock: systemClock },
+      { tenantId, validationId: created.validationId },
+    )
+
+    const entries = await withTenant(appPool.db, tenantId, (tx) =>
+      listWalletLedger(tx, { limit: 100, offset: 0 }),
+    )
+    expect(entries.filter((entry) => entry.entryType === 'debit')).toHaveLength(0)
+    expect(await withTenant(appPool.db, tenantId, (tx) => getWalletBalance(tx))).toMatchObject({
+      availableBalanceMicros: 20_000n,
+      reservedBalanceMicros: 0n,
+    })
+  })
+
+  it('resultado não faturável libera o saldo reservado antes dos checkers', async () => {
+    const { tenantId, assignmentId } = await makeOverageTenant(0)
+    const validationId = await freshValidation(tenantId)
+    await setPrice(assignmentId, 20_000)
+    await credit(tenantId, 20_000)
+
     await deepEnrich(
       { db: adminPool.db, t1Checkers: unavailableCheckers, policy, policyHash, clock: systemClock },
-      { tenantId, validationId: created.validationId },
+      { tenantId, validationId },
     )
 
     const entries = await withTenant(appPool.db, tenantId, (tx) =>
@@ -296,6 +346,64 @@ describe('Deep Enrich com wallet de excedente', () => {
       availableBalanceMicros: 20_000n,
       reservedBalanceMicros: 0n,
     })
+  })
+
+  it('falha de um replay concorrente não libera os fundos do proprietário ativo', async () => {
+    const { tenantId } = await makeOverageTenant(20_000)
+    await credit(tenantId, 20_000)
+    const validationId = await freshValidation(tenantId)
+
+    let ownerStarted!: () => void
+    const started = new Promise<void>((resolve) => {
+      ownerStarted = resolve
+    })
+    let finishOwner!: () => void
+    const ownerGate = new Promise<void>((resolve) => {
+      finishOwner = resolve
+    })
+    const slow: Checker = {
+      id: 'wallet_slow_owner',
+      version: '1.0.0',
+      tier: 1,
+      appliesTo: ['CNPJ'],
+      timeoutMs: 5_000,
+      run: async (): Promise<readonly Signal[]> => {
+        ownerStarted()
+        await ownerGate
+        return []
+      },
+    }
+    const failing: Checker = {
+      id: 'wallet_failing_replay',
+      version: '1.0.0',
+      tier: 1,
+      appliesTo: ['CNPJ'],
+      timeoutMs: 1_000,
+      run: async (): Promise<readonly Signal[]> => {
+        throw new Error('replay exploded')
+      },
+    }
+
+    const owner = deepEnrich(
+      { db: adminPool.db, t1Checkers: [slow], policy, policyHash, clock: systemClock },
+      { tenantId, validationId },
+    )
+    await started
+    // O replay recebe a reserva do dono, mas não é proprietário: a falha dele
+    // não pode devolver o saldo que o dono ainda está usando.
+    await expect(
+      deepEnrich(
+        { db: adminPool.db, t1Checkers: [failing], policy, policyHash, clock: systemClock },
+        { tenantId, validationId },
+      ),
+    ).rejects.toThrow('replay exploded')
+    expect(await withTenant(appPool.db, tenantId, (tx) => getWalletBalance(tx))).toMatchObject({
+      availableBalanceMicros: 0n,
+      reservedBalanceMicros: 20_000n,
+    })
+
+    finishOwner()
+    await owner
   })
 
   it('resultado parcial libera a reserva e permite retry sem expirar o fluxo', async () => {
@@ -398,6 +506,47 @@ describe('Deep Enrich com wallet de excedente', () => {
       availableBalanceMicros: 20_000n,
       reservedBalanceMicros: 0n,
     })
+  })
+
+  it('loop global encontra captura ligada a reserva de franquia', async () => {
+    const tenantId = await createTenant(adminPool.db, { name: `reconcile-included-${randomUUID()}` })
+    const created = await runFast(tenantId)
+    const [reservation] = await adminPool.db
+      .select()
+      .from(t.tenantConsumptionReservation)
+      .where(eq(t.tenantConsumptionReservation.validationId, created.validationId))
+    expect(reservation?.status).toBe('confirmed')
+    expect(reservation?.bucket).toBe('included')
+
+    // Estado inconsistente que só a descoberta por captura consegue enxergar:
+    // captura financeira ligada a uma reserva de franquia confirmada.
+    await adminPool.db.insert(t.tenantConsumptionFinancialOp).values({
+      tenantId,
+      reservationId: reservation!.reservationId,
+      authorizationId: reservation!.authorizationId,
+      walletReferenceId: randomUUID(),
+      validationId: reservation!.validationId,
+      billingPeriodId: reservation!.billingPeriodId,
+      units: 1,
+      unitPriceMicros: 20_000n,
+      amountMicros: 20_000n,
+      currency: 'BRL',
+      status: 'captured',
+      capturedAt: new Date(),
+      reserveIdempotencyKey: `included-capture:${reservation!.reservationId}`,
+    })
+
+    const result = await consumptionReconciliationTick({
+      adminDb: adminPool.db,
+      logger: createLogger({ level: 'silent' }),
+    })
+    expect(result.tenants).toBeGreaterThan(0)
+    expect(result.ambiguous).toBeGreaterThan(0)
+    const [op] = await adminPool.db
+      .select()
+      .from(t.tenantConsumptionFinancialOp)
+      .where(eq(t.tenantConsumptionFinancialOp.reservationId, reservation!.reservationId))
+    expect(op?.status).toBe('ambiguous')
   })
 
   it('loop global encontra reserva abandonada e libera o saldo', async () => {

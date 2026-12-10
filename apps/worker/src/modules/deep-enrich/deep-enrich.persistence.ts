@@ -405,6 +405,12 @@ export interface OutcomeEventsWrite {
    */
   readonly externalUnavailability: boolean
   readonly attemptId: string
+  /**
+   * Indica se esta execução é proprietária da reserva. Apenas o proprietário
+   * libera fundos; um replay concorrente compartilha o token para confirmar,
+   * mas nunca devolve o saldo de uma execução ainda ativa.
+   */
+  readonly attemptOwned: boolean
   readonly logger?: Logger
 }
 
@@ -458,7 +464,7 @@ export const emitOutcomeEvents = async (
         ),
       )
       .limit(1)
-    if (partialReservation?.status === 'reserved') {
+    if (write.attemptOwned && partialReservation?.status === 'reserved') {
       const consumptionService = makeConsumptionService({
         db: tx as unknown as import('@comprova/db').Db,
         ...(write.logger !== undefined ? { logger: write.logger } : {}),
@@ -541,7 +547,7 @@ export const emitOutcomeEvents = async (
         ),
       )
       .limit(1)
-    if (pendingReservation?.status === 'reserved') {
+    if (write.attemptOwned && pendingReservation?.status === 'reserved') {
       const consumptionService = makeConsumptionService({
         db: tx as unknown as import('@comprova/db').Db,
         ...(write.logger !== undefined ? { logger: write.logger } : {}),
@@ -661,7 +667,7 @@ export const emitOutcomeEvents = async (
           ),
         )
         .limit(1)
-      if (blockedReservation?.status === 'reserved') {
+      if (write.attemptOwned && blockedReservation?.status === 'reserved') {
         const consumptionService = makeConsumptionService({
           db: tx as unknown as import('@comprova/db').Db,
           ...(write.logger !== undefined ? { logger: write.logger } : {}),

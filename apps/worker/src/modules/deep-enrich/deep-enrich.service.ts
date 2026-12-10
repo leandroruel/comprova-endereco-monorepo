@@ -196,6 +196,7 @@ const runDeepEnrich = async (
   deps: DeepEnrichDeps,
   input: DeepEnrichInput,
   attemptId: string,
+  attemptOwned: boolean,
 ): Promise<DeepEnrichResult> => {
   /**
    * Instante de AVALIAÇÃO: referência única dos cálculos (freshness/score/
@@ -395,6 +396,7 @@ const runDeepEnrich = async (
       // uma conclusão bem-sucedida do deep.
       externalUnavailability: hasExternalUnavailability([...newSignals, ...t2Signals]),
       attemptId,
+      attemptOwned,
       ...(deps.logger !== undefined ? { logger: deps.logger } : {}),
     })
 
@@ -499,10 +501,20 @@ export const deepEnrich = async (deps: DeepEnrichDeps, input: DeepEnrichInput): 
     const state = await loadValidationState(deps.db, input.tenantId, input.validationId)
     const reason = error instanceof Error ? error.message : String(error)
     await withTenant(deps.db, input.tenantId, async (tx) => {
-      await tx
+      // Uma negação antiga não pode sobrescrever uma conclusão mais recente
+      // (ex.: outra tentativa já capturou após recarga do wallet). O evento de
+      // bloqueio só é publicado se a transição realmente acontecer.
+      const [blocked] = await tx
         .update(t.validation)
         .set({ status: 'blocked_quota', quotaBlockedReason: reason, completedAt: null })
-        .where(eq(t.validation.validationId, input.validationId))
+        .where(
+          and(eq(t.validation.validationId, input.validationId), sql`${t.validation.status} <> 'completed'`),
+        )
+        .returning({ validationId: t.validation.validationId })
+      if (!blocked) return
+      // Invariante C1: ao deixar de estar concluída, a validação não pode
+      // manter credenciais ativas emitidas pela conclusão anterior.
+      await supersedeIssuedCredentials(tx, input.tenantId, input.validationId)
       const payload = {
         tenant_id: input.tenantId,
         validation_id: input.validationId,
@@ -546,10 +558,14 @@ export const deepEnrich = async (deps: DeepEnrichDeps, input: DeepEnrichInput): 
   // Reutiliza o token do proprietário ativo da reserva (retry/concorrência).
   // Nunca assume um token que o dono atual não reconheceria.
   const reservationAttemptId = reservation.attemptId ?? attemptId
+  // Somente a tentativa proprietária pode LIBERAR a reserva. Um replay
+  // concorrente compartilha o token para confirmar, mas uma falha dele não pode
+  // devolver os fundos de uma execução que ainda está em andamento.
+  const attemptOwned = reservation.attemptId === attemptId
   try {
-    return await runDeepEnrich(deps, input, reservationAttemptId)
+    return await runDeepEnrich(deps, input, reservationAttemptId, attemptOwned)
   } catch (error) {
-    if (reservation.status === 'reserved') {
+    if (attemptOwned && reservation.status === 'reserved') {
       try {
         await withTenant(deps.db, input.tenantId, (tx) =>
           consumptionService.releaseConsumption(
@@ -557,7 +573,9 @@ export const deepEnrich = async (deps: DeepEnrichDeps, input: DeepEnrichInput): 
               tenantId: input.tenantId,
               reservationId: reservation.reservationId,
               attemptId: reservationAttemptId,
-              reason: `falha na execução do deep enrich: ${error instanceof Error ? error.message : String(error)}`,
+              // Razão fixa: o motivo é persistido no ledger da wallet e exposto
+              // pela API; mensagens de erro podem conter dados da validação.
+              reason: 'falha na execução do deep enrich',
             },
             tx,
           ),
