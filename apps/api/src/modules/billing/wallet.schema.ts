@@ -2,6 +2,10 @@ import { z } from 'zod'
 
 export const WalletTenantParams = z.object({ tenantId: z.uuid() })
 
+/** Micros monetários como string decimal exata (compatível com bigint). */
+const Micros = z.string().regex(/^-?\d+$/)
+const Currency = z.string().regex(/^[A-Z]{3}$/)
+
 export const WalletEntriesQuery = z.object({
   limit: z.coerce.number().int().min(1).max(100).default(50),
   offset: z.coerce.number().int().min(0).default(0),
@@ -13,14 +17,19 @@ export const WalletOperationsQuery = z.object({
   limit: z.coerce.number().int().min(1).max(100).default(50),
   offset: z.coerce.number().int().min(0).default(0),
   status: z.enum(['not_required', 'reserved', 'captured', 'released', 'failed', 'ambiguous']).optional(),
+  pending: z
+    .enum(['true', 'false'])
+    .optional()
+    .transform((value) => value === 'true'),
 })
 
 export const WalletLedgerEntryResponse = z.object({
-  entryId: z.number().int(),
+  entryId: Micros,
   entryType: z.enum(['credit', 'debit', 'reservation', 'release', 'adjustment']),
-  amountMicros: z.number().int(),
-  balanceAfterMicros: z.number().int(),
-  reservedAfterMicros: z.number().int(),
+  amountMicros: Micros,
+  balanceAfterMicros: Micros,
+  reservedAfterMicros: Micros,
+  currency: Currency,
   referenceType: z.string().nullable(),
   referenceId: z.string().nullable(),
   validationId: z.string().nullable(),
@@ -33,23 +42,24 @@ export const WalletLedgerEntryResponse = z.object({
 
 export const WalletOverviewResponse = z.object({
   tenantId: z.uuid(),
+  currency: Currency,
   balance: z.object({
-    availableBalanceMicros: z.number().int(),
-    reservedBalanceMicros: z.number().int(),
-    totalBalanceMicros: z.number().int(),
+    availableBalanceMicros: Micros,
+    reservedBalanceMicros: Micros,
+    totalBalanceMicros: Micros,
     version: z.number().int(),
     updatedAt: z.string().nullable(),
   }),
   totals: z.object({
-    overageDebitMicros: z.number().int(),
-    creditMicros: z.number().int(),
-    releaseMicros: z.number().int(),
-    adjustmentMicros: z.number().int(),
+    overageDebitMicros: Micros,
+    creditMicros: Micros,
+    releaseMicros: Micros,
+    adjustmentMicros: Micros,
   }),
   overage: z.object({
     enabled: z.boolean(),
-    unitPriceMicros: z.number().int(),
-    currency: z.string(),
+    unitPriceMicros: Micros,
+    currency: Currency,
     hasSufficientBalance: z.boolean(),
   }),
 })
@@ -68,9 +78,9 @@ export const WalletOperationResponse = z.object({
   usageEventId: z.uuid().nullable(),
   status: z.enum(['not_required', 'reserved', 'captured', 'released', 'failed', 'ambiguous']),
   units: z.number().int(),
-  unitPriceMicros: z.number().int(),
-  amountMicros: z.number().int(),
-  currency: z.string(),
+  unitPriceMicros: Micros,
+  amountMicros: Micros,
+  currency: Currency,
   failureReason: z.string().nullable(),
   createdAt: z.string(),
   updatedAt: z.string(),
@@ -85,28 +95,33 @@ export const WalletOperationsResponse = z.object({
 })
 
 export const AdminWalletMutationBody = z.object({
-  amountMicros: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+  amountMicros: z.union([
+    z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+    z.string().regex(/^\d{1,19}$/),
+  ]),
+  currency: Currency.optional(),
   reason: z.string().trim().min(10).max(1000),
   idempotencyKey: z.string().trim().min(8).max(200),
 })
 
 export const AdminWalletAdjustmentBody = AdminWalletMutationBody.extend({
   amountMicros: z
-    .number()
-    .int()
-    .min(-Number.MAX_SAFE_INTEGER)
-    .max(Number.MAX_SAFE_INTEGER)
-    .refine((value) => value !== 0, { message: 'amountMicros não pode ser zero' }),
+    .union([
+      z.number().int().min(-Number.MAX_SAFE_INTEGER).max(Number.MAX_SAFE_INTEGER),
+      z.string().regex(/^-?\d{1,19}$/),
+    ])
+    .refine((value) => BigInt(value) !== 0n, { message: 'amountMicros não pode ser zero' }),
 })
 
 export const AdminWalletMutationResponse = z.object({
   status: z.enum(['adjusted', 'replayed']),
-  entryId: z.number().int(),
+  entryId: Micros,
   balance: z.object({
-    availableBalanceMicros: z.number().int(),
-    reservedBalanceMicros: z.number().int(),
-    totalBalanceMicros: z.number().int(),
+    availableBalanceMicros: Micros,
+    reservedBalanceMicros: Micros,
+    totalBalanceMicros: Micros,
   }),
+  currency: Currency,
 })
 
 export const WalletReconciliationResponse = z.object({

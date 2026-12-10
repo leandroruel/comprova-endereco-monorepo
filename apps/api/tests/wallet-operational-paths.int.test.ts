@@ -124,8 +124,8 @@ describe('Fast Path: falhas e liberação financeira', () => {
     )
 
     expect(await withTenant(appPool.db, tenantId, (tx) => getWalletBalance(tx))).toMatchObject({
-      availableBalanceMicros: 20_000,
-      reservedBalanceMicros: 0,
+      availableBalanceMicros: 20_000n,
+      reservedBalanceMicros: 0n,
     })
     const entries = await withTenant(appPool.db, tenantId, (tx) =>
       listWalletLedger(tx, { limit: 100, offset: 0 }),
@@ -150,8 +150,8 @@ describe('Fast Path: falhas e liberação financeira', () => {
     ).rejects.toThrow('registry interrupted')
 
     expect(await withTenant(appPool.db, tenantId, (tx) => getWalletBalance(tx))).toMatchObject({
-      availableBalanceMicros: 20_000,
-      reservedBalanceMicros: 0,
+      availableBalanceMicros: 20_000n,
+      reservedBalanceMicros: 0n,
     })
     expect(
       await adminPool.db.select().from(t.validation).where(eq(t.validation.tenantId, tenantId)),

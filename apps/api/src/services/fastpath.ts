@@ -9,6 +9,7 @@ import {
   outbox,
   signal,
   subject,
+  tenantConsumptionReservation,
   validation,
   validationBillingKey,
   validationIdempotency,
@@ -16,7 +17,7 @@ import {
   type Db,
 } from '@comprova/db'
 import { makeUsageService } from '../modules/usage/usage.service.js'
-import { makeConsumptionService, ConsumptionServiceError } from '@comprova/billing-core'
+import { ConsumptionServiceError, makeConsumptionService } from '@comprova/billing-core'
 import type { Logger, Metrics } from '@comprova/observability'
 import { createHash, createHmac, randomUUID } from 'node:crypto'
 import {
@@ -411,6 +412,26 @@ const findExistingIdempotency = async (
   return row === undefined ? null : { validationId: row.validationId, requestHash: row.requestHash }
 }
 
+const findConsumptionValidationId = async (
+  db: FastPathDeps['db'],
+  tenantId: string,
+  idempotencyKey: string,
+): Promise<string | null> => {
+  const rows = await withTenant(db, tenantId, (tx) =>
+    tx
+      .select({ validationId: tenantConsumptionReservation.validationId })
+      .from(tenantConsumptionReservation)
+      .where(
+        and(
+          eq(tenantConsumptionReservation.tenantId, tenantId),
+          eq(tenantConsumptionReservation.idempotencyKey, idempotencyKey),
+        ),
+      )
+      .limit(1),
+  )
+  return rows[0]?.validationId ?? null
+}
+
 export const runFastPath = async (
   deps: FastPathDeps,
   tenant: FastPathTenantContext,
@@ -454,24 +475,50 @@ export const runFastPath = async (
     }
   }
 
-  // Reserva de consumo (PR 4): reserva antes da execução dos checkers
+  // Reserva de consumo (PR 4): reserva antes da execução dos checkers.
+  // A chave possui identidade estável mesmo quando a primeira tentativa falhou
+  // antes de gravar validation_idempotency.
+  const reservationValidationId = req.idempotencyKey
+    ? await findConsumptionValidationId(deps.db, tenant.tenantId, req.idempotencyKey)
+    : null
+  const attemptId = randomUUID()
   const consumptionService = makeConsumptionService({
     db: deps.db,
     ...(deps.logger !== undefined ? { logger: deps.logger } : {}),
     ...(deps.metrics !== undefined ? { metrics: deps.metrics } : {}),
   })
-  const reservation = await withTenant(deps.db, tenant.tenantId, (tx) =>
-    consumptionService.reserveConsumption(
-      {
-        tenantId: tenant.tenantId,
-        validationId: randomUUID(),
-        idempotencyKey: req.idempotencyKey ?? `fast:${randomUUID()}`,
-        units: 1,
-        updatedBy: tenant.userId ?? undefined,
-      },
-      tx,
-    ),
-  )
+  const reserveFastPath = async (validationId: string) =>
+    withTenant(deps.db, tenant.tenantId, (tx) =>
+      consumptionService.reserveConsumption(
+        {
+          tenantId: tenant.tenantId,
+          validationId,
+          idempotencyKey: req.idempotencyKey ?? `fast:${randomUUID()}`,
+          units: 1,
+          attemptId,
+          updatedBy: tenant.userId ?? undefined,
+        },
+        tx,
+      ),
+    )
+  let reservation: Awaited<ReturnType<typeof reserveFastPath>>
+  try {
+    reservation = await reserveFastPath(reservationValidationId ?? randomUUID())
+  } catch (error) {
+    // Corrida de duas requisições iniciais com a mesma chave: o vencedor já
+    // criou a identidade canônica. Relê a chave e repete a reserva com o
+    // validationId dele — nunca com um UUID paralelo.
+    if (
+      req.idempotencyKey === null ||
+      !(error instanceof ConsumptionServiceError) ||
+      error.code !== 'IDEMPOTENCY_MISMATCH'
+    ) {
+      throw error
+    }
+    const ownerValidationId = await findConsumptionValidationId(deps.db, tenant.tenantId, req.idempotencyKey)
+    if (ownerValidationId === null) throw error
+    reservation = await reserveFastPath(ownerValidationId)
+  }
 
   const validationId = reservation.validationId
 
@@ -786,6 +833,7 @@ export const runFastPath = async (
               tenantId: tenant.tenantId,
               reservationId: reservation.reservationId,
               usageEventId: usageEventRecorded.eventId as string,
+              attemptId: reservation.attemptId ?? undefined,
               updatedBy: tenant.userId ?? undefined,
             },
             tx,
@@ -798,6 +846,7 @@ export const runFastPath = async (
             {
               tenantId: tenant.tenantId,
               reservationId: reservation.reservationId,
+              attemptId: reservation.attemptId ?? undefined,
               reason: 'conclusão não faturável (indisponibilidade de fonte externa)',
               updatedBy: tenant.userId ?? undefined,
             },
@@ -819,6 +868,7 @@ export const runFastPath = async (
           {
             tenantId: tenant.tenantId,
             reservationId: reservation.reservationId,
+            attemptId: reservation.attemptId ?? undefined,
             reason: 'validação não concluída; consumo não faturável',
             updatedBy: tenant.userId ?? undefined,
           },
@@ -902,52 +952,33 @@ export const runFastPath = async (
       idempotentReplay: false,
     }
   } catch (error) {
-    if (error instanceof ConsumptionServiceError) {
-      // A capacidade pode ter mudado entre a reserva e a confirmação. Tenta
-      // devolver os fundos também nesse caso; falha de liberação é logada e,
-      // quando impede a liberação de uma operação ainda reservada, propagada.
-      try {
-        await withTenant(deps.db, tenant.tenantId, (tx) =>
-          consumptionService.releaseConsumption(
-            {
-              tenantId: tenant.tenantId,
-              reservationId: reservation.reservationId,
-              reason: `falha na execução: ${error.message}`,
-              updatedBy: tenant.userId ?? undefined,
-            },
-            tx,
-          ),
-        )
-      } catch (releaseError) {
-        deps.logger?.error(
+    try {
+      await withTenant(deps.db, tenant.tenantId, (tx) =>
+        consumptionService.releaseConsumption(
           {
-            event: 'consumption.financial.release_failed',
             tenantId: tenant.tenantId,
-            validationId,
-            error: releaseError instanceof Error ? releaseError.message : String(releaseError),
+            reservationId: reservation.reservationId,
+            attemptId: reservation.attemptId ?? undefined,
+            reason: `falha na execução: ${error instanceof Error ? error.message : String(error)}`,
+            updatedBy: tenant.userId ?? undefined,
           },
-          'failed to release consumption after business error',
-        )
-        if (
-          !(releaseError instanceof ConsumptionServiceError) ||
-          releaseError.code !== 'RESERVATION_ALREADY_CONFIRMED'
-        ) {
-          throw releaseError
-        }
-      }
-      throw error
-    }
-    await withTenant(deps.db, tenant.tenantId, (tx) =>
-      consumptionService.releaseConsumption(
+          tx,
+        ),
+      )
+    } catch (cleanupError) {
+      // Cleanup nunca substitui a falha original nem o fencing da tentativa
+      // atual. O reconciler recupera liberações que ficaram pendentes.
+      deps.logger?.error(
         {
+          event: 'consumption.financial.release_failed',
           tenantId: tenant.tenantId,
-          reservationId: reservation.reservationId,
-          reason: `falha na execução: ${error instanceof Error ? error.message : String(error)}`,
-          updatedBy: tenant.userId ?? undefined,
+          validationId,
+          original_error: error instanceof Error ? error.message : String(error),
+          cleanup_error: cleanupError instanceof Error ? cleanupError.message : String(cleanupError),
         },
-        tx,
-      ),
-    )
+        'failed to release consumption; original processing error preserved',
+      )
+    }
     throw error
   }
 }
