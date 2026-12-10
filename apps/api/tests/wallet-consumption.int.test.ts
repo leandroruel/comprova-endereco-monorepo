@@ -366,6 +366,41 @@ describe('wallet no ciclo de consumo', () => {
     expect((await ledger(tenantId)).find((entry) => entry.entryType === 'debit')?.amountMicros).toBe(20_000n)
   })
 
+  it('reabertura de reserva mista recalcula o valor do excedente', async () => {
+    const { tenantId } = await createCommercialTenant({ includedValidations: 1 })
+    await credit(tenantId, 20_000)
+    const validationId = randomUUID()
+    const first = await withTenant(appPool.db, tenantId, (tx) =>
+      service().reserveConsumption(
+        { tenantId, validationId, idempotencyKey: validationBillingKey(validationId), units: 2 },
+        tx,
+      ),
+    )
+    expect(first).toMatchObject({ bucket: 'overage', units: 2 })
+    expect(first.financial).toMatchObject({ amountMicros: 20_000n })
+    await release(tenantId, first.reservationId)
+
+    // Outra validação consome a única unidade de franquia.
+    const other = await reserve(tenantId)
+    expect(other.bucket).toBe('included')
+
+    // Reabrir as duas unidades exige 40.000 micros; o saldo de 20.000 não
+    // pode autorizar a operação com o valor antigo de uma unidade.
+    await expectConsumptionError(
+      withTenant(appPool.db, tenantId, (tx) =>
+        service().reserveConsumption(
+          { tenantId, validationId, idempotencyKey: validationBillingKey(validationId), units: 2 },
+          tx,
+        ),
+      ),
+      'INSUFFICIENT_WALLET_BALANCE',
+    )
+    expect(await balance(tenantId)).toMatchObject({
+      availableBalanceMicros: 20_000n,
+      reservedBalanceMicros: 0n,
+    })
+  })
+
   it('liberação devolve saldo uma única vez e nunca libera captura', async () => {
     const { tenantId, period } = await createCommercialTenant()
     await credit(tenantId, 50_000)
@@ -645,6 +680,48 @@ describe('autorização, fencing e compatibilidade', () => {
     expect((await ledger(tenantId)).filter((entry) => entry.entryType === 'debit')).toHaveLength(1)
   })
 
+  it('retry de reserva liberada reabre pela chave original, nunca por UUID novo', async () => {
+    const { tenantId } = await createCommercialTenant()
+    await credit(tenantId, 20_000)
+    const original = randomUUID()
+    const key = validationBillingKey(original)
+    const first = await withTenant(appPool.db, tenantId, (tx) =>
+      service().reserveConsumption(
+        { tenantId, validationId: original, idempotencyKey: key, units: 1, attemptId: randomUUID() },
+        tx,
+      ),
+    )
+    await release(tenantId, first.reservationId)
+
+    // Um retry que inventa outro UUID não pode inserir uma segunda reserva
+    // para a mesma chave; o chamador deve reler a identidade canônica.
+    await expectConsumptionError(
+      withTenant(appPool.db, tenantId, (tx) =>
+        service().reserveConsumption(
+          {
+            tenantId,
+            validationId: randomUUID(),
+            idempotencyKey: key,
+            units: 1,
+            attemptId: randomUUID(),
+          },
+          tx,
+        ),
+      ),
+      'IDEMPOTENCY_MISMATCH',
+    )
+
+    const reopened = await withTenant(appPool.db, tenantId, (tx) =>
+      service().reserveConsumption(
+        { tenantId, validationId: original, idempotencyKey: key, units: 1, attemptId: randomUUID() },
+        tx,
+      ),
+    )
+    expect(reopened.reservationId).toBe(first.reservationId)
+    expect(reopened.status).toBe('reserved')
+    expect(reopened.authorizationId).not.toBe(first.authorizationId)
+  })
+
   it('reserva expirada permite nova autorização sem reutilizar a operação antiga', async () => {
     const { tenantId } = await createCommercialTenant()
     await credit(tenantId, 40_000)
@@ -828,6 +905,39 @@ describe('autorização, fencing e compatibilidade', () => {
   })
 })
 
+describe('limites de saldo', () => {
+  it('crédito que estoura o saldo total é rejeitado sem corromper o saldo', async () => {
+    const { tenantId } = await createCommercialTenant()
+    await credit(tenantId, 9_223_372_036_854_775_807n)
+    const reserved = await reserve(tenantId)
+    expect(reserved.financial?.amountMicros).toBe(20_000n)
+
+    const failure = await credit(tenantId, 1n).then(
+      () => null,
+      (error: unknown) => error,
+    )
+    expect(failure).toBeInstanceOf(Error)
+    // O Drizzle embrulha o erro do Postgres em `cause`.
+    const chain = [failure, (failure as { cause?: unknown } | null)?.cause].map(String).join(' | ')
+    expect(chain).toContain('wallet balance overflow')
+    const adjustment = await withTenant(appPool.db, tenantId, (tx) =>
+      adjustWallet(tx, {
+        amountMicros: 1n,
+        referenceId: randomUUID(),
+        currency: 'BRL',
+        actor: 'test',
+        reason: 'overflow test',
+        idempotencyKey: `overflow:${randomUUID()}`,
+      }),
+    )
+    expect(adjustment).toMatchObject({ status: 'skipped', reason: 'balance_overflow' })
+    expect(await balance(tenantId)).toMatchObject({
+      availableBalanceMicros: 9_223_372_036_854_775_807n - 20_000n,
+      reservedBalanceMicros: 20_000n,
+    })
+  })
+})
+
 describe('reconciliação financeira', () => {
   it('expira reserva abandonada, libera fundos e é repetível', async () => {
     const { tenantId } = await createCommercialTenant()
@@ -900,6 +1010,74 @@ describe('reconciliação financeira', () => {
       .from(t.tenantConsumptionFinancialOp)
       .where(eq(t.tenantConsumptionFinancialOp.financialOpId, reserved.financial!.financialOpId))
     expect(op?.usageEventId).toBe(event.eventId)
+  })
+
+  it('replay tardio libera a autorização e confirma sem novo débito', async () => {
+    const { tenantId, period } = await createCommercialTenant()
+    await credit(tenantId, 20_000)
+    const reserved = await reserve(tenantId)
+    const { event } = await confirm(tenantId, reserved.reservationId, reserved.validationId, period.id)
+
+    // Reabre artificialmente uma autorização NOVA sobre uma unidade comercial
+    // que já existia: o saldo deve ser devolvido e a reserva confirmada pelo
+    // evento canônico, sem captura retroativa.
+    const lateAuthorization = randomUUID()
+    await adminPool.db
+      .update(t.tenantConsumptionReservation)
+      .set({ status: 'reserved', usageEventId: null, confirmedAt: null, authorizationId: lateAuthorization })
+      .where(eq(t.tenantConsumptionReservation.reservationId, reserved.reservationId))
+    await adminPool.db
+      .update(t.tenantConsumptionFinancialOp)
+      .set({
+        status: 'reserved',
+        capturedAt: null,
+        authorizationId: lateAuthorization,
+        // Autorização criada DEPOIS da unidade comercial: replay tardio.
+        createdAt: new Date(),
+      })
+      .where(eq(t.tenantConsumptionFinancialOp.financialOpId, reserved.financial!.financialOpId))
+
+    const result = await withTenant(appPool.db, tenantId, (tx) =>
+      service().reconcileConsumptionReservations(tenantId, tx),
+    )
+    expect(result.financialCaptured).toBe(0)
+    expect((await ledger(tenantId)).filter((entry) => entry.entryType === 'debit')).toHaveLength(1)
+    expect(event.eventId).not.toBeNull()
+  })
+
+  it('falha ao liberar autorização histórica não aborta a reconciliação do tenant', async () => {
+    const { tenantId, period } = await createCommercialTenant()
+    await credit(tenantId, 20_000)
+    const reserved = await reserve(tenantId)
+    await confirm(tenantId, reserved.reservationId, reserved.validationId, period.id)
+
+    // A reserva foi substituída por outra autorização, mas a operação antiga
+    // diz `reserved` enquanto o ledger já tem o débito: a liberação falha com
+    // `already_captured` e precisa virar divergência, não abortar a varredura.
+    await adminPool.db
+      .update(t.tenantConsumptionReservation)
+      .set({
+        status: 'released',
+        usageEventId: null,
+        confirmedAt: null,
+        releasedAt: new Date(),
+        authorizationId: randomUUID(),
+      })
+      .where(eq(t.tenantConsumptionReservation.reservationId, reserved.reservationId))
+    await adminPool.db
+      .update(t.tenantConsumptionFinancialOp)
+      .set({ status: 'reserved' })
+      .where(eq(t.tenantConsumptionFinancialOp.financialOpId, reserved.financial!.financialOpId))
+
+    const result = await withTenant(appPool.db, tenantId, (tx) =>
+      service().reconcileConsumptionReservations(tenantId, tx),
+    )
+    expect(result.financialAmbiguous).toBe(1)
+    const [op] = await adminPool.db
+      .select()
+      .from(t.tenantConsumptionFinancialOp)
+      .where(eq(t.tenantConsumptionFinancialOp.financialOpId, reserved.financial!.financialOpId))
+    expect(op?.status).toBe('ambiguous')
   })
 
   it('reconciliação concorrente com processamento normal não gera deadlock nem débito duplicado', async () => {

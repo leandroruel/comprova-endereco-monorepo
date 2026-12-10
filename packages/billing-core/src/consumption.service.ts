@@ -30,7 +30,6 @@ import {
   and,
   captureConsumptionWallet,
   eq,
-  inArray,
   isNull,
   releaseConsumptionWallet,
   reserveConsumptionWallet,
@@ -541,26 +540,6 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
       .limit(1)
       .for('update')
     return op
-  }
-
-  /**
-   * Indica se a validação já teve captura financeira efetiva em qualquer
-   * autorização. Serve para distinguir "unidade canônica já liquidada" de uma
-   * unidade legada cuja reserva/origem desapareceu antes de qualquer débito.
-   */
-  const hasCapturedFinancial = async (c: DbTx, tenantId: string, validationId: string): Promise<boolean> => {
-    const [row] = await c
-      .select({ financialOpId: t.tenantConsumptionFinancialOp.financialOpId })
-      .from(t.tenantConsumptionFinancialOp)
-      .where(
-        and(
-          eq(t.tenantConsumptionFinancialOp.tenantId, tenantId),
-          eq(t.tenantConsumptionFinancialOp.validationId, validationId),
-          inArray(t.tenantConsumptionFinancialOp.status, ['captured', 'not_required']),
-        ),
-      )
-      .limit(1)
-    return row !== undefined
   }
 
   const findCanonicalBillingUnit = async (
@@ -1305,11 +1284,7 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
       // A identidade comercial canônica prevalece sobre qualquer nova
       // autorização. Se a validação já foi faturada, nunca capturamos de novo.
       const canonical = await findCanonicalBillingUnit(c, input.tenantId, input.validationId)
-      const canonicalSettled =
-        canonical !== undefined &&
-        (existingReservation?.status === 'confirmed' ||
-          (await hasCapturedFinancial(c, input.tenantId, input.validationId)))
-      if (canonical && canonicalSettled) {
+      if (canonical) {
         if (existingReservation?.status === 'confirmed') {
           if (existingReservation.usageEventId !== canonical.eventId) {
             throw new ConsumptionServiceError(
@@ -2216,12 +2191,31 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
       for (const reservation of toConfirm) {
         await lockReservation(c, tenantId, reservation.reservationId)
         const op = await findFinancialOp(c, tenantId, reservation.reservationId, reservation.authorizationId)
+        // Replay tardio: a unidade comercial já existia antes desta
+        // autorização. O saldo é devolvido e a reserva é confirmada com o
+        // evento canônico, SEM nova captura (seria débito retroativo).
+        let lateReplaySettled = false
         if (op && reservation.bucket === 'overage' && op.createdAt > reservation.billingUnitCreatedAt) {
-          // A unidade comercial já existia quando esta autorização foi criada:
-          // é replay tardio, não uma cobrança que ficou pendente.
           if (op.status === 'reserved' || op.status === 'failed') {
-            await releaseFinancialOp(c, op, 'unidade comercial anterior à autorização')
-            financialReleased++
+            try {
+              await releaseFinancialOp(c, op, 'unidade comercial anterior à autorização')
+              financialReleased++
+              lateReplaySettled = true
+            } catch (error) {
+              if (!(error instanceof ConsumptionServiceError)) throw error
+              financialAmbiguous++
+              recordDivergence({
+                type: 'financial_settlement_failed',
+                reservationId: reservation.reservationId,
+                financialOpId: op.financialOpId,
+                description: error.message,
+              })
+              await markFinancialAmbiguous(op.financialOpId, 'falha ao liberar autorização tardia')
+              await markReservationAmbiguous(reservation.reservationId, 'falha ao liberar autorização tardia')
+              continue
+            }
+          } else if (op.status === 'released') {
+            lateReplaySettled = true
           } else if (op.status === 'captured') {
             await markFinancialAmbiguous(
               op.financialOpId,
@@ -2268,7 +2262,7 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
             await markReservationAmbiguous(reservation.reservationId, 'falha ao liberar saldo da franquia')
             continue
           }
-        } else if (op && reservation.bucket === 'overage') {
+        } else if (op && reservation.bucket === 'overage' && !lateReplaySettled) {
           try {
             const captured = await captureFinancialOp(c, op, {
               usageEventId: reservation.eventId,
@@ -2455,14 +2449,26 @@ export const makeConsumptionService = (deps: ConsumptionServiceDeps) => {
         await lockReservation(c, tenantId, op.reservationId)
         if (staleAuthorization) {
           if (op.status === 'reserved') {
-            await releaseFinancialOp(c, op, 'autorização histórica substituída; liberação de saldo antigo')
-            financialReleased++
-            recordDivergence({
-              type: 'reserved_financial_without_active_reservation',
-              reservationId: op.reservationId,
-              financialOpId: op.financialOpId,
-              description: 'Saldo de uma autorização histórica foi liberado sem captura',
-            })
+            try {
+              await releaseFinancialOp(c, op, 'autorização histórica substituída; liberação de saldo antigo')
+              financialReleased++
+              recordDivergence({
+                type: 'reserved_financial_without_active_reservation',
+                reservationId: op.reservationId,
+                financialOpId: op.financialOpId,
+                description: 'Saldo de uma autorização histórica foi liberado sem captura',
+              })
+            } catch (error) {
+              if (!(error instanceof ConsumptionServiceError)) throw error
+              financialAmbiguous++
+              recordDivergence({
+                type: 'financial_settlement_failed',
+                reservationId: op.reservationId,
+                financialOpId: op.financialOpId,
+                description: error.message,
+              })
+              await markFinancialAmbiguous(op.financialOpId, 'falha ao liberar autorização histórica')
+            }
           } else if (op.status === 'captured' && reservationStatus !== 'confirmed') {
             await markFinancialAmbiguous(op.financialOpId, 'captura histórica sem consumo confirmado')
             financialAmbiguous++
