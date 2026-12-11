@@ -4,6 +4,7 @@ import {
   and,
   desc,
   eq,
+  findActiveBillingPeriod,
   getWalletBalance,
   inArray,
   listWalletLedger,
@@ -96,9 +97,80 @@ export const makeWalletService = (deps: {
         }
       }
 
+      // Consumo do ciclo vigente para a área do cliente: franquia contratada,
+      // consumida/restante e excedente confirmado, reservado e disponível.
+      let consumption: {
+        includedValidations: number
+        confirmedUnits: number
+        remainingIncludedUnits: number
+        overageConfirmedUnits: number
+        overageReservedUnits: number
+        overageEnabled: boolean
+        overageLimitType: 'limited' | 'unlimited'
+        overageLimitAdditional: number
+        availableOverageUnits: number | null
+        periodStart: string
+        periodEnd: string
+      } | null = null
+      if (assignment) {
+        const snapshot = normalizeCommercialSnapshot(assignment.assignment.commercialSnapshot)
+        const period = await findActiveBillingPeriod(tx, tenantId, new Date())
+        if (period) {
+          const [usage] = await tx.execute<{ confirmed: number | string }>(sql`
+            SELECT COALESCE(SUM(units), 0)::int AS confirmed
+            FROM usage_event
+            WHERE tenant_id = app_tenant_id()
+              AND billing_period_id = ${period.id}
+              AND billable = true
+              AND validation_id IS NOT NULL
+          `)
+          const [reserved] = await tx.execute<{ units: number | string }>(sql`
+            SELECT COALESCE(SUM(op.units), 0)::int AS units
+            FROM tenant_consumption_financial_op op
+            JOIN tenant_consumption_reservation r
+              ON r.tenant_id = op.tenant_id
+             AND r.reservation_id = op.reservation_id
+             AND r.authorization_id = op.authorization_id
+            WHERE op.tenant_id = app_tenant_id()
+              AND r.billing_period_id = ${period.id}
+              AND r.status = 'reserved'
+              AND op.status IN ('reserved', 'not_required')
+          `)
+          const [settings] = await tx
+            .select({
+              overageEnabled: t.tenantBillingSettings.overageEnabled,
+              overageLimitType: t.tenantBillingSettings.overageLimitType,
+              overageLimitAdditional: t.tenantBillingSettings.overageLimitAdditional,
+            })
+            .from(t.tenantBillingSettings)
+            .where(eq(t.tenantBillingSettings.tenantId, tenantId))
+            .limit(1)
+          const confirmed = Number(usage?.confirmed ?? 0)
+          const confirmedOverage = Math.max(0, confirmed - snapshot.includedValidations)
+          const reservedOverage = Number(reserved?.units ?? 0)
+          const limitType = settings?.overageLimitType ?? 'limited'
+          const limitAdditional = settings?.overageLimitAdditional ?? 0
+          consumption = {
+            includedValidations: snapshot.includedValidations,
+            confirmedUnits: confirmed,
+            remainingIncludedUnits: Math.max(0, snapshot.includedValidations - confirmed),
+            overageConfirmedUnits: confirmedOverage,
+            overageReservedUnits: reservedOverage,
+            overageEnabled: settings?.overageEnabled ?? false,
+            overageLimitType: limitType,
+            overageLimitAdditional: limitAdditional,
+            availableOverageUnits:
+              limitType === 'unlimited' ? null : Math.max(0, limitAdditional - confirmedOverage - reservedOverage),
+            periodStart: period.periodStart.toISOString(),
+            periodEnd: period.periodEnd.toISOString(),
+          }
+        }
+      }
+
       return {
         tenantId,
         currency: balance?.currency ?? overage.currency,
+        consumption,
         balance: {
           availableBalanceMicros: (balance?.availableBalanceMicros ?? 0n).toString(),
           reservedBalanceMicros: (balance?.reservedBalanceMicros ?? 0n).toString(),

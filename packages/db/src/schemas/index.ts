@@ -39,6 +39,7 @@ import {
   tenantBillingSettings,
   tenantConsumptionReservation,
   tenantConsumptionFinancialOp,
+  walletRecharge,
 } from './billing.js'
 export {
   billingPlan,
@@ -50,6 +51,7 @@ export {
   tenantBillingSettings,
   tenantConsumptionReservation,
   tenantConsumptionFinancialOp,
+  walletRecharge,
 }
 import { billingPlanService, catalogService } from './catalog.js'
 export { billingPlanService, catalogService }
@@ -90,6 +92,8 @@ export type {
   NewTenantConsumptionReservation,
   TenantConsumptionFinancialOp,
   NewTenantConsumptionFinancialOp,
+  WalletRecharge,
+  NewWalletRecharge,
   Invoice,
   NewInvoice,
   Payment,
@@ -215,6 +219,8 @@ export const schema = {
   tenantConsumptionReservation,
   // Operação financeira da reserva de excedente (migration 0111)
   tenantConsumptionFinancialOp,
+  // Recarga pré-paga da wallet (migration 0116)
+  walletRecharge,
   // Catálogo comercial (migration 0097)
   catalogService,
   billingPlanService,

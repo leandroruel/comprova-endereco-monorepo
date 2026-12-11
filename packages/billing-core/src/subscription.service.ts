@@ -129,6 +129,7 @@ export class SubscriptionService {
     private readonly customerService: CustomerService,
     private readonly invoiceService: InvoiceService,
     private readonly notifications?: SubscriptionNotificationHooks,
+    private readonly rechargeEvents?: { handle(event: NormalizedWebhookEvent): Promise<boolean> },
   ) {}
 
   /**
@@ -1152,6 +1153,10 @@ export class SubscriptionService {
   }
 
   private async dispatchWebhookEvent(event: NormalizedWebhookEvent, tenantId: string | null): Promise<void> {
+    // Recargas da wallet têm pipeline próprio (crédito/compensação) e não
+    // devem ser interpretadas como pagamento de assinatura.
+    if (this.rechargeEvents && (await this.rechargeEvents.handle(event))) return
+
     switch (event.type) {
       case 'subscription.created':
       case 'subscription.updated':
@@ -1252,6 +1257,19 @@ export class SubscriptionService {
   // ---------------------------------------------------------------------------
   // Handlers Privados
   // ---------------------------------------------------------------------------
+
+  /**
+   * Re-sincroniza uma assinatura com o provedor (reconciliação agendada ou
+   * manual). Usa exatamente o mesmo caminho dos webhooks: a leitura é feita no
+   * provedor no momento da chamada, nunca a partir de um evento antigo.
+   */
+  async reconcileSubscription(
+    providerSubscriptionId: string,
+    providerName: string,
+    tenantId: string,
+  ): Promise<void> {
+    return this.syncSubscription(providerSubscriptionId, providerName, tenantId)
+  }
 
   private async syncSubscription(
     providerSubscriptionId: string,

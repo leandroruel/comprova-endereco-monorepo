@@ -7,6 +7,10 @@ export interface Metrics {
   httpErrors: Counter<string>
   holderDocumentUploads: Counter<string>
   consumptionFinancialOperations: Counter<string>
+  /** Ciclo de recargas da wallet (created/credited/refund/dispute...). */
+  billingRecharges: Counter<string>
+  /** Reconciliações agendadas (kind: subscription|recharge|webhook, outcome). */
+  billingReconciliation: Counter<string>
 }
 
 export function createMetrics(): Metrics {
@@ -53,6 +57,21 @@ export function createMetrics(): Metrics {
     registers: [registry],
   })
 
+  // Recargas e reconciliação com o provedor. Labels apenas de
+  // outcome/tipo, nunca identificadores de tenant ou pagamento.
+  const billingRecharges = new Counter({
+    name: 'billing_recharges_total',
+    help: 'Wallet recharge lifecycle events',
+    labelNames: ['outcome'],
+    registers: [registry],
+  })
+  const billingReconciliation = new Counter({
+    name: 'billing_reconciliation_total',
+    help: 'Billing reconciliation executions and divergences',
+    labelNames: ['kind', 'outcome'],
+    registers: [registry],
+  })
+
   return {
     registry,
     httpRequests,
@@ -60,5 +79,7 @@ export function createMetrics(): Metrics {
     httpErrors,
     holderDocumentUploads,
     consumptionFinancialOperations,
+    billingRecharges,
+    billingReconciliation,
   }
 }

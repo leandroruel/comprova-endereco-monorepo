@@ -558,6 +558,7 @@ export const buildApp = async (deps: AppDeps): Promise<FastifyInstance> => {
       if (deps.providerRegistry) {
         registerBillingRoutes(v1, {
           db: deps.db,
+          ...(deps.adminDb !== undefined ? { adminDb: deps.adminDb } : {}),
           providerRegistry: deps.providerRegistry,
           termsVersion,
           ...(notifications !== undefined ? { notifications } : {}),
@@ -595,7 +596,13 @@ export const buildApp = async (deps: AppDeps): Promise<FastifyInstance> => {
       registerBatchRoutes(v1, { db: deps.db, termsVersion })
       registerStatsRoutes(v1, { db: deps.db })
       registerUsageRoutes(v1, { db: deps.db, termsVersion })
-      registerWalletRoutes(v1, { db: deps.db, logger: deps.logger, metrics: deps.metrics })
+      registerWalletRoutes(v1, {
+        db: deps.db,
+        logger: deps.logger,
+        metrics: deps.metrics,
+        ...(deps.providerRegistry !== undefined ? { providerRegistry: deps.providerRegistry } : {}),
+        ...(deps.adminDb !== undefined ? { adminDb: deps.adminDb } : {}),
+      })
       registerMetaRoutes(v1, { db: deps.db, cache, referenceDb: deps.referenceDb })
       registerSubjectRoutes(v1, { db: deps.db })
     },

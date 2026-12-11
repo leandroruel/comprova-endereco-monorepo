@@ -450,6 +450,9 @@ importers:
       '@comprova/billing-core':
         specifier: workspace:^
         version: link:../../packages/billing-core
+      '@comprova/billing-stripe':
+        specifier: workspace:^
+        version: link:../../packages/billing-stripe
       '@comprova/checkers':
         specifier: workspace:^
         version: link:../../packages/checkers
