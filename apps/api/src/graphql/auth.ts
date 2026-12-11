@@ -15,10 +15,20 @@ export interface GraphQLContext {
   readonly db: Db
   readonly redis: unknown
   readonly logger: unknown
-  readonly config: { readonly TERMS_VERSION?: string | null }
+  readonly config: {
+    readonly TERMS_VERSION?: string | null
+    readonly TERMS_APPROVED?: string | null
+    readonly TERMS_DOCUMENT_HASH?: string | null
+  }
   readonly requestId: string
   readonly sessionUser?: SessionUser
   readonly tenant?: TenantContext
+}
+
+export interface SessionTenant {
+  readonly tenantId: string
+  readonly userId: string
+  readonly role: string
 }
 
 const unauthenticated = (message = 'autenticação necessária'): GraphQLError =>
@@ -27,8 +37,45 @@ const unauthenticated = (message = 'autenticação necessária'): GraphQLError =
 const forbidden = (message = 'acesso negado'): GraphQLError =>
   new GraphQLError(message, { extensions: { code: 'FORBIDDEN' } })
 
+/** Exige sessão de dashboard (cookie Better Auth) no contexto GraphQL. */
+export const requireSessionUser = (context: GraphQLContext): SessionUser => {
+  if (context.sessionUser === undefined) throw unauthenticated()
+  return context.sessionUser
+}
+
 /**
- * Resolve e autoriza o tenant de uma leitura GraphQL.
+ * Resolve o tenant de um módulo exclusivo do dashboard (sessão), validando
+ * membership como `requireOrganizationAccess` no REST.
+ */
+export const resolveSessionTenant = async (
+  context: GraphQLContext,
+  requestedTenantId: string,
+): Promise<SessionTenant> => {
+  const sessionUser = requireSessionUser(context)
+
+  // Consulta dentro de transação com `app.user_id` para satisfazer a política
+  // RLS de `organization_member` (mesma estratégia do plugin de escopo REST).
+  const membership = await context.db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT set_config('app.user_id', ${sessionUser.id}, true)`)
+    return tx
+      .select({ tenantId: t.organizationMember.tenantId, role: t.organizationMember.role })
+      .from(t.organizationMember)
+      .where(
+        and(
+          eq(t.organizationMember.tenantId, requestedTenantId),
+          eq(t.organizationMember.userId, sessionUser.id),
+        ),
+      )
+      .limit(1)
+  })
+
+  const member = membership[0]
+  if (member === undefined) throw forbidden('usuário não é membro da organização')
+  return { tenantId: member.tenantId, userId: sessionUser.id, role: member.role }
+}
+
+/**
+ * Resolve e autoriza o tenant de uma leitura GraphQL de consumo.
  *
  * Espelha `requireSessionOrM2MVerify` + `requireTenantMatch` do REST:
  * - credencial Bearer (M2M/user) presente: o `tenantId` pedido deve ser o do
@@ -54,28 +101,8 @@ export const resolveTenantId = async (
     return tenant.tenantId
   }
 
-  const sessionUser = context.sessionUser
-  if (sessionUser === undefined) throw unauthenticated()
-
-  // Consulta dentro de transação com `app.user_id` para satisfazer a política
-  // RLS de `organization_member` (mesma estratégia do plugin de escopo REST).
-  const membership = await context.db.transaction(async (tx) => {
-    await tx.execute(sql`SELECT set_config('app.user_id', ${sessionUser.id}, true)`)
-    return tx
-      .select({ tenantId: t.organizationMember.tenantId })
-      .from(t.organizationMember)
-      .where(
-        and(
-          eq(t.organizationMember.tenantId, requestedTenantId),
-          eq(t.organizationMember.userId, sessionUser.id),
-        ),
-      )
-      .limit(1)
-  })
-
-  const member = membership[0]
-  if (member === undefined) throw forbidden('usuário não é membro da organização')
-  return member.tenantId
+  const { tenantId } = await resolveSessionTenant(context, requestedTenantId)
+  return tenantId
 }
 
 /**

@@ -20,6 +20,7 @@ export interface ModuleContextDeps {
 }
 
 import { metaModule } from './meta/meta.module.js'
+import { organizationsModule } from './organizations/organizations.module.js'
 import { validationsModule } from './validations/validations.module.js'
 
 /**
@@ -33,6 +34,9 @@ export const loadGraphQLModules = (): GraphQLModule[] => {
 
   // Dashboard de validações
   modules.push(validationsModule)
+
+  // Dashboard de organizações (sessão)
+  modules.push(organizationsModule)
 
   // Módulos serão importados dinamicamente aqui
   // Exemplo:
