@@ -1,12 +1,13 @@
 import { defineConfig, loadEnv } from 'vite'
 import react from '@vitejs/plugin-react'
+import relay from 'vite-plugin-relay'
 import tailwindcss from '@tailwindcss/vite'
 import path from 'path'
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, path.resolve(__dirname, '../..'), ['VITE_'])
   return {
-    plugins: [react(), tailwindcss()],
+    plugins: [react(), relay, tailwindcss()],
     // Um `.env` só para o repo: é o mesmo arquivo que os scripts do backend leem
     // (`tsx --env-file=.env`), na raiz. O Vite expõe ao cliente apenas o que
     // começa com `VITE_`, então os segredos do backend não vão para o bundle.
