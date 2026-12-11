@@ -1279,7 +1279,11 @@ export class SubscriptionService {
     const provider = this.providerRegistry.get(providerName)
     const [previous] = await withTenant(this.db, tenantId, (db) =>
       db
-        .select({ status: t.tenantSubscription.status, updatedAt: t.tenantSubscription.updatedAt })
+        .select({
+          status: t.tenantSubscription.status,
+          updatedAt: t.tenantSubscription.updatedAt,
+          currentPeriodStart: t.tenantSubscription.currentPeriodStart,
+        })
         .from(t.tenantSubscription)
         .where(eq(t.tenantSubscription.providerSubscriptionId, providerSubscriptionId))
         .limit(1),
@@ -1288,8 +1292,21 @@ export class SubscriptionService {
     const [updated] = await withTenant(this.db, tenantId, async (db) => {
       // Se outro processo (ex.: webhook de cancelamento) escreveu enquanto o
       // provedor era consultado, a escrita é abortada em vez de regredir o
-      // estado local para um snapshot mais antigo.
-      await this.persistProviderSubscription(providerSubscriptionId, providerSub, db, previous?.updatedAt)
+      // estado local para um snapshot mais antigo. A proteção vale SOMENTE
+      // dentro do mesmo ciclo: uma renovação real (current_period_start maior)
+      // precisa avançar mesmo se a linha foi atualizada no meio do caminho.
+      const advancingCycle =
+        providerSub?.currentPeriodStart !== null &&
+        providerSub?.currentPeriodStart !== undefined &&
+        previous?.currentPeriodStart !== null &&
+        previous?.currentPeriodStart !== undefined &&
+        providerSub.currentPeriodStart.getTime() > previous.currentPeriodStart.getTime()
+      await this.persistProviderSubscription(
+        providerSubscriptionId,
+        providerSub,
+        db,
+        advancingCycle ? undefined : previous?.updatedAt,
+      )
       return db
         .select({ id: t.tenantSubscription.id, status: t.tenantSubscription.status })
         .from(t.tenantSubscription)
