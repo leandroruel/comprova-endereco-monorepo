@@ -655,6 +655,7 @@ describe('concorrencia: mesma Idempotency-Key em paralelo', () => {
 
   it('mesma chave com payload diferente em corrida retorna requestMismatch e nao duplica cobranca', async () => {
     const idempotencyKey = `concurrent-${randomUUID()}`
+    const startedAt = new Date()
     const headers = { 'idempotency-key': idempotencyKey }
     const [a, b] = await Promise.all([
       postCnpj(headers),
@@ -679,7 +680,7 @@ describe('concorrencia: mesma Idempotency-Key em paralelo', () => {
     const validations = await adminPool.db
       .select({ validationId: t.validation.validationId })
       .from(t.validation)
-      .where(eq(t.validation.tenantId, tenantId))
+      .where(and(eq(t.validation.tenantId, tenantId), sql`${t.validation.createdAt} >= ${startedAt.toISOString()}`))
     expect(validations).toHaveLength(1)
     const idemRows = await adminPool.db
       .select()
