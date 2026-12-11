@@ -948,6 +948,31 @@ export const runFastPath = async (
           )
         })
       }
+      if (req.idempotencyKey !== null) {
+        // O perdedor de uma corrida também precisa validar o payload: a chave
+        // pode ter sido usada com outro corpo, e o replay do vencedor não pode
+        // ser devolvido como se fosse o resultado desta requisição.
+        const winner = await findExistingIdempotency(deps.db, tenant.tenantId, req.idempotencyKey)
+        if (winner !== null && winner.requestHash !== null && winner.requestHash !== reqHash) {
+          return {
+            validationId: persisted.replay,
+            subjectId: '',
+            addressId: null,
+            status: 'completed',
+            verdict: 'INSUFFICIENT_EVIDENCE',
+            confidence: 0,
+            score: 0,
+            explanation: 'Idempotency key used with different request body',
+            signals: [],
+            address: null,
+            policyVersion,
+            createdAt: now,
+            expiresAt: now,
+            idempotentReplay: true,
+            requestMismatch: true,
+          }
+        }
+      }
       return loadValidationForReplay(
         deps.db,
         tenant.tenantId,
