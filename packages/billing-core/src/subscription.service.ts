@@ -129,6 +129,7 @@ export class SubscriptionService {
     private readonly customerService: CustomerService,
     private readonly invoiceService: InvoiceService,
     private readonly notifications?: SubscriptionNotificationHooks,
+    private readonly rechargeEvents?: { handle(event: NormalizedWebhookEvent): Promise<boolean> },
   ) {}
 
   /**
@@ -1152,6 +1153,10 @@ export class SubscriptionService {
   }
 
   private async dispatchWebhookEvent(event: NormalizedWebhookEvent, tenantId: string | null): Promise<void> {
+    // Recargas da wallet têm pipeline próprio (crédito/compensação) e não
+    // devem ser interpretadas como pagamento de assinatura.
+    if (this.rechargeEvents && (await this.rechargeEvents.handle(event))) return
+
     switch (event.type) {
       case 'subscription.created':
       case 'subscription.updated':
@@ -1253,6 +1258,19 @@ export class SubscriptionService {
   // Handlers Privados
   // ---------------------------------------------------------------------------
 
+  /**
+   * Re-sincroniza uma assinatura com o provedor (reconciliação agendada ou
+   * manual). Usa exatamente o mesmo caminho dos webhooks: a leitura é feita no
+   * provedor no momento da chamada, nunca a partir de um evento antigo.
+   */
+  async reconcileSubscription(
+    providerSubscriptionId: string,
+    providerName: string,
+    tenantId: string,
+  ): Promise<void> {
+    return this.syncSubscription(providerSubscriptionId, providerName, tenantId)
+  }
+
   private async syncSubscription(
     providerSubscriptionId: string,
     providerName: string,
@@ -1261,14 +1279,18 @@ export class SubscriptionService {
     const provider = this.providerRegistry.get(providerName)
     const [previous] = await withTenant(this.db, tenantId, (db) =>
       db
-        .select({ status: t.tenantSubscription.status })
+        .select({
+          status: t.tenantSubscription.status,
+          updatedAt: t.tenantSubscription.updatedAt,
+          currentPeriodStart: t.tenantSubscription.currentPeriodStart,
+        })
         .from(t.tenantSubscription)
         .where(eq(t.tenantSubscription.providerSubscriptionId, providerSubscriptionId))
         .limit(1),
     )
     const providerSub = await provider.getSubscription(providerSubscriptionId)
     const [updated] = await withTenant(this.db, tenantId, async (db) => {
-      await this.persistProviderSubscription(providerSubscriptionId, providerSub, db)
+      await this.persistProviderSubscription(providerSubscriptionId, providerSub, db, previous?.updatedAt)
       return db
         .select({ id: t.tenantSubscription.id, status: t.tenantSubscription.status })
         .from(t.tenantSubscription)
@@ -1298,6 +1320,30 @@ export class SubscriptionService {
     db: DbTx,
     expectedUpdatedAt?: Date,
   ): Promise<boolean> {
+    // Compara o ciclo de entrada com a linha NO MOMENTO DA ESCRITA (sob lock):
+    // outro sync pode ter gravado um ciclo mais novo (ou uma pausa) enquanto o
+    // provedor era lido. Um ciclo estritamente mais novo sempre avança; um
+    // ciclo igual exige a mesma versão lida no início do sync.
+    const [current] = await db
+      .select({
+        currentPeriodStart: t.tenantSubscription.currentPeriodStart,
+        updatedAt: t.tenantSubscription.updatedAt,
+      })
+      .from(t.tenantSubscription)
+      .where(eq(t.tenantSubscription.providerSubscriptionId, providerSubscriptionId))
+      .limit(1)
+      .for('update')
+    // Um ciclo ESTRITAMENTE mais novo nunca usa o fence de versão no UPDATE:
+    // senão uma renovação concorrente seria descartada mesmo sendo legítima.
+    const advancingCycle =
+      providerSub !== null &&
+      providerSub.currentPeriodStart !== null &&
+      providerSub.currentPeriodStart !== undefined &&
+      current?.currentPeriodStart !== null &&
+      current?.currentPeriodStart !== undefined &&
+      providerSub.currentPeriodStart.getTime() > current.currentPeriodStart.getTime()
+    const fenceForWrite = advancingCycle ? undefined : expectedUpdatedAt
+
     if (!providerSub) {
       // A assinatura não existe mais no provider: é um snapshot terminal.
       // Encerra o ciclo ativo na mesma escrita para não deixar uma assinatura
@@ -1308,8 +1354,8 @@ export class SubscriptionService {
         .where(
           and(
             eq(t.tenantSubscription.providerSubscriptionId, providerSubscriptionId),
-            expectedUpdatedAt
-              ? sql`date_trunc('milliseconds', ${t.tenantSubscription.updatedAt}) = ${expectedUpdatedAt.toISOString()}`
+            fenceForWrite
+              ? sql`date_trunc('milliseconds', ${t.tenantSubscription.updatedAt}) = ${fenceForWrite.toISOString()}`
               : undefined,
           ),
         )
@@ -1319,6 +1365,24 @@ export class SubscriptionService {
         await this.completeActiveBillingPeriods(db, canceled.tenantId, canceled.id)
       }
       return canceledResult.length > 0
+    }
+
+    if (providerSub) {
+      const providerNonTerminal =
+        providerSub.status !== 'canceled' && providerSub.status !== 'incomplete_expired'
+      const incomingStart = providerSub.currentPeriodStart?.getTime()
+      const currentStart = current?.currentPeriodStart?.getTime()
+      if (
+        providerNonTerminal &&
+        incomingStart !== undefined &&
+        currentStart !== undefined &&
+        incomingStart === currentStart &&
+        expectedUpdatedAt !== undefined &&
+        current !== undefined &&
+        current.updatedAt.getTime() !== expectedUpdatedAt.getTime()
+      ) {
+        return false
+      }
     }
 
     // A pausa de cobrança só colapsa o status local quando o ciclo de vida
@@ -1334,6 +1398,9 @@ export class SubscriptionService {
       currentPeriodStart: providerSub.currentPeriodStart,
       currentPeriodEnd: providerSub.currentPeriodEnd,
       cancelAtPeriodEnd: providerSub.cancelAtPeriodEnd,
+      // Avança o cursor da reconciliação agendada: sem isso, o lote mais antigo
+      // seria sempre o mesmo e assinaturas depois do limite nunca seriam lidas.
+      updatedAt: new Date(),
       metadata: {
         ...providerSub.metadata,
         lastSyncedAt: new Date().toISOString(),
@@ -1353,8 +1420,8 @@ export class SubscriptionService {
       .where(
         and(
           eq(t.tenantSubscription.providerSubscriptionId, providerSubscriptionId),
-          expectedUpdatedAt
-            ? sql`date_trunc('milliseconds', ${t.tenantSubscription.updatedAt}) = ${expectedUpdatedAt.toISOString()}`
+          fenceForWrite
+            ? sql`date_trunc('milliseconds', ${t.tenantSubscription.updatedAt}) = ${fenceForWrite.toISOString()}`
             : undefined,
           // O ciclo do provider só avança. Um snapshot capturado antes de uma
           // renovação e gravado depois (webhook fora de ordem) não pode

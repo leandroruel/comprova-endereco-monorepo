@@ -131,6 +131,8 @@ function Pagination({
   )
 }
 
+const WALLET_DRAFTS_STORAGE_KEY = 'comprova:wallet-drafts:v1'
+
 interface WalletDraft {
   readonly operation: 'credit' | 'adjust'
   readonly amount: string
@@ -173,9 +175,39 @@ export function WalletSection({ tenantId }: { readonly tenantId: string }) {
   // O rascunho é vinculado ao tenant que o originou: trocar de organização sem
   // perder a chave da operação pendente impede creditar B com a chave de A e,
   // ao voltar para A, permite repetir a MESMA operação em vez de duplicá-la.
-  const [drafts, setDrafts] = useState<Record<string, WalletDraft>>({})
+  // Persistência em sessionStorage: reload da página NÃO pode gerar uma nova
+  // chave para uma operação cujo resultado ainda é desconhecido.
+  const [drafts, setDraftsState] = useState<Record<string, WalletDraft>>(() => {
+    try {
+      const raw = window.sessionStorage.getItem(WALLET_DRAFTS_STORAGE_KEY)
+      if (!raw) return {}
+      const restored = JSON.parse(raw) as Record<string, WalletDraft>
+      // Uma submissão restaurada precisa ser resolvida ANTES de qualquer nova
+      // operação: Confirm permanece desabilitado até repetir exatamente o
+      // corpo/chave originais. Rascunhos sem submissão continuam editáveis.
+      return Object.fromEntries(
+        Object.entries(restored).map(([tenant, draft]) => [
+          tenant,
+          draft.submission ? { ...draft, unresolved: true } : draft,
+        ]),
+      )
+    } catch {
+      return {}
+    }
+  })
   const draft = drafts[tenantId] ?? emptyDraft()
   const { operation, amount, reason, idempotencyKey, error, unresolved } = draft
+  const setDrafts = (updater: (current: Record<string, WalletDraft>) => Record<string, WalletDraft>) =>
+    setDraftsState((current) => {
+      const next = updater(current)
+      try {
+        window.sessionStorage.setItem(WALLET_DRAFTS_STORAGE_KEY, JSON.stringify(next))
+      } catch {
+        // Sem storage disponível, a operação continua em memória.
+      }
+      return next
+    })
+
   const updateDraft = (patch: Partial<WalletDraft>) =>
     setDrafts((current) => ({
       ...current,
@@ -249,8 +281,19 @@ export function WalletSection({ tenantId }: { readonly tenantId: string }) {
       })
     },
     onError: (cause: Error, submitted) => {
-      // Timeout/resposta desconhecida nunca gera outra chave automaticamente.
-      patchSubmittedDraft(submitted, { error: cause.message, unresolved: true })
+      // Rejeição definitiva (4xx) significa que a operação NÃO foi aplicada:
+      // o usuário pode corrigir e reenviar com outra chave. Resultado
+      // desconhecido (rede/timeout/5xx) exige replay exato da mesma operação.
+      const status = (cause as { status?: number }).status
+      // Somente validações de negócio comprovam que a operação não foi
+      // aplicada. 401/403 (autenticação/sessão) NÃO provam isso: a chave
+      // original precisa continuar pendente de replay, nunca descartada.
+      const definitiveRejection = typeof status === 'number' && [400, 402, 404, 409, 422].includes(status)
+      patchSubmittedDraft(submitted, {
+        error: cause.message,
+        unresolved: !definitiveRejection,
+        ...(definitiveRejection ? { submission: undefined, idempotencyKey: '' } : {}),
+      })
     },
   })
 

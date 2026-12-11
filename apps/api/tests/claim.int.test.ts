@@ -652,6 +652,56 @@ describe('concorrencia: mesma Idempotency-Key em paralelo', () => {
       )
     expect(idemRows.length).toBe(1)
   })
+
+  it('mesma chave com payload diferente em corrida retorna requestMismatch e nao duplica cobranca', async () => {
+    const idempotencyKey = `concurrent-${randomUUID()}`
+    const startedAt = new Date()
+    const headers = { 'idempotency-key': idempotencyKey }
+    const [a, b] = await Promise.all([
+      postCnpj(headers),
+      app.inject({
+        method: 'POST',
+        url: '/v1/validations',
+        headers: { ...authJson, ...headers },
+        payload: {
+          document: { type: 'CNPJ', value: '04252011000110' },
+          address: null,
+          legal_basis: 'FRAUD_PREVENTION',
+        },
+      }),
+    ])
+
+    const statuses = [a.statusCode, b.statusCode].sort()
+    expect(statuses).toEqual([200, 422])
+    const mismatch = a.statusCode === 422 ? a : b
+    expect(mismatch.json().code).toBe('IDEMPOTENCY_MISMATCH')
+
+    // Apenas UMA validação foi criada e nenhuma segunda cobrança aconteceu.
+    const validations = await adminPool.db
+      .select({ validationId: t.validation.validationId })
+      .from(t.validation)
+      .where(
+        and(
+          eq(t.validation.tenantId, tenantId),
+          sql`${t.validation.createdAt} >= ${startedAt.toISOString()}`,
+        ),
+      )
+    expect(validations).toHaveLength(1)
+    const idemRows = await adminPool.db
+      .select()
+      .from(t.validationIdempotency)
+      .where(
+        and(
+          eq(t.validationIdempotency.tenantId, tenantId),
+          eq(t.validationIdempotency.idempotencyKey, idempotencyKey),
+        ),
+      )
+    expect(idemRows).toHaveLength(1)
+    const debits = await adminPool.db.execute(
+      sql`SELECT entry_id FROM wallet_ledger WHERE tenant_id = ${tenantId} AND entry_type = 'debit'`,
+    )
+    expect(debits).toHaveLength(0)
+  })
 })
 
 function randomBytes32(): Buffer {

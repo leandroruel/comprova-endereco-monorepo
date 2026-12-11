@@ -63,6 +63,13 @@ export type WebhookEventType =
   | 'payment_method.detached'
   | 'customer.updated'
   | 'credit_note.created'
+  | 'checkout.session.completed'
+  | 'checkout.session.async_payment_succeeded'
+  | 'checkout.session.async_payment_failed'
+  | 'checkout.session.expired'
+  | 'charge.refunded'
+  | 'charge.dispute.created'
+  | 'charge.dispute.closed'
 
 // ============================================================================
 // Plan Features & Pricing (Shared Types)
@@ -280,6 +287,50 @@ export interface ProviderCreditNote {
 }
 
 // ============================================================================
+// Recarga pré-paga da wallet (Checkout)
+// ============================================================================
+
+export interface CreateRechargeCheckoutInput {
+  readonly rechargeId: string
+  readonly tenantId: string
+  readonly customerId?: string
+  readonly amountMicros: bigint
+  readonly currency: string
+  readonly successUrl: string
+  readonly cancelUrl: string
+  readonly idempotencyKey: string
+}
+
+export interface ProviderRechargeCheckout {
+  readonly sessionId: string
+  readonly url: string | null
+  readonly paymentIntentId: string | null
+  readonly chargeId: string | null
+  readonly status: 'open' | 'complete' | 'expired'
+  readonly paymentStatus: 'paid' | 'unpaid' | 'no_payment_required'
+  readonly amountMicros: bigint
+  readonly currency: string
+}
+
+export interface ProviderDispute {
+  readonly id: string
+  readonly chargeId: string | null
+  readonly status: string
+  readonly amountMicros: bigint
+  readonly currency: string
+}
+
+export interface ProviderRefund {
+  readonly refundId: string
+  readonly paymentIntentId: string | null
+  readonly chargeId: string | null
+  readonly amountMicros: bigint
+  readonly currency: string
+  readonly status: string
+  readonly createdAt: Date
+}
+
+// ============================================================================
 // Webhooks
 // ============================================================================
 
@@ -296,6 +347,14 @@ export interface NormalizedWebhookEvent {
   readonly providerName: string
   /** ID único do evento no provider (ex.: `evt_...` no Stripe). */
   readonly providerEventId: string
+  /** Instante de criação do evento no provider, usado para ignorar eventos antigos. */
+  readonly createdAt?: Date
+  /** Checkout Session (recarga da wallet). */
+  readonly providerCheckoutSessionId?: string
+  /** Charge associada a reembolso/disputa. */
+  readonly providerChargeId?: string
+  /** Disputa (chargeback) associada ao evento. */
+  readonly providerDisputeId?: string
   readonly providerSubscriptionId?: string
   readonly providerCustomerId?: string
   readonly providerInvoiceId?: string
@@ -467,6 +526,15 @@ export interface BillingProvider {
   // Credits
   // ---------------------------------------------------------------------------
   createCreditNote(input: CreateCreditNoteInput): Promise<ProviderCreditNote>
+
+  // ---------------------------------------------------------------------------
+  // Recarga pré-paga da wallet
+  // ---------------------------------------------------------------------------
+  createRechargeCheckout(input: CreateRechargeCheckoutInput): Promise<ProviderRechargeCheckout>
+  getRechargeCheckout(sessionId: string): Promise<ProviderRechargeCheckout | null>
+  listRefunds(paymentIntentId: string): Promise<ReadonlyArray<ProviderRefund>>
+  /** Todas as disputas de uma charge (para reconciliar sem webhook). */
+  listDisputesForCharge(chargeId: string): Promise<ReadonlyArray<ProviderDispute>>
 
   // ---------------------------------------------------------------------------
   // Webhooks

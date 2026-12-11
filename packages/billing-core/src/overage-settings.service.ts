@@ -5,9 +5,9 @@
  * atual. Toda mutação serializa o tenant com FOR UPDATE e grava a auditoria na
  * mesma transação da configuração.
  *
- * O motor de reservas será implementado no PR 4. Aqui o comprometimento atual
- * considera apenas eventos billable confirmados no período: o excedente é o
- * consumo que ultrapassa a franquia incluída no snapshot.
+ * O comprometimento atual considera eventos billable confirmados no período e
+ * unidades de excedente ainda reservadas: o excedente é o consumo que ultrapassa
+ * a franquia incluída no snapshot somado às reservas não finalizadas.
  */
 
 import type { Db, DbTx } from '@comprova/db'
@@ -221,6 +221,25 @@ const getConfirmedConsumption = async (
 }
 
 /**
+ * Unidades ainda reservadas (não finalizadas) no ciclo, de franquia e de
+ * excedente. Reservas liberadas/expiradas não comprometem mais o limite.
+ */
+const getReservedConsumptionUnits = async (
+  tx: DbTx,
+  tenantId: string,
+  billingPeriodId: string,
+): Promise<number> => {
+  const [row] = await tx.execute<{ units: number | string }>(sql`
+    SELECT COALESCE(SUM(units), 0)::int AS units
+    FROM tenant_consumption_reservation
+    WHERE tenant_id = ${tenantId}
+      AND billing_period_id = ${billingPeriodId}
+      AND status = 'reserved'
+  `)
+  return Number(row?.units ?? 0)
+}
+
+/**
  * Detecta consumo faturável sem associação que ocorreu durante o ciclo. A data
  * é usada apenas para identificar a incerteza, nunca para atribuir o evento ao
  * período. Eventos históricos fora da janela corrente não interferem.
@@ -314,6 +333,12 @@ export const makeOverageSettingsService = (deps: OverageSettingsServiceDeps) => 
     tx?: DbTx,
   ): Promise<OverageSettingsOutput> => {
     const run = async (client: DbTx): Promise<OverageSettingsOutput> => {
+      // O advisory lock do motor de consumo serializa alterações de
+      // configuração e reservas. O `FOR UPDATE` na linha do tenant é no-op sob
+      // RLS para tenants `technical`, então ele não pode ser o único lock.
+      await client.execute(
+        sql`SELECT pg_advisory_xact_lock(hashtextextended(${tenantId.toLowerCase()}::text, 0))`,
+      )
       // O mesmo lock do metering serializa alterações de configuração e consumo.
       const [tenantRow] = await client
         .select({ tenantId: t.tenant.tenantId })
@@ -403,8 +428,15 @@ export const makeOverageSettingsService = (deps: OverageSettingsServiceDeps) => 
         }
         const confirmed = await getConfirmedConsumption(client, tenantId, period.id)
         // billable inclui consumo da franquia e excedente; a franquia é
-        // descontada somente aqui, nunca pelo produtor do evento.
-        const committedOverage = Math.max(0, confirmed - safeConditions.includedValidations)
+        // descontada somente aqui, nunca pelo produtor do evento. Reservas
+        // ativas também comprometem o limite: reduzir abaixo delas permitiria
+        // capturas acima do teto recém-configurado.
+        // Comprometimento = confirmado + TODAS as reservas em aberto, antes de
+        // descontar a franquia. Somar apenas as reservas de excedente depois da
+        // franquia subestima o total quando franquia e excedente estão
+        // misturados no mesmo ciclo (confirmação fora de ordem).
+        const reservedUnits = await getReservedConsumptionUnits(client, tenantId, period.id)
+        const committedOverage = Math.max(0, confirmed + reservedUnits - safeConditions.includedValidations)
         if (
           effective.overageLimitAdditional !== null &&
           effective.overageLimitAdditional < committedOverage

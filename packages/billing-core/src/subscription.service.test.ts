@@ -868,3 +868,22 @@ describe('updateSubscription', () => {
     expect(currentAssignment).toMatchObject({ planId: PLAN_ID, endedAt: null })
   })
 })
+
+describe('sync — snapshot antigo no mesmo ciclo', () => {
+  it('não sobrescreve uma pausa gravada depois da leitura inicial', async () => {
+    provider.subscription = makeProviderSubscription({ status: 'active' })
+    const original = provider.getSubscription.bind(provider)
+    provider.getSubscription = async (id: string) => {
+      // Outro processo grava a pausa DEPOIS do início deste sync, no mesmo ciclo.
+      await adminPool.db
+        .update(t.tenantSubscription)
+        .set({ status: 'paused', updatedAt: new Date() })
+        .where(eq(t.tenantSubscription.providerSubscriptionId, id))
+      return original(id)
+    }
+
+    await handleSubscriptionEvent('evt_stale_active_same_cycle')
+
+    expect((await getLocalSubscription()).status).toBe('paused')
+  })
+})

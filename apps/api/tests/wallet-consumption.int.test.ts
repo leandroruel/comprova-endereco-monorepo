@@ -3,12 +3,15 @@ import { afterAll, describe, expect, it } from 'vitest'
 import {
   adjustWallet,
   and,
+  captureConsumptionWallet,
   createDbPool,
   creditWallet,
   eq,
   getWalletBalance,
   listWalletLedger,
   recordUsageEventInTx,
+  releaseConsumptionWallet,
+  reserveConsumptionWallet,
   runMigrations,
   sql,
   validationBillingKey,
@@ -1264,5 +1267,111 @@ describe('reconciliação financeira', () => {
     )
     expect((await ledger(tenantId)).filter((entry) => entry.entryType === 'release')).toHaveLength(0)
     expect(await balance(tenantId)).toMatchObject({ availableBalanceMicros: 0n, reservedBalanceMicros: 0n })
+  })
+})
+
+describe('AUD-05 — replay por referência valida valor no SQL', () => {
+  it('reserva: replay equivalente é aceito e divergência de valor é rejeitada', async () => {
+    const { tenantId } = await createCommercialTenant()
+    await credit(tenantId, 100_000)
+    const referenceId = randomUUID()
+    const first = await withTenant(appPool.db, tenantId, (tx) =>
+      reserveConsumptionWallet(tx, {
+        amountMicros: 20_000n,
+        walletReferenceId: referenceId,
+        currency: 'BRL',
+        idempotencyKey: `reserve:${randomUUID()}`,
+        reason: 'teste',
+        metadata: {},
+      }),
+    )
+    expect(first.status).toBe('reserved')
+
+    const equivalent = await withTenant(appPool.db, tenantId, (tx) =>
+      reserveConsumptionWallet(tx, {
+        amountMicros: 20_000n,
+        walletReferenceId: referenceId,
+        currency: 'BRL',
+        idempotencyKey: `reserve:${randomUUID()}`,
+        reason: 'teste',
+        metadata: {},
+      }),
+    )
+    expect(equivalent.status).toBe('replayed')
+
+    const divergent = await withTenant(appPool.db, tenantId, (tx) =>
+      reserveConsumptionWallet(tx, {
+        amountMicros: 30_000n,
+        walletReferenceId: referenceId,
+        currency: 'BRL',
+        idempotencyKey: `reserve:${randomUUID()}`,
+        reason: 'teste',
+        metadata: {},
+      }),
+    )
+    expect(divergent).toMatchObject({ status: 'skipped', reason: 'amount_mismatch' })
+    expect(await balance(tenantId)).toMatchObject({
+      availableBalanceMicros: 80_000n,
+      reservedBalanceMicros: 20_000n,
+    })
+  })
+
+  it('captura e liberação: replay equivalente é aceito e divergente é rejeitado', async () => {
+    const { tenantId } = await createCommercialTenant()
+    await credit(tenantId, 100_000)
+
+    const reserveOp = async (referenceId: string) =>
+      withTenant(appPool.db, tenantId, (tx) =>
+        reserveConsumptionWallet(tx, {
+          amountMicros: 20_000n,
+          walletReferenceId: referenceId,
+          currency: 'BRL',
+          idempotencyKey: `reserve:${randomUUID()}`,
+          reason: 'teste',
+          metadata: {},
+        }),
+      )
+    const captureOp = async (referenceId: string, amount: bigint) =>
+      withTenant(appPool.db, tenantId, (tx) =>
+        captureConsumptionWallet(tx, {
+          amountMicros: amount,
+          walletReferenceId: referenceId,
+          currency: 'BRL',
+          idempotencyKey: `capture:${randomUUID()}`,
+          reason: 'teste',
+          metadata: {},
+        }),
+      )
+    const releaseOp = async (referenceId: string, amount: bigint) =>
+      withTenant(appPool.db, tenantId, (tx) =>
+        releaseConsumptionWallet(tx, {
+          amountMicros: amount,
+          walletReferenceId: referenceId,
+          currency: 'BRL',
+          idempotencyKey: `release:${randomUUID()}`,
+          reason: 'teste',
+          metadata: {},
+        }),
+      )
+
+    const capturedRef = randomUUID()
+    await reserveOp(capturedRef)
+    expect((await captureOp(capturedRef, 20_000n)).status).toBe('captured')
+    expect((await captureOp(capturedRef, 20_000n)).status).toBe('replayed')
+    expect(await captureOp(capturedRef, 25_000n)).toMatchObject({
+      status: 'skipped',
+      reason: 'amount_mismatch',
+    })
+
+    const releasedRef = randomUUID()
+    await reserveOp(releasedRef)
+    expect((await releaseOp(releasedRef, 20_000n)).status).toBe('released')
+    expect((await releaseOp(releasedRef, 20_000n)).status).toBe('replayed')
+    expect(await releaseOp(releasedRef, 25_000n)).toMatchObject({
+      status: 'skipped',
+      reason: 'amount_mismatch',
+    })
+
+    expect((await ledger(tenantId)).filter((entry) => entry.entryType === 'debit')).toHaveLength(1)
   })
 })

@@ -45,6 +45,9 @@ export interface WorkerEnv {
   readonly emailReplyTo?: string
   readonly emailPayloadEncryptionKey?: string
   readonly emailPollIntervalMs: number
+  /** Credenciais Stripe para reconciliação de assinaturas e recargas. */
+  readonly stripeSecretKey?: string
+  readonly stripeWebhookSecret?: string
 }
 
 export const findRepoRoot = (startDir: string): string => {
@@ -83,6 +86,8 @@ export const workerEnvFromProcess = (env: NodeJS.ProcessEnv = process.env): Work
     emailFrom: nonEmpty(env.EMAIL_FROM),
     emailReplyTo: nonEmpty(env.EMAIL_REPLY_TO),
     emailPayloadEncryptionKey: nonEmpty(env.EMAIL_PAYLOAD_ENCRYPTION_KEY),
+    stripeSecretKey: nonEmpty(env.STRIPE_SECRET_KEY),
+    stripeWebhookSecret: nonEmpty(env.STRIPE_WEBHOOK_SECRET),
   }
 
   const parsedAnalysisMaxBytes = Number(
@@ -133,6 +138,8 @@ export const workerEnvFromProcess = (env: NodeJS.ProcessEnv = process.env): Work
     documentIntelligenceTimeoutMs: parsedDiTimeoutMs,
     documentIntelligenceMaxFileSizeMb: parsedDiMaxFileSizeMb,
     emailPollIntervalMs: parsedEmailPollIntervalMs,
+    stripeSecretKey: optional.stripeSecretKey,
+    stripeWebhookSecret: optional.stripeWebhookSecret,
     logLevel: env.LOG_LEVEL ?? 'info',
     logFile: nonEmpty(env.LOG_FILE),
     credentialIssuerOrigin: optional.credentialIssuerOrigin,

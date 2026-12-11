@@ -521,3 +521,67 @@ export const tenantConsumptionFinancialOp = pgTable(
 
 export type TenantConsumptionFinancialOp = typeof tenantConsumptionFinancialOp.$inferSelect
 export type NewTenantConsumptionFinancialOp = typeof tenantConsumptionFinancialOp.$inferInsert
+
+/** Recarga pré-paga da wallet (migration 0116). */
+export const walletRecharge = pgTable(
+  'wallet_recharge',
+  {
+    rechargeId: uuid('recharge_id').primaryKey().defaultRandom(),
+    tenantId: uuid('tenant_id')
+      .notNull()
+      .references(() => tenant.tenantId, { onDelete: 'cascade' }),
+    amountMicros: bigint('amount_micros', { mode: 'bigint' }).notNull(),
+    currency: text('currency').notNull(),
+    status: text('status')
+      .notNull()
+      .default('pending')
+      .$type<
+        | 'pending'
+        | 'action_required'
+        | 'confirmed'
+        | 'failed'
+        | 'canceled'
+        | 'refunded_partial'
+        | 'refunded_full'
+        | 'disputed'
+      >(),
+    providerName: text('provider_name').notNull().default('stripe'),
+    providerCheckoutSessionId: text('provider_checkout_session_id'),
+    providerPaymentId: text('provider_payment_id'),
+    providerChargeId: text('provider_charge_id'),
+    checkoutUrl: text('checkout_url'),
+    idempotencyKey: text('idempotency_key').notNull(),
+    creditIdempotencyKey: text('credit_idempotency_key').notNull(),
+    creditLedgerEntryId: bigint('credit_ledger_entry_id', { mode: 'bigint' }),
+    refundedMicros: bigint('refunded_micros', { mode: 'bigint' }).notNull().default(0n),
+    disputedMicros: bigint('disputed_micros', { mode: 'bigint' }).notNull().default(0n),
+    refundUpdatedAt: timestamp('refund_updated_at', { withTimezone: true }),
+    successUrl: text('success_url'),
+    cancelUrl: text('cancel_url'),
+    compensatedMicros: bigint('compensated_micros', { mode: 'bigint' }).notNull().default(0n),
+    compensationStatus: text('compensation_status')
+      .notNull()
+      .default('not_required')
+      .$type<'not_required' | 'pending' | 'applied' | 'insufficient_balance'>(),
+    disputeStatus: text('dispute_status').$type<'open' | 'won' | 'lost'>(),
+    failureReason: text('failure_reason'),
+    providerUpdatedAt: timestamp('provider_updated_at', { withTimezone: true }),
+    confirmedAt: timestamp('confirmed_at', { withTimezone: true }),
+    canceledAt: timestamp('canceled_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    unique('uq_wallet_recharge_tenant_idempotency').on(t.tenantId, t.idempotencyKey),
+    unique('uq_wallet_recharge_credit_key').on(t.creditIdempotencyKey),
+    index('idx_wallet_recharge_tenant_created').on(t.tenantId, t.createdAt),
+    check('ck_wallet_recharge_amount', sql`amount_micros > 0`),
+    check(
+      'ck_wallet_recharge_refund_bounds',
+      sql`refunded_micros <= amount_micros AND disputed_micros <= amount_micros AND compensated_micros <= refunded_micros + disputed_micros`,
+    ),
+  ],
+)
+
+export type WalletRecharge = typeof walletRecharge.$inferSelect
+export type NewWalletRecharge = typeof walletRecharge.$inferInsert
