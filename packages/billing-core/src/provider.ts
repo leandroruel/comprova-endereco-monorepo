@@ -308,7 +308,7 @@ export interface ProviderRechargeCheckout {
   readonly chargeId: string | null
   readonly status: 'open' | 'complete' | 'expired'
   readonly paymentStatus: 'paid' | 'unpaid' | 'no_payment_required'
-  readonly amountMicros: number
+  readonly amountMicros: bigint
   readonly currency: string
 }
 
@@ -316,7 +316,7 @@ export interface ProviderDispute {
   readonly id: string
   readonly chargeId: string | null
   readonly status: string
-  readonly amountMicros: number
+  readonly amountMicros: bigint
   readonly currency: string
 }
 
@@ -324,7 +324,7 @@ export interface ProviderRefund {
   readonly refundId: string
   readonly paymentIntentId: string | null
   readonly chargeId: string | null
-  readonly amountMicros: number
+  readonly amountMicros: bigint
   readonly currency: string
   readonly status: string
   readonly createdAt: Date

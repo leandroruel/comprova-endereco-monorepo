@@ -35,6 +35,7 @@ import {
   withTenant,
 } from '@comprova/db'
 import type { Logger, Metrics } from '@comprova/observability'
+import { isValidAmountForCurrency, providerAmountToMicros } from './currency.js'
 import type { NormalizedWebhookEvent, ProviderRechargeCheckout } from './provider.js'
 import type { ProviderRegistry } from './provider-registry.js'
 
@@ -90,7 +91,7 @@ export interface RechargeServiceDeps {
   readonly metrics?: Pick<Metrics, 'billingRecharges'>
 }
 
-const centsToMicros = (cents: number): bigint => BigInt(Math.round(cents)) * 10_000n
+const centsToMicros = (cents: number, currency: string): bigint => providerAmountToMicros(cents, currency)
 
 const present = (row: t.WalletRecharge): RechargeView => ({
   rechargeId: row.rechargeId,
@@ -159,7 +160,7 @@ export const makeRechargeService = (deps: RechargeServiceDeps) => {
     readonly actor: string
   }): Promise<RechargeView> => {
     const amount = input.amountMicros
-    if (amount < RECHARGE_MIN_MICROS || amount > RECHARGE_MAX_MICROS || amount % 10_000n !== 0n) {
+    if (amount < RECHARGE_MIN_MICROS || amount > RECHARGE_MAX_MICROS || !isValidAmountForCurrency(amount, input.currency)) {
       throw new RechargeError(
         'INVALID_AMOUNT',
         `O valor deve ser múltiplo de 0,01 entre ${RECHARGE_MIN_MICROS} e ${RECHARGE_MAX_MICROS} micros`,
@@ -579,7 +580,7 @@ export const makeRechargeService = (deps: RechargeServiceDeps) => {
             observe('refund_before_credit_ignored', { rechargeId: row.rechargeId }, 'warn')
             return true
           }
-          const refundedTotal = centsToMicros(Number(payload.amount_refunded ?? 0))
+          const refundedTotal = centsToMicros(Number(payload.amount_refunded ?? 0), row.currency)
           await applyRefundTotal(tx, row, {
             refundedTotalMicros: refundedTotal,
             disputedTotalMicros: row.disputedMicros,
@@ -606,7 +607,7 @@ export const makeRechargeService = (deps: RechargeServiceDeps) => {
           const outcome = typeof payload.status === 'string' ? payload.status : ''
           await applyDisputeOutcome(tx, row, {
             outcome,
-            disputedMicros: centsToMicros(Number(payload.amount ?? 0)),
+            disputedMicros: centsToMicros(Number(payload.amount ?? 0), row.currency),
             idempotencyKey: `recharge-chargeback:${row.rechargeId}:${event.providerEventId}`,
             eventAt,
           })
@@ -832,7 +833,7 @@ export const makeRechargeService = (deps: RechargeServiceDeps) => {
     // Disputas: o desfecho também é recuperado pelo provedor (não depende de
     // o webhook ter chegado).
     if (current?.providerChargeId) {
-      let disputes: readonly { id: string; status: string; amountMicros: number }[]
+      let disputes: readonly { id: string; status: string; amountMicros: bigint }[]
       try {
         disputes = await provider.listDisputesForCharge(current.providerChargeId)
       } catch (error) {
@@ -846,18 +847,17 @@ export const makeRechargeService = (deps: RechargeServiceDeps) => {
         })
         throw error
       }
+      // Agrega ANTES de escrever: uma disputa aberta nunca é escondida por um
+      // desfecho mais antigo. Compensações de perdas continuam por ID estável.
+      const hasOpenDispute = disputes.some(
+        (dispute) => dispute.status !== 'won' && dispute.status !== 'lost' && dispute.status !== 'warning_closed',
+      )
       for (const dispute of disputes) {
         await withTenant(db, tenantId, async (tx) => {
           await lockTenant(tx, tenantId)
           const row = await findById(tx, tenantId, rechargeId)
           if (!row) return
           if (dispute.status !== 'won' && dispute.status !== 'lost' && dispute.status !== 'warning_closed') {
-            // under_review/needs_response continuam ABERTAS: nunca viram
-            // `confirmed` (o desfecho ainda pode chegar depois).
-            await tx
-              .update(t.walletRecharge)
-              .set({ status: 'disputed', disputeStatus: 'open', updatedAt: new Date() })
-              .where(eq(t.walletRecharge.rechargeId, rechargeId))
             return
           }
           await applyDisputeOutcome(tx, row, {
@@ -866,6 +866,14 @@ export const makeRechargeService = (deps: RechargeServiceDeps) => {
             idempotencyKey: `recharge-chargeback-sync:${row.rechargeId}:${dispute.id}`,
             eventAt: undefined,
           })
+        })
+      }
+      if (hasOpenDispute) {
+        await withTenant(db, tenantId, async (tx) => {
+          await tx
+            .update(t.walletRecharge)
+            .set({ status: 'disputed', disputeStatus: 'open', updatedAt: new Date() })
+            .where(eq(t.walletRecharge.rechargeId, rechargeId))
         })
       }
     }

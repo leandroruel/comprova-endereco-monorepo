@@ -75,7 +75,7 @@ class FakeStripe {
       chargeId: null,
       status: 'open',
       paymentStatus: 'unpaid',
-      amountMicros: Number(input.amountMicros),
+      amountMicros: input.amountMicros,
       currency: input.currency,
     }
     this.sessions.set(sessionId, session)

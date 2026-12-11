@@ -7,6 +7,7 @@
 
 // Provider Interface & Registry
 export * from './provider.js'
+export * from './currency.js'
 export { ProviderRegistry, providerRegistry } from './provider-registry.js'
 
 // Erros e utilitários de domínio

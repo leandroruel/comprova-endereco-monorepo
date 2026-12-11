@@ -6,6 +6,7 @@
  */
 
 import Stripe from 'stripe'
+import { microsToProviderUnits, providerAmountToMicros } from '@comprova/billing-core'
 import type {
   BillingProvider,
   ProviderProduct,
@@ -66,47 +67,7 @@ const invoiceLineTypeByStripe: Record<string, ProviderInvoiceLine['type']> = {
   pending: 'pending',
 }
 
-const ZERO_DECIMAL_CURRENCIES = new Set([
-  'BIF',
-  'CLP',
-  'DJF',
-  'GNF',
-  'JPY',
-  'KMF',
-  'KRW',
-  'MGA',
-  'PAB',
-  'PYG',
-  'RWF',
-  'UGX',
-  'VND',
-  'VUV',
-  'XAF',
-  'XOF',
-  'XPF',
-])
 
-/**
- * Converte micros (1e-6 da moeda) para a unidade mínima do provedor com
- * aritmética inteira. Em moedas sem centavos (JPY, KRW etc.), a unidade é a
- * PRÓPRIA moeda inteira; dividir por 10.000 cobraria 100x o valor informado.
- */
-export const microsToProviderUnits = (micros: bigint, currency: string): number => {
-  const zeroDecimal = ZERO_DECIMAL_CURRENCIES.has(currency.toUpperCase())
-  const divisor = zeroDecimal ? 1_000_000n : 10_000n
-  if (micros % divisor !== 0n) {
-    throw new Error(
-      zeroDecimal
-        ? 'amount must be a whole number in this zero-decimal currency'
-        : 'amount must be a multiple of 0.01 in the wallet currency',
-    )
-  }
-  const units = micros / divisor
-  if (units > BigInt(Number.MAX_SAFE_INTEGER)) {
-    throw new Error('amount exceeds the supported range')
-  }
-  return Number(units)
-}
 
 export interface StripeProviderConfig {
   readonly secretKey: string
@@ -481,7 +442,7 @@ export class StripeProvider implements BillingProvider {
       refundId: string
       paymentIntentId: string | null
       chargeId: string | null
-      amountMicros: number
+      amountMicros: bigint
       currency: string
       status: string
       createdAt: Date
@@ -498,7 +459,7 @@ export class StripeProvider implements BillingProvider {
           refundId: refund.id,
           paymentIntentId: (refund.payment_intent as string) ?? null,
           chargeId: (refund.charge as string) ?? null,
-          amountMicros: this.centavosToMicros(refund.amount),
+          amountMicros: providerAmountToMicros(refund.amount, refund.currency),
           currency: refund.currency.toUpperCase(),
           status: refund.status ?? 'unknown',
           createdAt: new Date(refund.created * 1000),
@@ -517,7 +478,7 @@ export class StripeProvider implements BillingProvider {
       id: dispute.id,
       chargeId: (dispute.charge as string) ?? null,
       status: dispute.status,
-      amountMicros: this.centavosToMicros(dispute.amount),
+      amountMicros: providerAmountToMicros(dispute.amount, dispute.currency),
       currency: dispute.currency.toUpperCase(),
     }))
   }
@@ -539,7 +500,7 @@ export class StripeProvider implements BillingProvider {
       chargeId: latestCharge?.id ?? null,
       status: session.status ?? 'open',
       paymentStatus: session.payment_status,
-      amountMicros: this.centavosToMicros(session.amount_total ?? 0),
+      amountMicros: providerAmountToMicros(session.amount_total ?? 0, session.currency ?? 'brl'),
       currency: (session.currency ?? 'brl').toUpperCase(),
     }
   }

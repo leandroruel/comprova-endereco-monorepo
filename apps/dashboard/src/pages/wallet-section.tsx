@@ -285,7 +285,11 @@ export function WalletSection({ tenantId }: { readonly tenantId: string }) {
       // o usuário pode corrigir e reenviar com outra chave. Resultado
       // desconhecido (rede/timeout/5xx) exige replay exato da mesma operação.
       const status = (cause as { status?: number }).status
-      const definitiveRejection = typeof status === 'number' && status >= 400 && status < 500
+      // Somente validações de negócio comprovam que a operação não foi
+      // aplicada. 401/403 (autenticação/sessão) NÃO provam isso: a chave
+      // original precisa continuar pendente de replay, nunca descartada.
+      const definitiveRejection =
+        typeof status === 'number' && [400, 402, 404, 409, 422].includes(status)
       patchSubmittedDraft(submitted, {
         error: cause.message,
         unresolved: !definitiveRejection,

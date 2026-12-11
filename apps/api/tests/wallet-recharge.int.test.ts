@@ -65,7 +65,7 @@ class FakeStripe {
       chargeId: null,
       status: 'open',
       paymentStatus: 'unpaid',
-      amountMicros: Number(input.amountMicros),
+      amountMicros: input.amountMicros,
       currency: input.currency,
     }
     this.sessions.set(sessionId, session)
@@ -86,7 +86,7 @@ class FakeStripe {
 
   readonly disputes = new Map<
     string,
-    { id: string; chargeId: string | null; status: string; amountMicros: number; currency: string }
+    { id: string; chargeId: string | null; status: string; amountMicros: bigint; currency: string }
   >()
 
   async listDisputesForCharge(chargeId: string) {
@@ -641,7 +641,7 @@ describe('recarga — desfechos de disputa e bordas', () => {
       refundId: `re_${recharge.rechargeId}`,
       paymentIntentId: `pi_${recharge.rechargeId}`,
       chargeId: `ch_${recharge.rechargeId}`,
-      amountMicros: 20_000_000,
+      amountMicros: 20_000_000n,
       currency: 'BRL',
       status: 'succeeded',
       createdAt: new Date(),
@@ -672,7 +672,7 @@ describe('recarga — reconciliação de disputa sem webhook', () => {
       id: `dp_${recharge.rechargeId}`,
       chargeId: `ch_${recharge.rechargeId}`,
       status: 'lost',
-      amountMicros: 100_000_000,
+      amountMicros: 100_000_000n,
       currency: 'BRL',
     })
     const synced = await service().syncRecharge(tenantId, recharge.rechargeId)
