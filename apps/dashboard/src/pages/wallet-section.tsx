@@ -288,8 +288,7 @@ export function WalletSection({ tenantId }: { readonly tenantId: string }) {
       // Somente validações de negócio comprovam que a operação não foi
       // aplicada. 401/403 (autenticação/sessão) NÃO provam isso: a chave
       // original precisa continuar pendente de replay, nunca descartada.
-      const definitiveRejection =
-        typeof status === 'number' && [400, 402, 404, 409, 422].includes(status)
+      const definitiveRejection = typeof status === 'number' && [400, 402, 404, 409, 422].includes(status)
       patchSubmittedDraft(submitted, {
         error: cause.message,
         unresolved: !definitiveRejection,

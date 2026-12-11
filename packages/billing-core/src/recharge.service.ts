@@ -160,7 +160,11 @@ export const makeRechargeService = (deps: RechargeServiceDeps) => {
     readonly actor: string
   }): Promise<RechargeView> => {
     const amount = input.amountMicros
-    if (amount < RECHARGE_MIN_MICROS || amount > RECHARGE_MAX_MICROS || !isValidAmountForCurrency(amount, input.currency)) {
+    if (
+      amount < RECHARGE_MIN_MICROS ||
+      amount > RECHARGE_MAX_MICROS ||
+      !isValidAmountForCurrency(amount, input.currency)
+    ) {
       throw new RechargeError(
         'INVALID_AMOUNT',
         `O valor deve ser múltiplo de 0,01 entre ${RECHARGE_MIN_MICROS} e ${RECHARGE_MAX_MICROS} micros`,
@@ -850,7 +854,8 @@ export const makeRechargeService = (deps: RechargeServiceDeps) => {
       // Agrega ANTES de escrever: uma disputa aberta nunca é escondida por um
       // desfecho mais antigo. Compensações de perdas continuam por ID estável.
       const hasOpenDispute = disputes.some(
-        (dispute) => dispute.status !== 'won' && dispute.status !== 'lost' && dispute.status !== 'warning_closed',
+        (dispute) =>
+          dispute.status !== 'won' && dispute.status !== 'lost' && dispute.status !== 'warning_closed',
       )
       for (const dispute of disputes) {
         await withTenant(db, tenantId, async (tx) => {

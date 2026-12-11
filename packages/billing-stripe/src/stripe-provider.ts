@@ -67,8 +67,6 @@ const invoiceLineTypeByStripe: Record<string, ProviderInvoiceLine['type']> = {
   pending: 'pending',
 }
 
-
-
 export interface StripeProviderConfig {
   readonly secretKey: string
   readonly webhookSecret: string
