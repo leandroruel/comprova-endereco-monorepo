@@ -1290,22 +1290,24 @@ export class SubscriptionService {
     )
     const providerSub = await provider.getSubscription(providerSubscriptionId)
     const [updated] = await withTenant(this.db, tenantId, async (db) => {
-      // Se outro processo (ex.: webhook de cancelamento) escreveu enquanto o
-      // provedor era consultado, a escrita é abortada em vez de regredir o
-      // estado local para um snapshot mais antigo. A proteção vale SOMENTE
-      // dentro do mesmo ciclo: uma renovação real (current_period_start maior)
-      // precisa avançar mesmo se a linha foi atualizada no meio do caminho.
-      const advancingCycle =
-        providerSub?.currentPeriodStart !== null &&
-        providerSub?.currentPeriodStart !== undefined &&
+      // Fence APENAS para o caso de um snapshot não terminal lido antes de um
+      // cancelamento: se a linha foi alterada no meio do sync, não reativa no
+      // mesmo ciclo ou em um mais antigo. Descancelamentos e renovações reais
+      // continuam aplicando normalmente, inclusive em concorrência.
+      const localTerminal = previous?.status === 'canceled' || previous?.status === 'incomplete_expired'
+      const providerNonTerminal =
+        providerSub !== null && providerSub.status !== 'canceled' && providerSub.status !== 'incomplete_expired'
+      const sameOrOlderCycle =
         previous?.currentPeriodStart !== null &&
         previous?.currentPeriodStart !== undefined &&
-        providerSub.currentPeriodStart.getTime() > previous.currentPeriodStart.getTime()
+        providerSub?.currentPeriodStart !== null &&
+        providerSub?.currentPeriodStart !== undefined &&
+        providerSub.currentPeriodStart.getTime() <= previous.currentPeriodStart.getTime()
       await this.persistProviderSubscription(
         providerSubscriptionId,
         providerSub,
         db,
-        advancingCycle ? undefined : previous?.updatedAt,
+        localTerminal && providerNonTerminal && sameOrOlderCycle ? previous?.updatedAt : undefined,
       )
       return db
         .select({ id: t.tenantSubscription.id, status: t.tenantSubscription.status })
