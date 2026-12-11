@@ -7,6 +7,7 @@ export interface OrganizationContext {
   readonly tenantId: string
   readonly userId: string
   readonly role: string
+  readonly source: 'verifier' | 'admin'
 }
 
 declare module 'fastify' {
@@ -67,6 +68,7 @@ export const requireOrganizationAccess =
       tenantId,
       userId: sessionUser.id,
       role,
+      source: 'verifier',
     }
   }
 

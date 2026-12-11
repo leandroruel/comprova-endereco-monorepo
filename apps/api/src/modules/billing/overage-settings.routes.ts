@@ -46,7 +46,7 @@ const requireBillingSettingsAccess =
       if (!membership) {
         return reply.code(403).type(PROBLEM_CONTENT_TYPE).send(problems.forbidden())
       }
-      request.organization = { tenantId: membership.tenantId, userId: sessionUser.id, role: membership.role }
+      request.organization = { tenantId: membership.tenantId, userId: sessionUser.id, role: membership.role, source: 'verifier' }
       return
     }
 
@@ -87,6 +87,7 @@ const requireBillingSettingsAccess =
       tenantId: membership.tenantId,
       userId: sessionUser.id,
       role: membership.role,
+      source: 'verifier',
     }
   }
 
