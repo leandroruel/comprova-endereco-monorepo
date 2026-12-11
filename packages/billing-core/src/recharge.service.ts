@@ -305,7 +305,8 @@ export const makeRechargeService = (deps: RechargeServiceDeps) => {
       const [replayed] = await c
         .update(t.walletRecharge)
         .set({
-          status: row.disputeStatus === 'open' ? 'disputed' : (row.refundedMicros > 0n ? row.status : 'confirmed'),
+          status:
+            row.disputeStatus === 'open' ? 'disputed' : row.refundedMicros > 0n ? row.status : 'confirmed',
           providerPaymentId: refs.paymentId ?? row.providerPaymentId,
           providerChargeId: refs.chargeId ?? row.providerChargeId,
           providerUpdatedAt: eventAt ?? row.providerUpdatedAt,
@@ -465,7 +466,10 @@ export const makeRechargeService = (deps: RechargeServiceDeps) => {
         disputedMicros: params.disputedTotalMicros,
         compensatedMicros: row.compensatedMicros + compensation.applied,
         compensationStatus:
-          row.compensatedMicros + compensation.applied >= (params.refundedTotalMicros + params.disputedTotalMicros) ? 'applied' : compensation.status,
+          row.compensatedMicros + compensation.applied >=
+          params.refundedTotalMicros + params.disputedTotalMicros
+            ? 'applied'
+            : compensation.status,
         failureReason: null,
         refundUpdatedAt: params.eventAt ?? row.refundUpdatedAt,
         updatedAt: new Date(),
@@ -903,7 +907,8 @@ export const makeRechargeService = (deps: RechargeServiceDeps) => {
       // Se houver qualquer disputa aberta, a recarga permanece 'disputed'.
       // Só marca como 'confirmed' quando TODAS as disputas fecham sem perda.
       const hasOpenDispute = disputes.some(
-        (dispute) => dispute.status !== 'won' && dispute.status !== 'lost' && dispute.status !== 'warning_closed',
+        (dispute) =>
+          dispute.status !== 'won' && dispute.status !== 'lost' && dispute.status !== 'warning_closed',
       )
       const allWon = disputes.length > 0 && disputes.every((d) => d.status === 'won')
       const allLost = disputes.length > 0 && disputes.every((d) => d.status === 'lost')
@@ -925,7 +930,7 @@ export const makeRechargeService = (deps: RechargeServiceDeps) => {
           await applyRefundTotal(tx, row, {
             refundedTotalMicros: snapshot.refundedMicros,
             disputedTotalMicros: disputes.reduce((sum, d) => sum + BigInt(d.amountMicros), 0n),
-            idempotencyKey: `recharge-chargeback-sync:${snapshot.rechargeId}:${disputes.map(d => d.id).join(',')}`,
+            idempotencyKey: `recharge-chargeback-sync:${snapshot.rechargeId}:${disputes.map((d) => d.id).join(',')}`,
             eventAt: undefined,
             reason: 'Compensação de chargeback da recarga (reconciliação)',
           })
@@ -1000,6 +1005,6 @@ export const makeRechargeService = (deps: RechargeServiceDeps) => {
     syncRecharge,
     listRecharges,
     getRecharge,
-}
+  }
 }
 export type RechargeService = ReturnType<typeof makeRechargeService>

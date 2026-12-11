@@ -193,7 +193,6 @@ export const resolveEffectiveSettings = (
   return { overageEnabled: true, overageLimitType: 'unlimited', overageLimitAdditional: null }
 }
 
-
 const present = (
   settings: t.TenantBillingSettings,
   conditions: CommercialConditions,

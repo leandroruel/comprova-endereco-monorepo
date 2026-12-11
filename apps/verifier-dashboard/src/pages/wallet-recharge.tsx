@@ -132,7 +132,11 @@ export function WalletRechargeSection({
     const payloadHash = JSON.stringify(payload)
     const key = idempotencyKey ?? crypto.randomUUID()
     // Se já existe uma chave para este payload diferente, gera nova
-    if (idempotencyKey && lastPayloadHash !== null && lastPayloadHash !== JSON.stringify({ amountMicros: parseMoneyMicros(amount) ?? '0', currency })) {
+    if (
+      idempotencyKey &&
+      lastPayloadHash !== null &&
+      lastPayloadHash !== JSON.stringify({ amountMicros: parseMoneyMicros(amount) ?? '0', currency })
+    ) {
       setIdempotencyKey(crypto.randomUUID())
     } else if (!idempotencyKey) {
       setIdempotencyKey(key)
@@ -257,7 +261,10 @@ export function WalletRechargeSection({
             <Button
               size="small"
               variant="secondary"
-              disabled={recharges.length < PAGE_SIZE && offset + recharges.length < rechargesQuery.data?.limit + offset}
+              disabled={
+                recharges.length < PAGE_SIZE &&
+                offset + recharges.length < rechargesQuery.data?.limit + offset
+              }
               onClick={() => setOffset(offset + PAGE_SIZE)}
             >
               Próxima

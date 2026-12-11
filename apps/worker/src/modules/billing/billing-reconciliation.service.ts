@@ -105,35 +105,35 @@ export const billingReconciliationTick = async (deps: {
     .orderBy(asc(t.tenantSubscription.updatedAt))
     .limit(batchSize)
 
-    // Processar fora da transação principal: não manter conexão aberta durante chamadas externas
-    for (const subscription of subscriptions) {
-      if (!subscription.providerSubscriptionId) continue
-      try {
-        await subscriptionService.reconcileSubscription(
-          subscription.providerSubscriptionId,
-          subscription.providerName,
-          subscription.tenantId,
-        )
-        result.subscriptions++
-        observe('subscription', 'synced')
-      } catch (error) {
-        result.failures++
-        observe('subscription', 'failed')
-        logger.error(
-          {
-            event: 'billing.reconciliation.subscription_failed',
-            tenantId: subscription.tenantId,
-            providerSubscriptionId: subscription.providerSubscriptionId,
-            error: error instanceof Error ? error.message : String(error),
-          },
-          'subscription reconciliation failed',
-        )
-      }
+  // Processar fora da transação principal: não manter conexão aberta durante chamadas externas
+  for (const subscription of subscriptions) {
+    if (!subscription.providerSubscriptionId) continue
+    try {
+      await subscriptionService.reconcileSubscription(
+        subscription.providerSubscriptionId,
+        subscription.providerName,
+        subscription.tenantId,
+      )
+      result.subscriptions++
+      observe('subscription', 'synced')
+    } catch (error) {
+      result.failures++
+      observe('subscription', 'failed')
+      logger.error(
+        {
+          event: 'billing.reconciliation.subscription_failed',
+          tenantId: subscription.tenantId,
+          providerSubscriptionId: subscription.providerSubscriptionId,
+          error: error instanceof Error ? error.message : String(error),
+        },
+        'subscription reconciliation failed',
+      )
     }
+  }
 
-    // 2. Recargas inconclusivas ou com compensação pendente.
-    // Inclui status 'failed' para recuperar pagamentos com sucesso após falha.
-    const recharges = await adminDb.execute<{ recharge_id: string; tenant_id: string }>(sql`
+  // 2. Recargas inconclusivas ou com compensação pendente.
+  // Inclui status 'failed' para recuperar pagamentos com sucesso após falha.
+  const recharges = await adminDb.execute<{ recharge_id: string; tenant_id: string }>(sql`
       SELECT recharge_id, tenant_id
       FROM wallet_recharge
       WHERE (
@@ -144,44 +144,44 @@ export const billingReconciliationTick = async (deps: {
       ORDER BY updated_at ASC
       LIMIT ${batchSize}
     `)
-    for (const recharge of recharges) {
-      try {
-        await rechargeService.syncRecharge(recharge.tenant_id, recharge.recharge_id)
-        result.recharges++
-        observe('recharge', 'synced')
-      } catch (error) {
-        result.failures++
-        observe('recharge', 'failed')
-        logger.error(
-          {
-            event: 'billing.reconciliation.recharge_failed',
-            tenantId: recharge.tenant_id,
-            rechargeId: recharge.recharge_id,
-            error: error instanceof Error ? error.message : String(error),
-          },
-          'recharge reconciliation failed',
-        )
-      }
+  for (const recharge of recharges) {
+    try {
+      await rechargeService.syncRecharge(recharge.tenant_id, recharge.recharge_id)
+      result.recharges++
+      observe('recharge', 'synced')
+    } catch (error) {
+      result.failures++
+      observe('recharge', 'failed')
+      logger.error(
+        {
+          event: 'billing.reconciliation.recharge_failed',
+          tenantId: recharge.tenant_id,
+          rechargeId: recharge.recharge_id,
+          error: error instanceof Error ? error.message : String(error),
+        },
+        'recharge reconciliation failed',
+      )
     }
+  }
 
-    // 3. Webhooks com erro persistente viram sinal operacional.
-    const [webhookError] = await adminDb.execute<{ count: number }>(sql`
+  // 3. Webhooks com erro persistente viram sinal operacional.
+  const [webhookError] = await adminDb.execute<{ count: number }>(sql`
       SELECT count(*)::int AS count
       FROM provider_webhook_event
       WHERE processing_error IS NOT NULL AND processed_at IS NULL
     `)
-    result.webhookErrors = Number(webhookError?.count ?? 0)
-    if (result.webhookErrors > 0) {
-      observe('webhook', 'persistent_error')
-      logger.warn(
-        { event: 'billing.reconciliation.webhook_errors', count: result.webhookErrors },
-        'provider webhooks with persistent processing error',
-      )
-    }
-
-    logger.info(
-      { event: 'billing.reconciliation.completed', ...result },
-      'billing reconciliation tick completed',
+  result.webhookErrors = Number(webhookError?.count ?? 0)
+  if (result.webhookErrors > 0) {
+    observe('webhook', 'persistent_error')
+    logger.warn(
+      { event: 'billing.reconciliation.webhook_errors', count: result.webhookErrors },
+      'provider webhooks with persistent processing error',
     )
-    return result
+  }
+
+  logger.info(
+    { event: 'billing.reconciliation.completed', ...result },
+    'billing reconciliation tick completed',
+  )
+  return result
 }
