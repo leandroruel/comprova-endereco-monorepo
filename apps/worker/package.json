@@ -9,6 +9,7 @@
   "dependencies": {
     "@comprova/api": "workspace:^",
     "@comprova/billing-core": "workspace:^",
+    "@comprova/billing-stripe": "workspace:^",
     "@comprova/checkers": "workspace:^",
     "@comprova/contracts": "workspace:^",
     "@comprova/core": "workspace:^",

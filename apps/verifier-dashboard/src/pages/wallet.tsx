@@ -9,6 +9,8 @@ import {
   type WalletOperationStatus,
 } from '@/api/client'
 import { Button } from '@/components/base/buttons/button'
+import { WalletConsumptionSection } from './wallet-consumption'
+import { WalletRechargeSection } from './wallet-recharge'
 import { Spinner } from '@/components/base/spinner/spinner'
 import {
   Table,
@@ -241,6 +243,10 @@ export function WalletPage({
         />
         <BalanceCard label="Liberações" value={formatMoney(overview.totals.releaseMicros, currency)} />
       </div>
+
+      <WalletConsumptionSection tenantId={activeOrgId} consumption={overview.consumption} />
+
+      <WalletRechargeSection tenantId={activeOrgId} currency={currency} />
 
       <Section title="Validações excedentes">
         {operationsQuery.isPending ? (

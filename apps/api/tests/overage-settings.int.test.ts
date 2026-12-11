@@ -6,6 +6,7 @@ import { createLogger, createMetrics } from '@comprova/observability'
 import {
   and,
   createDbPool,
+  creditWallet,
   eq,
   recordUsageEventInTx,
   runMigrations,
@@ -13,7 +14,7 @@ import {
   validationBillingKey,
   withTenant,
 } from '@comprova/db'
-import { makeOverageSettingsService } from '@comprova/billing-core'
+import { makeConsumptionService, makeOverageSettingsService } from '@comprova/billing-core'
 import * as t from '@comprova/db'
 import { createVerifierUser, startTestDb, startTestRedis, TEST_APP_DB_PASSWORD } from '@comprova/testing'
 import type { BillingProvider } from '@comprova/billing-core'
@@ -1040,5 +1041,222 @@ describe('Persistência, consumo e auditoria de overage settings', () => {
       overageLimitAdditional: 0,
     })
     expect(await auditOf(tenantId)).toHaveLength(0)
+  })
+})
+
+describe('AUD-01 — redução do limite adicional considera reservas', () => {
+  const setupOverage = async () => {
+    const { tenantId, ownerUserId } = await createTenantWithPlan(PLAN_WITH_CEILING, {
+      withPeriod: true,
+      includedValidations: 0,
+    })
+    const [assignment] = await adminPool.db
+      .select()
+      .from(t.tenantPlanAssignment)
+      .where(
+        and(eq(t.tenantPlanAssignment.tenantId, tenantId), sql`${t.tenantPlanAssignment.endedAt} IS NULL`),
+      )
+    await adminPool.db
+      .update(t.tenantPlanAssignment)
+      .set({
+        commercialSnapshot: {
+          ...assignment!.commercialSnapshot,
+          includedValidations: 0,
+          pricePerValidationMicros: 20_000,
+          overageAllowed: true,
+          maxOverageUnits: 500,
+        },
+      })
+      .where(eq(t.tenantPlanAssignment.assignmentId, assignment!.assignmentId))
+    await adminPool.db
+      .update(t.tenantBillingSettings)
+      .set({ overageEnabled: true, overageLimitType: 'limited', overageLimitAdditional: 100 })
+      .where(eq(t.tenantBillingSettings.tenantId, tenantId))
+    await withTenant(appPool.db, tenantId, (tx) =>
+      creditWallet(tx, 1_000_000n, 'payment', randomUUID(), 'test', 'credit', `credit:${randomUUID()}`),
+    )
+    return { tenantId, ownerUserId }
+  }
+
+  const reserve = async (tenantId: string) => {
+    const validationId = randomUUID()
+    return withTenant(appPool.db, tenantId, (tx) =>
+      makeConsumptionService({ db: appPool.db }).reserveConsumption(
+        { tenantId, validationId, idempotencyKey: validationBillingKey(validationId), units: 1 },
+        tx,
+      ),
+    )
+  }
+
+  const updateLimit = (tenantId: string, ownerUserId: string, additional: number) =>
+    makeOverageSettingsService({ db: adminPool.db }).updateOverageSettings(
+      tenantId,
+      { overageEnabled: true, overageLimitType: 'limited', overageLimitAdditional: additional },
+      ownerUserId,
+    )
+
+  it('permite redução quando o limite comporta o comprometido e rejeita abaixo das reservas', async () => {
+    const { tenantId, ownerUserId } = await setupOverage()
+    await reserve(tenantId)
+    await reserve(tenantId)
+
+    await expect(updateLimit(tenantId, ownerUserId, 5)).resolves.toMatchObject({
+      overageLimitAdditional: 5,
+    })
+    await expect(updateLimit(tenantId, ownerUserId, 2)).resolves.toMatchObject({
+      overageLimitAdditional: 2,
+    })
+    await expect(updateLimit(tenantId, ownerUserId, 1)).rejects.toMatchObject({
+      code: 'OVERAGE_LIMIT_BELOW_CONSUMPTION',
+    })
+  })
+
+  it('rejeita redução abaixo do consumo confirmado e ignora reservas liberadas', async () => {
+    const { tenantId, ownerUserId } = await setupOverage()
+    const reserved = await reserve(tenantId)
+    await withTenant(appPool.db, tenantId, (tx) =>
+      makeConsumptionService({ db: appPool.db }).releaseConsumption(
+        {
+          tenantId,
+          reservationId: reserved.reservationId,
+          attemptId: reserved.attemptId ?? undefined,
+          reason: 'teste',
+        },
+        tx,
+      ),
+    )
+    await expect(updateLimit(tenantId, ownerUserId, 1)).resolves.toMatchObject({
+      overageLimitAdditional: 1,
+    })
+
+    for (let index = 0; index < 2; index += 1) {
+      const validationId = randomUUID()
+      await withTenant(appPool.db, tenantId, (tx) =>
+        recordUsageEventInTx(tx, {
+          tenantId,
+          eventType: 'usage_event',
+          kind: 'validation',
+          units: 1,
+          validationId,
+          idempotencyKey: validationBillingKey(validationId),
+          billable: true,
+          source: 'test',
+        }),
+      )
+    }
+    await expect(updateLimit(tenantId, ownerUserId, 1)).rejects.toMatchObject({
+      code: 'OVERAGE_LIMIT_BELOW_CONSUMPTION',
+    })
+  })
+
+  it('concorrência entre redução do limite e nova reserva não deixa comprometimento acima do teto', async () => {
+    const { tenantId, ownerUserId } = await setupOverage()
+    await reserve(tenantId)
+    const [reservationResult, settingsResult] = await Promise.allSettled([
+      reserve(tenantId),
+      updateLimit(tenantId, ownerUserId, 1),
+    ])
+
+    const reservationApproved = reservationResult.status === 'fulfilled'
+    const reductionApproved = settingsResult.status === 'fulfilled'
+    // Nunca os dois podem ser aprovados: ou a reserva já existia e bloqueia a
+    // redução, ou a redução aconteceu antes e a reserva excede o teto.
+    expect(reservationApproved && reductionApproved).toBe(false)
+    if (!reservationApproved) {
+      expect((reservationResult.reason as { code?: string }).code).toMatch(/OVERAGE|INSUFFICIENT/)
+    }
+    if (!reductionApproved) {
+      expect((settingsResult.reason as { code?: string }).code).toBe('OVERAGE_LIMIT_BELOW_CONSUMPTION')
+    }
+  })
+})
+
+describe('AUD-01 — comprometimento com franquia e excedente misturados', () => {
+  it('confirmação fora de ordem não reduz o comprometimento usado pelo limite', async () => {
+    const { tenantId, ownerUserId } = await createTenantWithPlan(PLAN_WITH_CEILING, {
+      withPeriod: true,
+      includedValidations: 2,
+    })
+    const [assignment] = await adminPool.db
+      .select()
+      .from(t.tenantPlanAssignment)
+      .where(
+        and(eq(t.tenantPlanAssignment.tenantId, tenantId), sql`${t.tenantPlanAssignment.endedAt} IS NULL`),
+      )
+    await adminPool.db
+      .update(t.tenantPlanAssignment)
+      .set({
+        commercialSnapshot: {
+          ...assignment!.commercialSnapshot,
+          includedValidations: 2,
+          pricePerValidationMicros: 20_000,
+          overageAllowed: true,
+          maxOverageUnits: 500,
+        },
+      })
+      .where(eq(t.tenantPlanAssignment.assignmentId, assignment!.assignmentId))
+    await adminPool.db
+      .update(t.tenantBillingSettings)
+      .set({ overageEnabled: true, overageLimitType: 'limited', overageLimitAdditional: 100 })
+      .where(eq(t.tenantBillingSettings.tenantId, tenantId))
+    await withTenant(appPool.db, tenantId, (tx) =>
+      creditWallet(tx, 1_000_000n, 'payment', randomUUID(), 'test', 'credit', `credit:${randomUUID()}`),
+    )
+
+    const reserve = async () => {
+      const validationId = randomUUID()
+      return withTenant(appPool.db, tenantId, (tx) =>
+        makeConsumptionService({ db: appPool.db }).reserveConsumption(
+          { tenantId, validationId, idempotencyKey: validationBillingKey(validationId), units: 1 },
+          tx,
+        ),
+      )
+    }
+    const first = await reserve()
+    const second = await reserve()
+    const third = await reserve()
+    const fourth = await reserve()
+    const buckets = [first.bucket, second.bucket, third.bucket, fourth.bucket]
+    expect(buckets.filter((bucket) => bucket === 'included')).toHaveLength(2)
+    expect(buckets.filter((bucket) => bucket === 'overage')).toHaveLength(2)
+
+    // Confirma UM excedente antes das franquias: o comprometimento continua 2
+    // (um excedente confirmado + um excedente ainda reservado).
+    const overage = [first, second, third, fourth].find((reservation) => reservation.bucket === 'overage')!
+    await withTenant(appPool.db, tenantId, async (tx) => {
+      const [current] = await tx
+        .select()
+        .from(t.tenantBillingPeriod)
+        .where(eq(t.tenantBillingPeriod.tenantId, tenantId))
+        .limit(1)
+      const event = await recordUsageEventInTx(tx, {
+        tenantId,
+        eventType: 'usage_event',
+        kind: 'validation',
+        units: 1,
+        validationId: overage.validationId,
+        idempotencyKey: validationBillingKey(overage.validationId),
+        billable: true,
+        source: 'test',
+        billingPeriodId: current!.id,
+      })
+      await makeConsumptionService({ db: appPool.db }).confirmConsumption(
+        {
+          tenantId,
+          reservationId: overage.reservationId,
+          usageEventId: event.eventId!,
+          attemptId: overage.attemptId ?? undefined,
+        },
+        tx,
+      )
+    })
+
+    await expect(
+      makeOverageSettingsService({ db: adminPool.db }).updateOverageSettings(
+        tenantId,
+        { overageEnabled: true, overageLimitType: 'limited', overageLimitAdditional: 1 },
+        ownerUserId,
+      ),
+    ).rejects.toMatchObject({ code: 'OVERAGE_LIMIT_BELOW_CONSUMPTION' })
   })
 })

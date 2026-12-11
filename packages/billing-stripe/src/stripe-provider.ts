@@ -6,6 +6,7 @@
  */
 
 import Stripe from 'stripe'
+import { microsToProviderUnits, providerAmountToMicros } from '@comprova/billing-core'
 import type {
   BillingProvider,
   ProviderProduct,
@@ -29,6 +30,8 @@ import type {
   CreateInvoiceInput,
   ListInvoicesOptions,
   CreateCreditNoteInput,
+  CreateRechargeCheckoutInput,
+  ProviderRechargeCheckout,
   Currency,
   Interval,
   WebhookEventType,
@@ -390,6 +393,126 @@ export class StripeProvider implements BillingProvider {
   }
 
   // ============================================================================
+  // Recarga pré-paga da wallet (Checkout hospedado)
+  // ============================================================================
+
+  async createRechargeCheckout(input: CreateRechargeCheckoutInput): Promise<ProviderRechargeCheckout> {
+    const session = await this.stripe.checkout.sessions.create(
+      {
+        mode: 'payment',
+        line_items: [
+          {
+            quantity: 1,
+            price_data: {
+              currency: input.currency.toLowerCase(),
+              unit_amount: this.microsBigintToCents(input.amountMicros, input.currency),
+              product_data: { name: 'Recarga de créditos Comprova' },
+            },
+          },
+        ],
+        success_url: input.successUrl,
+        cancel_url: input.cancelUrl,
+        ...(input.customerId ? { customer: input.customerId } : {}),
+        client_reference_id: input.rechargeId,
+        metadata: { recharge_id: input.rechargeId, tenant_id: input.tenantId },
+        payment_intent_data: {
+          metadata: { recharge_id: input.rechargeId, tenant_id: input.tenantId },
+        },
+      },
+      { idempotencyKey: input.idempotencyKey },
+    )
+    return this.mapRechargeCheckout(session)
+  }
+
+  async getRechargeCheckout(sessionId: string): Promise<ProviderRechargeCheckout | null> {
+    return this.retrieveOrNull(async () => {
+      const session = await this.stripe.checkout.sessions.retrieve(sessionId, {
+        expand: ['payment_intent.latest_charge'],
+      })
+      return this.mapRechargeCheckout(session)
+    })
+  }
+
+  async listRefunds(paymentIntentId: string) {
+    // Paginação completa: um total parcial nunca é aplicado como se fosse o
+    // acumulado final (falha em qualquer página aborta a reconciliação).
+    const refunds: {
+      refundId: string
+      paymentIntentId: string | null
+      chargeId: string | null
+      amountMicros: bigint
+      currency: string
+      status: string
+      createdAt: Date
+    }[] = []
+    let startingAfter: string | undefined
+    do {
+      const page = await this.stripe.refunds.list({
+        payment_intent: paymentIntentId,
+        limit: 100,
+        ...(startingAfter ? { starting_after: startingAfter } : {}),
+      })
+      for (const refund of page.data) {
+        refunds.push({
+          refundId: refund.id,
+          paymentIntentId: (refund.payment_intent as string) ?? null,
+          chargeId: (refund.charge as string) ?? null,
+          amountMicros: providerAmountToMicros(refund.amount, refund.currency),
+          currency: refund.currency.toUpperCase(),
+          status: refund.status ?? 'unknown',
+          createdAt: new Date(refund.created * 1000),
+        })
+      }
+      startingAfter = page.has_more && page.data.length > 0 ? page.data[page.data.length - 1]!.id : undefined
+    } while (startingAfter)
+    return refunds
+  }
+
+  async listDisputesForCharge(chargeId: string) {
+    // Toda disputa da charge é relevante: uma perda antiga não pode ficar
+    // escondida atrás de uma disputa mais recente.
+    const disputes = await this.stripe.disputes.list({ charge: chargeId, limit: 100 })
+    return disputes.data.map((dispute) => ({
+      id: dispute.id,
+      chargeId: (dispute.charge as string) ?? null,
+      status: dispute.status,
+      amountMicros: providerAmountToMicros(dispute.amount, dispute.currency),
+      currency: dispute.currency.toUpperCase(),
+    }))
+  }
+
+  private mapRechargeCheckout(session: Stripe.Checkout.Session): ProviderRechargeCheckout {
+    const paymentIntent =
+      typeof session.payment_intent === 'object' && session.payment_intent !== null
+        ? session.payment_intent
+        : null
+    const latestCharge =
+      paymentIntent && typeof paymentIntent.latest_charge === 'object' && paymentIntent.latest_charge !== null
+        ? paymentIntent.latest_charge
+        : null
+    return {
+      sessionId: session.id,
+      url: session.url ?? null,
+      paymentIntentId:
+        paymentIntent?.id ?? (typeof session.payment_intent === 'string' ? session.payment_intent : null),
+      chargeId: latestCharge?.id ?? null,
+      status: session.status ?? 'open',
+      paymentStatus: session.payment_status,
+      amountMicros: providerAmountToMicros(session.amount_total ?? 0, session.currency ?? 'brl'),
+      currency: (session.currency ?? 'brl').toUpperCase(),
+    }
+  }
+
+  /**
+   * Micros → unidade mínima da moeda com aritmética inteira. Em moedas sem
+   * centavos (JPY, KRW etc.), a unidade é a PRÓPRIA moeda inteira; dividir por
+   * 10.000 cobraria 100x o valor informado.
+   */
+  private microsBigintToCents(micros: bigint, currency: string): number {
+    return microsToProviderUnits(micros, currency)
+  }
+
+  // ============================================================================
   // Usage Metering
   // ============================================================================
 
@@ -485,6 +608,13 @@ export class StripeProvider implements BillingProvider {
       'payment_method.detached': 'payment_method.detached',
       'customer.updated': 'customer.updated',
       'credit_note.created': 'credit_note.created',
+      'checkout.session.completed': 'checkout.session.completed',
+      'checkout.session.async_payment_succeeded': 'checkout.session.async_payment_succeeded',
+      'checkout.session.async_payment_failed': 'checkout.session.async_payment_failed',
+      'checkout.session.expired': 'checkout.session.expired',
+      'charge.refunded': 'charge.refunded',
+      'charge.dispute.created': 'charge.dispute.created',
+      'charge.dispute.closed': 'charge.dispute.closed',
     }
 
     const data = event.data as Record<string, unknown>
@@ -507,6 +637,14 @@ export class StripeProvider implements BillingProvider {
       type: typeMap[event.type] ?? (event.type as WebhookEventType),
       providerName: this.name,
       providerEventId: event.id,
+      createdAt: event.createdAt,
+      providerCheckoutSessionId: event.type.startsWith('checkout.session.')
+        ? (this.extractId(data.id) ?? undefined)
+        : undefined,
+      providerChargeId: event.type.startsWith('charge.') ? (this.extractId(data.id) ?? undefined) : undefined,
+      providerDisputeId: event.type.startsWith('charge.dispute.')
+        ? (this.extractId(data.id) ?? undefined)
+        : undefined,
       providerSubscriptionId,
       providerCustomerId,
       providerInvoiceId: event.type.startsWith('invoice.')

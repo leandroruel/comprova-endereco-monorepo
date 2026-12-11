@@ -1,4 +1,6 @@
 import { systemClock } from '@comprova/core'
+import { providerRegistry } from '@comprova/billing-core'
+import { initializeStripeProvider } from '@comprova/billing-stripe'
 import { createDbPool, type DbPool } from '@comprova/db'
 import { createLogger, type Logger } from '@comprova/observability'
 import {
@@ -13,6 +15,7 @@ import { runWorkerLifecycle } from './lifecycle.js'
 import {
   startLoop,
   startConsumptionReconciliationLoop,
+  startBillingReconciliationLoop,
   startEvidenceAnalysisLoop,
   startEvidenceRetentionLoop,
   startEvidenceVerificationLoop,
@@ -115,6 +118,18 @@ const main = async (): Promise<void> => {
       if (adminRetentionPool !== null) {
         track(startValidationRetentionLoop(adminRetentionPool.db, retentionStore, logger))
         track(startConsumptionReconciliationLoop(adminRetentionPool.db, logger))
+        if (env.stripeSecretKey && env.stripeWebhookSecret) {
+          initializeStripeProvider({
+            secretKey: env.stripeSecretKey,
+            webhookSecret: env.stripeWebhookSecret,
+          })
+          track(startBillingReconciliationLoop(adminRetentionPool.db, providerRegistry, logger))
+        } else {
+          logger.warn(
+            { reason: 'BILLING_RECONCILIATION_STRIPE_CONFIG_MISSING' },
+            'stripe reconciliation loop disabled: STRIPE_SECRET_KEY/STRIPE_WEBHOOK_SECRET not configured',
+          )
+        }
       } else {
         logger.warn(
           { reason: 'CONSUMPTION_RECONCILIATION_ADMIN_URL_MISSING' },

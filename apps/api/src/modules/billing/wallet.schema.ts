@@ -43,6 +43,21 @@ export const WalletLedgerEntryResponse = z.object({
 export const WalletOverviewResponse = z.object({
   tenantId: z.uuid(),
   currency: Currency,
+  consumption: z
+    .object({
+      includedValidations: z.number().int().nonnegative(),
+      confirmedUnits: z.number().int().nonnegative(),
+      remainingIncludedUnits: z.number().int().nonnegative(),
+      overageConfirmedUnits: z.number().int().nonnegative(),
+      overageReservedUnits: z.number().int().nonnegative(),
+      overageEnabled: z.boolean(),
+      overageLimitType: z.enum(['limited', 'unlimited']),
+      overageLimitAdditional: z.number().int().nonnegative(),
+      availableOverageUnits: z.number().int().nonnegative().nullable(),
+      periodStart: z.string(),
+      periodEnd: z.string(),
+    })
+    .nullable(),
   balance: z.object({
     availableBalanceMicros: Micros,
     reservedBalanceMicros: Micros,
@@ -146,3 +161,50 @@ export type WalletEntriesQuery = z.infer<typeof WalletEntriesQuery>
 export type WalletOperationsQuery = z.infer<typeof WalletOperationsQuery>
 export type AdminWalletMutationBody = z.infer<typeof AdminWalletMutationBody>
 export type AdminWalletAdjustmentBody = z.infer<typeof AdminWalletAdjustmentBody>
+
+/** Recarga pré-paga via Stripe Checkout. */
+export const WalletRechargeCreateBody = z.object({
+  amountMicros: z.string().regex(/^\d+$/),
+  currency: Currency.optional(),
+  idempotencyKey: z.string().min(8).max(200),
+  successUrl: z.string().url().max(2000).optional(),
+  cancelUrl: z.string().url().max(2000).optional(),
+})
+
+export const WalletRechargesQuery = z.object({
+  limit: z.coerce.number().int().min(1).max(100).default(25),
+  offset: z.coerce.number().int().min(0).default(0),
+})
+
+export const WalletRechargeParams = WalletTenantParams.extend({ rechargeId: z.uuid() })
+
+export const WalletRechargeResponse = z.object({
+  rechargeId: z.uuid(),
+  status: z.enum([
+    'pending',
+    'action_required',
+    'confirmed',
+    'failed',
+    'canceled',
+    'refunded_partial',
+    'refunded_full',
+    'disputed',
+  ]),
+  amountMicros: Micros,
+  currency: Currency,
+  checkoutUrl: z.string().nullable(),
+  refundedMicros: Micros,
+  compensatedMicros: Micros,
+  compensationStatus: z.enum(['not_required', 'pending', 'applied', 'insufficient_balance']),
+  disputeStatus: z.enum(['open', 'won', 'lost']).nullable(),
+  failureReason: z.string().nullable(),
+  createdAt: z.string(),
+  confirmedAt: z.string().nullable(),
+  canceledAt: z.string().nullable(),
+})
+
+export const WalletRechargesResponse = z.object({
+  limit: z.number().int(),
+  offset: z.number().int(),
+  recharges: z.array(WalletRechargeResponse),
+})

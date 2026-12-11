@@ -5,11 +5,14 @@ import { BillingPlanService } from '@comprova/billing-core'
 import { CustomerService } from '@comprova/billing-core'
 import { InvoiceService } from '@comprova/billing-core'
 import { SubscriptionService } from '@comprova/billing-core'
+import { makeRechargeService } from '@comprova/billing-core'
 import type { NotificationDispatcher } from '@comprova/notifications'
 import { makeBillingNotificationHooks } from './billing-notifications.js'
 
 export interface BillingServiceDeps {
   readonly db: Db
+  /** Pool admin para localizar recargas por referência do provedor (RLS). */
+  readonly adminDb?: Db
   readonly providerRegistry: ProviderRegistry
   readonly termsVersion?: string | null
   readonly notifications?: NotificationDispatcher
@@ -53,6 +56,14 @@ export const processStripeWebhook = async (
     customerService,
     invoiceService,
     makeBillingNotificationHooks(deps.notifications),
+    {
+      handle: (event) =>
+        makeRechargeService({
+          db: deps.db,
+          ...(deps.adminDb !== undefined ? { adminDb: deps.adminDb } : {}),
+          providerRegistry: deps.providerRegistry,
+        }).handleProviderEvent(event),
+    },
   )
 
   await subscriptionService.handleWebhookEvent(normalizedEvent, {

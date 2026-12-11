@@ -7,6 +7,7 @@
 
 // Provider Interface & Registry
 export * from './provider.js'
+export * from './currency.js'
 export { ProviderRegistry, providerRegistry } from './provider-registry.js'
 
 // Erros e utilitários de domínio
@@ -15,6 +16,13 @@ export type { BillingErrorKind } from './errors.js'
 export { slugify, normalizeSlug } from './slug.js'
 
 // Domain Services
+export {
+  makeRechargeService,
+  RechargeError,
+  RECHARGE_MIN_MICROS,
+  RECHARGE_MAX_MICROS,
+} from './recharge.service.js'
+export type { RechargeView, RechargeServiceDeps, RechargeStatus } from './recharge.service.js'
 export { BillingPlanService, normalizePlanFeatures, normalizePlanPriceMicros } from './plan.service.js'
 export {
   createBillingPeriod,

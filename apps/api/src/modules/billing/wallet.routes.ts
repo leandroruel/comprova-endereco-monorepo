@@ -7,6 +7,8 @@ import { requireOrganizationOrAdminAccess } from '../../plugins/wallet-access.js
 import { requireOrganizationAccess, requireOwner } from '../../plugins/organization.js'
 import { requireAdmin } from './admin-guard.js'
 import { makeWalletService, WalletServiceError } from './wallet.service.js'
+import { makeRechargeService, RechargeError } from '@comprova/billing-core'
+import type { ProviderRegistry } from '@comprova/billing-core'
 import {
   AdminWalletAdjustmentBody,
   AdminWalletMutationBody,
@@ -18,9 +20,20 @@ import {
   WalletOverviewResponse,
   WalletReconciliationResponse,
   WalletTenantParams,
+  WalletRechargeCreateBody,
+  WalletRechargeParams,
+  WalletRechargeResponse,
+  WalletRechargesQuery,
+  WalletRechargesResponse,
 } from './wallet.schema.js'
 
 const handleWalletError = (reply: FastifyReply, error: unknown): FastifyReply => {
+  if (error instanceof RechargeError) {
+    return reply
+      .code(error.status)
+      .type(PROBLEM_CONTENT_TYPE)
+      .send(problem(error.status, error.code, error.message))
+  }
   if (error instanceof WalletServiceError) {
     return reply
       .code(error.status)
@@ -34,14 +47,16 @@ const handleWalletError = (reply: FastifyReply, error: unknown): FastifyReply =>
  *
  * Rotas de leitura (`GET`) aceitam tanto verifier (membership) quanto admin.
  * Rotas de escrita administrativa exigem role admin.
- * Reconciliação do owner exige role owner na organização.
+ * Rotas de recarga e reconciliação do owner exigem role owner na organização.
  */
 export const registerWalletRoutes = (
   instance: FastifyInstance,
   deps: {
     readonly db: Db
     readonly logger?: Logger
-    readonly metrics?: Pick<Metrics, 'consumptionFinancialOperations'>
+    readonly metrics?: Pick<Metrics, 'consumptionFinancialOperations' | 'billingRecharges'>
+    readonly providerRegistry?: ProviderRegistry
+    readonly adminDb?: Db
   },
 ): void => {
   const app = instance.withTypeProvider<ZodTypeProvider>()
@@ -170,5 +185,122 @@ export const registerWalletRoutes = (
       },
     },
     handler: async (request, reply) => reply.send(await service.reconcile(request.params.tenantId)),
+  })
+
+  // ---------------------------------------------------------------------------
+  // Recarga pré-paga (Stripe Checkout). Somente o owner da organização inicia,
+  // consulta e reconcilia recargas; o tenant vem sempre da membership validada.
+  // ---------------------------------------------------------------------------
+  const rechargeService = deps.providerRegistry
+    ? makeRechargeService({
+        db: deps.db,
+        ...(deps.adminDb !== undefined ? { adminDb: deps.adminDb } : {}),
+        providerRegistry: deps.providerRegistry,
+        ...(deps.logger !== undefined ? { logger: deps.logger } : {}),
+        ...(deps.metrics !== undefined ? { metrics: deps.metrics } : {}),
+      })
+    : null
+
+  const requireRecharge = () => {
+    if (!rechargeService) {
+      throw new RechargeError(
+        'PROVIDER_ERROR',
+        'Recarga indisponível: provedor de pagamento não configurado',
+        503,
+      )
+    }
+    return rechargeService
+  }
+
+  app.post('/organizations/:tenantId/wallet/recharges', {
+    preHandler: [requireOrganizationAccess(deps.db), requireOwner],
+    schema: {
+      params: WalletTenantParams,
+      body: WalletRechargeCreateBody,
+      response: {
+        200: WalletRechargeResponse,
+        400: ProblemSchema,
+        401: ProblemSchema,
+        403: ProblemSchema,
+        409: ProblemSchema,
+        500: ProblemSchema,
+        503: ProblemSchema,
+      },
+    },
+    handler: async (request, reply) => {
+      try {
+        const origin = request.headers.origin ?? 'http://localhost'
+        return reply.send(
+          await requireRecharge().createRecharge({
+            tenantId: request.params.tenantId,
+            amountMicros: BigInt(request.body.amountMicros),
+            currency: request.body.currency ?? 'BRL',
+            idempotencyKey: request.body.idempotencyKey,
+            successUrl: request.body.successUrl ?? `${origin}/wallet?recarga=sucesso`,
+            cancelUrl: request.body.cancelUrl ?? `${origin}/wallet?recarga=cancelada`,
+            actor: `owner:${request.sessionUser!.id}`,
+          }),
+        )
+      } catch (error) {
+        return handleWalletError(reply, error)
+      }
+    },
+  })
+
+  app.get('/organizations/:tenantId/wallet/recharges', {
+    preHandler: [requireOrganizationAccess(deps.db), requireOwner],
+    schema: {
+      params: WalletTenantParams,
+      querystring: WalletRechargesQuery,
+      response: { 200: WalletRechargesResponse, 401: ProblemSchema, 403: ProblemSchema, 503: ProblemSchema },
+    },
+    handler: async (request, reply) => {
+      try {
+        return reply.send(
+          await requireRecharge().listRecharges(request.params.tenantId, {
+            limit: request.query.limit,
+            offset: request.query.offset,
+          }),
+        )
+      } catch (error) {
+        return handleWalletError(reply, error)
+      }
+    },
+  })
+
+  app.get('/organizations/:tenantId/wallet/recharges/:rechargeId', {
+    preHandler: [requireOrganizationAccess(deps.db), requireOwner],
+    schema: {
+      params: WalletRechargeParams,
+      response: { 200: WalletRechargeResponse, 401: ProblemSchema, 403: ProblemSchema, 404: ProblemSchema },
+    },
+    handler: async (request, reply) => {
+      try {
+        return reply.send(
+          await requireRecharge().getRecharge(request.params.tenantId, request.params.rechargeId),
+        )
+      } catch (error) {
+        return handleWalletError(reply, error)
+      }
+    },
+  })
+
+  // Reconciliação manual controlada (diagnóstico/recuperação): usa exatamente o
+  // mesmo caminho idempotente da reconciliação agendada.
+  app.post('/organizations/:tenantId/wallet/recharges/:rechargeId/sync', {
+    preHandler: [requireOrganizationAccess(deps.db), requireOwner],
+    schema: {
+      params: WalletRechargeParams,
+      response: { 200: WalletRechargeResponse, 401: ProblemSchema, 403: ProblemSchema, 404: ProblemSchema },
+    },
+    handler: async (request, reply) => {
+      try {
+        return reply.send(
+          await requireRecharge().syncRecharge(request.params.tenantId, request.params.rechargeId),
+        )
+      } catch (error) {
+        return handleWalletError(reply, error)
+      }
+    },
   })
 }

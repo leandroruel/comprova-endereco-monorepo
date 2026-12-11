@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { page } from 'vitest/browser'
-import { render } from 'vitest-browser-react'
+import { cleanup, render } from 'vitest-browser-react'
 import { AppProviders } from '@/test-utils/app-providers'
 import { jsonResponse, mockFetch } from '@/test-utils/mock-fetch'
 import { WalletSection } from './wallet-section'
@@ -66,6 +66,7 @@ const renderWallet = async (tenantId: string = TENANT_ID) => {
 
 afterEach(() => {
   vi.unstubAllGlobals()
+  window.sessionStorage.clear()
 })
 
 describe('WalletSection', () => {
@@ -229,5 +230,41 @@ describe('WalletSection', () => {
     await page.getByRole('button', { name: 'Crédito ou ajuste' }).click()
     await expect.element(page.getByRole('textbox', { name: 'Justificativa' })).toHaveValue('')
     await expect.element(page.getByRole('textbox', { name: 'Valor (USD)' })).toHaveValue('')
+  })
+
+  it('reload após timeout recupera a operação original com a mesma chave', async () => {
+    const bodies: Array<Record<string, unknown>> = []
+    let attempts = 0
+    mockFetch(async ({ method, path, body }) => {
+      if (path.endsWith('/wallet')) return jsonResponse(overview)
+      if (path.includes('/wallet/entries')) return jsonResponse({ entries: [], limit: 25, offset: 0 })
+      if (path.includes('/wallet/operations')) return jsonResponse({ operations: [], limit: 25, offset: 0 })
+      if (method === 'POST' && path.endsWith('/wallet/credit')) {
+        attempts += 1
+        bodies.push(body as Record<string, unknown>)
+        if (attempts === 1) throw new TypeError('network timeout')
+        return jsonResponse({ status: 'replayed', entryId: '1', balance: {}, currency: 'USD' })
+      }
+      return undefined
+    })
+    renderWallet()
+
+    await page.getByRole('button', { name: 'Crédito ou ajuste' }).click()
+    await page.getByRole('textbox', { name: 'Valor (USD)' }).fill('10,00')
+    await page.getByRole('textbox', { name: 'Justificativa' }).fill('Crédito de teste com timeout')
+    await page.getByRole('button', { name: 'Confirmar lançamento' }).click()
+    await expect.element(page.getByRole('button', { name: 'Consultar operação original' })).toBeVisible()
+    const originalKey = bodies[0]?.idempotencyKey
+
+    // Reload da página: o rascunho e a chave precisam sobreviver.
+    await cleanup()
+    renderWallet()
+    await page.getByRole('button', { name: 'Crédito ou ajuste' }).click()
+    await expect.element(page.getByRole('button', { name: 'Consultar operação original' })).toBeVisible()
+    await page.getByRole('button', { name: 'Consultar operação original' }).click()
+
+    expect(bodies).toHaveLength(2)
+    expect(bodies[1]?.idempotencyKey).toBe(originalKey)
+    expect(bodies[1]).toMatchObject({ amountMicros: '10000000', currency: 'USD' })
   })
 })

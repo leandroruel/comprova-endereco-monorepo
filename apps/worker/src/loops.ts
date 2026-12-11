@@ -10,6 +10,8 @@ import { holderSubmissionProcessingTick } from './modules/holder-submission-proc
 import { validationRetentionTick } from './modules/retention/retention.service.js'
 import { ensurePartitions } from './modules/partitions/partitions.service.js'
 import { consumptionReconciliationTick } from './modules/billing/consumption-reconciliation.service.js'
+import { billingReconciliationTick } from './modules/billing/billing-reconciliation.service.js'
+import type { ProviderRegistry } from '@comprova/billing-core'
 
 const DAY_MS = 86_400_000
 
@@ -192,6 +194,14 @@ export const startHolderSubmissionProcessingLoop = (
     logger,
   )
 }
+
+export const startBillingReconciliationLoop = (
+  adminDb: Db,
+  providerRegistry: ProviderRegistry,
+  logger: Logger,
+  intervalMs = 15 * 60_000,
+): StopLoop =>
+  startLoop(() => billingReconciliationTick({ adminDb, providerRegistry, logger }), intervalMs, logger)
 
 export const startConsumptionReconciliationLoop = (
   adminDb: Db,
