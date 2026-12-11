@@ -120,9 +120,6 @@ export function WalletRechargeSection({
     onError: (cause: Error) => setError(cause.message),
   })
 
-  // State para armazenar o hash do último payload submetido
-  const [lastPayloadHash, setLastPayloadHash] = useState<string | null>(null)
-
   const submit = () => {
     const micros = parseMoneyMicros(amount)
     if (micros === null) {
