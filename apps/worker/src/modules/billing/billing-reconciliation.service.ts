@@ -135,7 +135,7 @@ export const billingReconciliationTick = async (deps: {
       SELECT recharge_id, tenant_id
       FROM wallet_recharge
       WHERE (
-        status IN ('pending', 'action_required', 'disputed')
+        status IN ('pending', 'action_required', 'disputed', 'failed')
         OR compensation_status IN ('pending', 'insufficient_balance')
       )
       AND updated_at < now() - make_interval(mins => ${CANDIDATE_MIN_AGE_MINUTES})

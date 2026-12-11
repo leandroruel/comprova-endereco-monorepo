@@ -67,6 +67,7 @@ export interface RechargeView {
   readonly currency: string
   readonly checkoutUrl: string | null
   readonly refundedMicros: string
+  readonly disputedMicros: string
   readonly compensatedMicros: string
   readonly compensationStatus: t.WalletRecharge['compensationStatus']
   readonly disputeStatus: t.WalletRecharge['disputeStatus']
@@ -98,6 +99,7 @@ const present = (row: t.WalletRecharge): RechargeView => ({
   currency: row.currency,
   checkoutUrl: row.checkoutUrl,
   refundedMicros: row.refundedMicros.toString(),
+  disputedMicros: row.disputedMicros.toString(),
   compensatedMicros: row.compensatedMicros.toString(),
   compensationStatus: row.compensationStatus,
   disputeStatus: row.disputeStatus,
@@ -137,10 +139,11 @@ export const makeRechargeService = (deps: RechargeServiceDeps) => {
     return row
   }
 
-  const isStale = (row: t.WalletRecharge, eventAt: Date | undefined): boolean =>
-    eventAt !== undefined &&
-    row.providerUpdatedAt !== null &&
-    eventAt.getTime() < row.providerUpdatedAt.getTime()
+  const isStale = (row: t.WalletRecharge, eventAt: Date | undefined, kind: 'payment' | 'refund'): boolean => {
+    if (eventAt === undefined) return false
+    const watermark = kind === 'refund' ? row.refundUpdatedAt : row.providerUpdatedAt
+    return watermark !== null && eventAt.getTime() < watermark.getTime()
+  }
 
   // ---------------------------------------------------------------------------
   // Criação
@@ -211,6 +214,8 @@ export const makeRechargeService = (deps: RechargeServiceDeps) => {
           status: 'pending',
           idempotencyKey: input.idempotencyKey,
           creditIdempotencyKey: `recharge-credit:${rechargeId}`,
+          successUrl: input.successUrl,
+          cancelUrl: input.cancelUrl,
         })
         .returning()
       if (!inserted) throw new RechargeError('PROVIDER_ERROR', 'Não foi possível registrar a recarga', 500)
@@ -380,18 +385,19 @@ export const makeRechargeService = (deps: RechargeServiceDeps) => {
     row: t.WalletRecharge,
     params: {
       readonly refundedTotalMicros: bigint
+      readonly disputedTotalMicros: bigint
       readonly idempotencyKey: string
       readonly eventAt: Date | undefined
       readonly reason: string
     },
   ): Promise<t.WalletRecharge> => {
-    if (params.refundedTotalMicros < row.refundedMicros) {
+    if (params.refundedTotalMicros + params.disputedTotalMicros < row.refundedMicros + row.disputedMicros) {
       // Um total lido antes de outra escrita (webhook ou outra reconciliação)
       // não pode regredir o acumulado já persistido.
       observe('refund_total_stale_ignored', { rechargeId: row.rechargeId })
       return row
     }
-    if (params.refundedTotalMicros > row.amountMicros) {
+    if (params.refundedTotalMicros > row.amountMicros || params.disputedTotalMicros > row.amountMicros) {
       // Divergência com o provedor: não compensa automaticamente.
       const [divergent] = await c
         .update(t.walletRecharge)
@@ -408,7 +414,8 @@ export const makeRechargeService = (deps: RechargeServiceDeps) => {
     }
 
     const delta = params.refundedTotalMicros - row.refundedMicros
-    const compensatedDelta = params.refundedTotalMicros - row.compensatedMicros
+    const reversedTotal = params.refundedTotalMicros + params.disputedTotalMicros
+    const compensatedDelta = reversedTotal - row.compensatedMicros
     const compensation = await compensate(c, row, {
       deltaMicros: compensatedDelta,
       key: params.idempotencyKey,
@@ -421,13 +428,12 @@ export const makeRechargeService = (deps: RechargeServiceDeps) => {
       .set({
         status: row.disputeStatus === 'lost' ? 'disputed' : newStatus,
         refundedMicros: params.refundedTotalMicros,
+        disputedMicros: params.disputedTotalMicros,
         compensatedMicros: row.compensatedMicros + compensation.applied,
         compensationStatus:
-          row.compensatedMicros + compensation.applied >= params.refundedTotalMicros
-            ? 'applied'
-            : compensation.status,
+          row.compensatedMicros + compensation.applied >= reversedTotal ? 'applied' : compensation.status,
         failureReason: null,
-        providerUpdatedAt: params.eventAt ?? new Date(),
+        refundUpdatedAt: params.eventAt ?? row.refundUpdatedAt,
         updatedAt: new Date(),
       })
       .where(eq(t.walletRecharge.rechargeId, row.rechargeId))
@@ -496,7 +502,9 @@ export const makeRechargeService = (deps: RechargeServiceDeps) => {
       const row = await findById(tx, found.tenantId, found.rechargeId)
       if (!row) return false
       const eventAt = event.createdAt
-      if (isStale(row, eventAt)) {
+      const eventKind =
+        event.type === 'charge.refunded' || event.type.startsWith('charge.dispute.') ? 'refund' : 'payment'
+      if (isStale(row, eventAt, eventKind)) {
         observe('stale_event_ignored', { rechargeId: row.rechargeId, type: event.type })
         return true
       }
@@ -574,6 +582,7 @@ export const makeRechargeService = (deps: RechargeServiceDeps) => {
           const refundedTotal = centsToMicros(Number(payload.amount_refunded ?? 0))
           await applyRefundTotal(tx, row, {
             refundedTotalMicros: refundedTotal,
+            disputedTotalMicros: row.disputedMicros,
             idempotencyKey: `recharge-refund:${row.rechargeId}:${event.providerEventId}`,
             eventAt,
             reason: 'Compensação de reembolso da recarga',
@@ -659,7 +668,8 @@ export const makeRechargeService = (deps: RechargeServiceDeps) => {
       return
     }
     await applyRefundTotal(c, row, {
-      refundedTotalMicros: chargebackMicros,
+      refundedTotalMicros: row.refundedMicros,
+      disputedTotalMicros: chargebackMicros,
       idempotencyKey: params.idempotencyKey,
       eventAt: params.eventAt,
       reason: 'Compensação de chargeback da recarga',
@@ -695,8 +705,8 @@ export const makeRechargeService = (deps: RechargeServiceDeps) => {
         tenantId,
         amountMicros: snapshot.amountMicros,
         currency: snapshot.currency,
-        successUrl: 'https://comprova.local/wallet?recarga=sucesso',
-        cancelUrl: 'https://comprova.local/wallet?recarga=cancelada',
+        successUrl: snapshot.successUrl ?? 'https://comprova.local/wallet?recarga=sucesso',
+        cancelUrl: snapshot.cancelUrl ?? 'https://comprova.local/wallet?recarga=cancelada',
         idempotencyKey: `recharge:${snapshot.rechargeId}`,
       })
       await withTenant(db, tenantId, async (tx) => {
@@ -708,6 +718,7 @@ export const makeRechargeService = (deps: RechargeServiceDeps) => {
             providerChargeId: checkout.chargeId,
             checkoutUrl: checkout.url,
             status: 'pending',
+            failureReason: null,
             updatedAt: new Date(),
           })
           .where(
@@ -790,6 +801,7 @@ export const makeRechargeService = (deps: RechargeServiceDeps) => {
           if (!row) return
           await applyRefundTotal(tx, row, {
             refundedTotalMicros: total,
+            disputedTotalMicros: row.disputedMicros,
             idempotencyKey: `recharge-refund-sync:${row.rechargeId}:${total.toString()}`,
             eventAt: new Date(),
             reason: 'Compensação de reembolso da recarga (reconciliação)',
@@ -808,6 +820,7 @@ export const makeRechargeService = (deps: RechargeServiceDeps) => {
           if (!row) return
           await applyRefundTotal(tx, row, {
             refundedTotalMicros: row.refundedMicros,
+            disputedTotalMicros: row.disputedMicros,
             idempotencyKey: `recharge-compensation-retry:${row.rechargeId}:${row.refundedMicros.toString()}`,
             eventAt: new Date(),
             reason: 'Compensação pendente da recarga (reconciliação)',
@@ -819,13 +832,28 @@ export const makeRechargeService = (deps: RechargeServiceDeps) => {
     // Disputas: o desfecho também é recuperado pelo provedor (não depende de
     // o webhook ter chegado).
     if (current?.providerChargeId) {
-      const dispute = await provider.getDisputeForCharge(current.providerChargeId)
-      if (dispute) {
+      let disputes: readonly { id: string; status: string; amountMicros: number }[]
+      try {
+        disputes = await provider.listDisputesForCharge(current.providerChargeId)
+      } catch (error) {
+        // Falha de leitura da disputa NÃO encerra a reconciliação: a recarga
+        // continua elegível para retry mesmo com o pagamento já confirmado.
+        await withTenant(db, tenantId, async (tx) => {
+          await tx
+            .update(t.walletRecharge)
+            .set({ compensationStatus: 'pending', updatedAt: new Date() })
+            .where(eq(t.walletRecharge.rechargeId, rechargeId))
+        })
+        throw error
+      }
+      for (const dispute of disputes) {
         await withTenant(db, tenantId, async (tx) => {
           await lockTenant(tx, tenantId)
           const row = await findById(tx, tenantId, rechargeId)
           if (!row) return
-          if (dispute.status === 'open' || dispute.status === 'needs_response') {
+          if (dispute.status !== 'won' && dispute.status !== 'lost' && dispute.status !== 'warning_closed') {
+            // under_review/needs_response continuam ABERTAS: nunca viram
+            // `confirmed` (o desfecho ainda pode chegar depois).
             await tx
               .update(t.walletRecharge)
               .set({ status: 'disputed', disputeStatus: 'open', updatedAt: new Date() })

@@ -66,6 +66,48 @@ const invoiceLineTypeByStripe: Record<string, ProviderInvoiceLine['type']> = {
   pending: 'pending',
 }
 
+const ZERO_DECIMAL_CURRENCIES = new Set([
+  'BIF',
+  'CLP',
+  'DJF',
+  'GNF',
+  'JPY',
+  'KMF',
+  'KRW',
+  'MGA',
+  'PAB',
+  'PYG',
+  'RWF',
+  'UGX',
+  'VND',
+  'VUV',
+  'XAF',
+  'XOF',
+  'XPF',
+])
+
+/**
+ * Converte micros (1e-6 da moeda) para a unidade mínima do provedor com
+ * aritmética inteira. Em moedas sem centavos (JPY, KRW etc.), a unidade é a
+ * PRÓPRIA moeda inteira; dividir por 10.000 cobraria 100x o valor informado.
+ */
+export const microsToProviderUnits = (micros: bigint, currency: string): number => {
+  const zeroDecimal = ZERO_DECIMAL_CURRENCIES.has(currency.toUpperCase())
+  const divisor = zeroDecimal ? 1_000_000n : 10_000n
+  if (micros % divisor !== 0n) {
+    throw new Error(
+      zeroDecimal
+        ? 'amount must be a whole number in this zero-decimal currency'
+        : 'amount must be a multiple of 0.01 in the wallet currency',
+    )
+  }
+  const units = micros / divisor
+  if (units > BigInt(Number.MAX_SAFE_INTEGER)) {
+    throw new Error('amount exceeds the supported range')
+  }
+  return Number(units)
+}
+
 export interface StripeProviderConfig {
   readonly secretKey: string
   readonly webhookSecret: string
@@ -404,7 +446,7 @@ export class StripeProvider implements BillingProvider {
             quantity: 1,
             price_data: {
               currency: input.currency.toLowerCase(),
-              unit_amount: this.microsBigintToCents(input.amountMicros),
+              unit_amount: this.microsBigintToCents(input.amountMicros, input.currency),
               product_data: { name: 'Recarga de créditos Comprova' },
             },
           },
@@ -467,17 +509,17 @@ export class StripeProvider implements BillingProvider {
     return refunds
   }
 
-  async getDisputeForCharge(chargeId: string) {
-    const disputes = await this.stripe.disputes.list({ charge: chargeId, limit: 1 })
-    const dispute = disputes.data[0]
-    if (!dispute) return null
-    return {
+  async listDisputesForCharge(chargeId: string) {
+    // Toda disputa da charge é relevante: uma perda antiga não pode ficar
+    // escondida atrás de uma disputa mais recente.
+    const disputes = await this.stripe.disputes.list({ charge: chargeId, limit: 100 })
+    return disputes.data.map((dispute) => ({
       id: dispute.id,
       chargeId: (dispute.charge as string) ?? null,
       status: dispute.status,
       amountMicros: this.centavosToMicros(dispute.amount),
       currency: dispute.currency.toUpperCase(),
-    }
+    }))
   }
 
   private mapRechargeCheckout(session: Stripe.Checkout.Session): ProviderRechargeCheckout {
@@ -502,16 +544,13 @@ export class StripeProvider implements BillingProvider {
     }
   }
 
-  /** Micros → centavos com aritmética inteira (a API do Stripe exige inteiros). */
-  private microsBigintToCents(micros: bigint): number {
-    if (micros % 10_000n !== 0n) {
-      throw new Error('amount must be a multiple of 0.01 in the wallet currency')
-    }
-    const cents = micros / 10_000n
-    if (cents > BigInt(Number.MAX_SAFE_INTEGER)) {
-      throw new Error('amount exceeds the supported range')
-    }
-    return Number(cents)
+  /**
+   * Micros → unidade mínima da moeda com aritmética inteira. Em moedas sem
+   * centavos (JPY, KRW etc.), a unidade é a PRÓPRIA moeda inteira; dividir por
+   * 10.000 cobraria 100x o valor informado.
+   */
+  private microsBigintToCents(micros: bigint, currency: string): number {
+    return microsToProviderUnits(micros, currency)
   }
 
   // ============================================================================

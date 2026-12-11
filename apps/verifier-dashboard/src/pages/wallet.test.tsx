@@ -51,6 +51,7 @@ const recharge = {
   currency: 'USD',
   checkoutUrl: 'https://checkout.test/cs_1',
   refundedMicros: '0',
+  disputedMicros: '0',
   compensatedMicros: '0',
   compensationStatus: 'not_required',
   disputeStatus: null,

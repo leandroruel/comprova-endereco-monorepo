@@ -189,6 +189,7 @@ export function WalletRechargeSection({
               <TableColumn>Valor</TableColumn>
               <TableColumn>Estado</TableColumn>
               <TableColumn>Reembolsado</TableColumn>
+              <TableColumn>Disputa</TableColumn>
               <TableColumn>Confirmada em</TableColumn>
               <TableColumn>Ações</TableColumn>
             </TableHeader>
@@ -202,6 +203,9 @@ export function WalletRechargeSection({
                   <TableCell>{STATUS_LABELS[recharge.status]}</TableCell>
                   <TableCell>
                     <span dir="ltr">{formatMoney(recharge.refundedMicros, recharge.currency)}</span>
+                  </TableCell>
+                  <TableCell>
+                    <span dir="ltr">{formatMoney(recharge.disputedMicros, recharge.currency)}</span>
                   </TableCell>
                   <TableCell>{formatDate(recharge.confirmedAt)}</TableCell>
                   <TableCell>

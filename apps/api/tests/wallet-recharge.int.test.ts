@@ -89,8 +89,9 @@ class FakeStripe {
     { id: string; chargeId: string | null; status: string; amountMicros: number; currency: string }
   >()
 
-  async getDisputeForCharge(chargeId: string) {
-    return this.disputes.get(chargeId) ?? null
+  async listDisputesForCharge(chargeId: string) {
+    const dispute = this.disputes.get(chargeId)
+    return dispute ? [dispute] : []
   }
 
   constructEvent(): { id: string; type: string; createdAt: Date; data: unknown; livemode: boolean } {
@@ -374,6 +375,7 @@ describe('recarga da wallet', () => {
     let current = await service().getRecharge(tenantId, recharge.rechargeId)
     expect(current.status).toBe('refunded_partial')
     expect(current.refundedMicros).toBe('40000000')
+    expect(current.disputedMicros).toBe('0')
     expect(current.compensatedMicros).toBe('40000000')
 
     await deliver(eventFor(recharge, 'charge.refunded', { amount_refunded: 10000 }))
@@ -558,7 +560,8 @@ describe('recarga — desfechos de disputa e bordas', () => {
     await deliver(eventFor(recharge, 'charge.dispute.closed', { status: 'lost', amount: 4000 }))
     const current = await service().getRecharge(tenantId, recharge.rechargeId)
     expect(current.disputeStatus).toBe('lost')
-    expect(current.refundedMicros).toBe('40000000')
+    expect(current.refundedMicros).toBe('0')
+    expect(current.disputedMicros).toBe('40000000')
     expect(current.compensatedMicros).toBe('40000000')
     expect(await balance(tenantId)).toMatchObject({ availableBalanceMicros: 60_000_000n })
   })
@@ -626,6 +629,14 @@ describe('recarga — desfechos de disputa e bordas', () => {
     await deliver(eventFor(recharge, 'charge.refunded', { amount_refunded: 4000 }))
     expect((await service().getRecharge(tenantId, recharge.rechargeId)).refundedMicros).toBe('40000000')
 
+    // Entre a leitura do snapshot e a escrita sob lock, um webhook MAIOR é
+    // registrado. O total lido pelo sync (R$20) não pode regredir o acumulado.
+    const originalListRefunds = stripe.listRefunds.bind(stripe)
+    stripe.listRefunds = async (paymentIntentId: string) => {
+      await service().handleProviderEvent(eventFor(recharge, 'charge.refunded', { amount_refunded: 8000 }))
+      stripe.listRefunds = originalListRefunds
+      return originalListRefunds(paymentIntentId)
+    }
     stripe.refunds.set(`refund_${recharge.rechargeId}`, {
       refundId: `re_${recharge.rechargeId}`,
       paymentIntentId: `pi_${recharge.rechargeId}`,
@@ -636,8 +647,8 @@ describe('recarga — desfechos de disputa e bordas', () => {
       createdAt: new Date(),
     })
     const synced = await service().syncRecharge(tenantId, recharge.rechargeId)
-    expect(synced.refundedMicros).toBe('40000000')
-    expect(synced.compensatedMicros).toBe('40000000')
+    expect(synced.refundedMicros).toBe('80000000')
+    expect(synced.compensatedMicros).toBe('80000000')
   })
 
   it('lookup cross-tenant sem pool admin falha o processamento em vez de reconhecer', async () => {
@@ -667,6 +678,8 @@ describe('recarga — reconciliação de disputa sem webhook', () => {
     const synced = await service().syncRecharge(tenantId, recharge.rechargeId)
     expect(synced.status).toBe('disputed')
     expect(synced.disputeStatus).toBe('lost')
+    expect(synced.disputedMicros).toBe('100000000')
+    expect(synced.refundedMicros).toBe('0')
     expect(synced.compensatedMicros).toBe('100000000')
     expect(await balance(tenantId)).toMatchObject({ availableBalanceMicros: 0n })
   })

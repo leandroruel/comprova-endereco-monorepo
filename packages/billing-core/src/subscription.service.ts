@@ -1290,25 +1290,7 @@ export class SubscriptionService {
     )
     const providerSub = await provider.getSubscription(providerSubscriptionId)
     const [updated] = await withTenant(this.db, tenantId, async (db) => {
-      // Fence APENAS para o caso de um snapshot não terminal lido antes de um
-      // cancelamento: se a linha foi alterada no meio do sync, não reativa no
-      // mesmo ciclo ou em um mais antigo. Descancelamentos e renovações reais
-      // continuam aplicando normalmente, inclusive em concorrência.
-      const localTerminal = previous?.status === 'canceled' || previous?.status === 'incomplete_expired'
-      const providerNonTerminal =
-        providerSub !== null && providerSub.status !== 'canceled' && providerSub.status !== 'incomplete_expired'
-      const sameOrOlderCycle =
-        previous?.currentPeriodStart !== null &&
-        previous?.currentPeriodStart !== undefined &&
-        providerSub?.currentPeriodStart !== null &&
-        providerSub?.currentPeriodStart !== undefined &&
-        providerSub.currentPeriodStart.getTime() <= previous.currentPeriodStart.getTime()
-      await this.persistProviderSubscription(
-        providerSubscriptionId,
-        providerSub,
-        db,
-        localTerminal && providerNonTerminal && sameOrOlderCycle ? previous?.updatedAt : undefined,
-      )
+      await this.persistProviderSubscription(providerSubscriptionId, providerSub, db, previous?.updatedAt)
       return db
         .select({ id: t.tenantSubscription.id, status: t.tenantSubscription.status })
         .from(t.tenantSubscription)
@@ -1338,6 +1320,30 @@ export class SubscriptionService {
     db: DbTx,
     expectedUpdatedAt?: Date,
   ): Promise<boolean> {
+    // Compara o ciclo de entrada com a linha NO MOMENTO DA ESCRITA (sob lock):
+    // outro sync pode ter gravado um ciclo mais novo (ou uma pausa) enquanto o
+    // provedor era lido. Um ciclo estritamente mais novo sempre avança; um
+    // ciclo igual exige a mesma versão lida no início do sync.
+    const [current] = await db
+      .select({
+        currentPeriodStart: t.tenantSubscription.currentPeriodStart,
+        updatedAt: t.tenantSubscription.updatedAt,
+      })
+      .from(t.tenantSubscription)
+      .where(eq(t.tenantSubscription.providerSubscriptionId, providerSubscriptionId))
+      .limit(1)
+      .for('update')
+    // Um ciclo ESTRITAMENTE mais novo nunca usa o fence de versão no UPDATE:
+    // senão uma renovação concorrente seria descartada mesmo sendo legítima.
+    const advancingCycle =
+      providerSub !== null &&
+      providerSub.currentPeriodStart !== null &&
+      providerSub.currentPeriodStart !== undefined &&
+      current?.currentPeriodStart !== null &&
+      current?.currentPeriodStart !== undefined &&
+      providerSub.currentPeriodStart.getTime() > current.currentPeriodStart.getTime()
+    const fenceForWrite = advancingCycle ? undefined : expectedUpdatedAt
+
     if (!providerSub) {
       // A assinatura não existe mais no provider: é um snapshot terminal.
       // Encerra o ciclo ativo na mesma escrita para não deixar uma assinatura
@@ -1348,8 +1354,8 @@ export class SubscriptionService {
         .where(
           and(
             eq(t.tenantSubscription.providerSubscriptionId, providerSubscriptionId),
-            expectedUpdatedAt
-              ? sql`date_trunc('milliseconds', ${t.tenantSubscription.updatedAt}) = ${expectedUpdatedAt.toISOString()}`
+            fenceForWrite
+              ? sql`date_trunc('milliseconds', ${t.tenantSubscription.updatedAt}) = ${fenceForWrite.toISOString()}`
               : undefined,
           ),
         )
@@ -1359,6 +1365,24 @@ export class SubscriptionService {
         await this.completeActiveBillingPeriods(db, canceled.tenantId, canceled.id)
       }
       return canceledResult.length > 0
+    }
+
+    if (providerSub) {
+      const providerNonTerminal =
+        providerSub.status !== 'canceled' && providerSub.status !== 'incomplete_expired'
+      const incomingStart = providerSub.currentPeriodStart?.getTime()
+      const currentStart = current?.currentPeriodStart?.getTime()
+      if (
+        providerNonTerminal &&
+        incomingStart !== undefined &&
+        currentStart !== undefined &&
+        incomingStart === currentStart &&
+        expectedUpdatedAt !== undefined &&
+        current !== undefined &&
+        current.updatedAt.getTime() !== expectedUpdatedAt.getTime()
+      ) {
+        return false
+      }
     }
 
     // A pausa de cobrança só colapsa o status local quando o ciclo de vida
@@ -1396,8 +1420,8 @@ export class SubscriptionService {
       .where(
         and(
           eq(t.tenantSubscription.providerSubscriptionId, providerSubscriptionId),
-          expectedUpdatedAt
-            ? sql`date_trunc('milliseconds', ${t.tenantSubscription.updatedAt}) = ${expectedUpdatedAt.toISOString()}`
+          fenceForWrite
+            ? sql`date_trunc('milliseconds', ${t.tenantSubscription.updatedAt}) = ${fenceForWrite.toISOString()}`
             : undefined,
           // O ciclo do provider só avança. Um snapshot capturado antes de uma
           // renovação e gravado depois (webhook fora de ordem) não pode

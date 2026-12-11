@@ -719,6 +719,7 @@ export interface WalletRecharge {
   currency: string
   checkoutUrl: string | null
   refundedMicros: string
+  disputedMicros: string
   compensatedMicros: string
   compensationStatus: 'not_required' | 'pending' | 'applied' | 'insufficient_balance'
   disputeStatus: 'open' | 'won' | 'lost' | null

@@ -651,7 +651,10 @@ export async function createPlan(input: CreatePlanInput): Promise<{ plan: PlanDt
 
 const parseProblemError = async (res: Response): Promise<Error> => {
   const problem = (await res.json().catch(() => ({}))) as { code?: string; title?: string; detail?: string }
-  return new Error(problem.title ?? problem.detail ?? problem.code ?? `HTTP ${res.status}`)
+  return Object.assign(new Error(problem.title ?? problem.detail ?? problem.code ?? `HTTP ${res.status}`), {
+    status: res.status,
+    code: problem.code,
+  })
 }
 
 /** Request JSON autenticado (sessão do dashboard + API key) para o catálogo. */

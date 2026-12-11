@@ -281,8 +281,16 @@ export function WalletSection({ tenantId }: { readonly tenantId: string }) {
       })
     },
     onError: (cause: Error, submitted) => {
-      // Timeout/resposta desconhecida nunca gera outra chave automaticamente.
-      patchSubmittedDraft(submitted, { error: cause.message, unresolved: true })
+      // Rejeição definitiva (4xx) significa que a operação NÃO foi aplicada:
+      // o usuário pode corrigir e reenviar com outra chave. Resultado
+      // desconhecido (rede/timeout/5xx) exige replay exato da mesma operação.
+      const status = (cause as { status?: number }).status
+      const definitiveRejection = typeof status === 'number' && status >= 400 && status < 500
+      patchSubmittedDraft(submitted, {
+        error: cause.message,
+        unresolved: !definitiveRejection,
+        ...(definitiveRejection ? { submission: undefined, idempotencyKey: '' } : {}),
+      })
     },
   })
 

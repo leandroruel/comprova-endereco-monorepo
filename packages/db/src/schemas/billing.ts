@@ -554,6 +554,10 @@ export const walletRecharge = pgTable(
     creditIdempotencyKey: text('credit_idempotency_key').notNull(),
     creditLedgerEntryId: bigint('credit_ledger_entry_id', { mode: 'bigint' }),
     refundedMicros: bigint('refunded_micros', { mode: 'bigint' }).notNull().default(0n),
+    disputedMicros: bigint('disputed_micros', { mode: 'bigint' }).notNull().default(0n),
+    refundUpdatedAt: timestamp('refund_updated_at', { withTimezone: true }),
+    successUrl: text('success_url'),
+    cancelUrl: text('cancel_url'),
     compensatedMicros: bigint('compensated_micros', { mode: 'bigint' }).notNull().default(0n),
     compensationStatus: text('compensation_status')
       .notNull()
@@ -574,7 +578,7 @@ export const walletRecharge = pgTable(
     check('ck_wallet_recharge_amount', sql`amount_micros > 0`),
     check(
       'ck_wallet_recharge_refund_bounds',
-      sql`refunded_micros <= amount_micros AND compensated_micros <= refunded_micros`,
+      sql`refunded_micros <= amount_micros AND disputed_micros <= amount_micros AND compensated_micros <= refunded_micros + disputed_micros`,
     ),
   ],
 )

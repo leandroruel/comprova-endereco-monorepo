@@ -102,8 +102,8 @@ class FakeStripe {
     return this.subscription
   }
 
-  async getDisputeForCharge(): Promise<null> {
-    return null
+  async listDisputesForCharge(): Promise<readonly never[]> {
+    return []
   }
 }
 
