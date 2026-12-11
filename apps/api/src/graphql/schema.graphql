@@ -1,0 +1,98 @@
+"""
+Comprova Endereço - GraphQL Schema
+Schema federado por módulos. Cada módulo exporta suas types e resolvers.
+""" # Diretivas customizadas
+directive @auth(
+  """
+  Requer sessão de usuário autenticada (Better Auth cookie)
+  """
+  requiresSession: Boolean = true
+
+  """
+  Requer role específica na organização (owner, admin, member)
+  """
+  role: String
+
+  """
+  Requer scope específico na API key (para M2M)
+  """
+  scope: String
+) on FIELD_DEFINITION
+
+directive @rateLimit(
+  """
+  Limite de requisições por janela
+  """
+  max: Int!
+
+  """
+  Janela em segundos
+  """
+  window: Int!
+) on FIELD_DEFINITION
+
+directive @tenantScoped on FIELD_DEFINITION
+
+"""
+PageInfo do padrão Relay Connection (cursor opaco por módulo).
+"""
+type PageInfo {
+  hasNextPage: Boolean!
+  hasPreviousPage: Boolean!
+  startCursor: String
+  endCursor: String
+}
+
+"""
+Tipo base para erros GraphQL
+"""
+type Problem {
+  type: String!
+  title: String!
+  status: Int!
+  code: String!
+  detail: String
+  requestId: String
+}
+
+"""
+Informações da requisição atual
+"""
+type RequestInfo {
+  requestId: ID!
+  timestamp: String!
+}
+
+"""
+Status de saúde do sistema
+"""
+type HealthStatus {
+  status: String!
+  database: Boolean!
+  redis: Boolean!
+  timestamp: String!
+}
+
+"""
+Versão da API e metadados
+"""
+type MetaInfo {
+  version: String!
+  name: String!
+  environment: String!
+}
+
+# Query root - módulos estendem este tipo via `extend type Query`
+type Query {
+  meta: MetaInfo!
+  health: HealthStatus!
+  requestInfo: RequestInfo!
+}
+
+# Mutation root
+type Mutation {
+  """
+  Placeholder para mutações futuras
+  """
+  _dummy: Boolean
+}

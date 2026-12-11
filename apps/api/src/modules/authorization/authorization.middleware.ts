@@ -54,7 +54,7 @@ export const requireOperationalAccess =
 /**
  * Mensagens amigáveis para cada motivo de bloqueio.
  */
-function authorizationBlockedMessage(
+export function authorizationBlockedMessage(
   reason: Exclude<OperationalAuthorizationResult['blockedReason'], null>,
 ): string {
   switch (reason) {

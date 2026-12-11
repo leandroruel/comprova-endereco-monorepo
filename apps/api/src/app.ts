@@ -37,8 +37,13 @@ import {
   validatorCompiler,
   type ZodTypeProvider,
 } from '@fastify/type-provider-zod'
+import mercurius from 'mercurius'
 import type Redis from 'ioredis'
 import Fastify, { type FastifyError, type FastifyInstance } from 'fastify'
+import { loadGraphQLModules, mergeTypeDefs, mergeResolvers, mergeContext } from './graphql/modules/index.js'
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { dirname, join } from 'node:path'
 import {
   DEFAULT_ADMIN_ORIGINS,
   DEFAULT_EVIDENCE_MAX_CONCURRENCY,
@@ -216,7 +221,17 @@ export const buildApp = async (deps: AppDeps): Promise<FastifyInstance> => {
   }).withTypeProvider<ZodTypeProvider>()
 
   app.setValidatorCompiler(validatorCompiler)
-  app.setSerializerCompiler(serializerCompiler)
+  
+  // Custom serializer compiler that handles both Zod schemas (REST API) and GraphQL (Mercurius)
+  // Mercurius doesn't provide a Zod schema, so we use a pass-through serializer for it
+  app.setSerializerCompiler(({ schema, method, url, httpPart }) => {
+    // If the route has a Zod schema (added by withTypeProvider), use the Zod serializer
+    if (schema && (schema as { zod?: unknown }).zod) {
+      return serializerCompiler({ schema: schema as never, method, url, httpPart })
+    }
+    // Otherwise, use a pass-through serializer (for GraphQL/Mercurius)
+    return (data: any) => JSON.stringify(data)
+  })
 
   const evidenceMaxBytes = deps.config.EVIDENCE_MAX_BYTES ?? EVIDENCE_ARTIFACT_MAX_BYTES
   const evidenceMaxConcurrency = deps.config.EVIDENCE_MAX_CONCURRENCY ?? DEFAULT_EVIDENCE_MAX_CONCURRENCY
@@ -601,6 +616,58 @@ export const buildApp = async (deps: AppDeps): Promise<FastifyInstance> => {
     },
     { prefix: '/v1' },
   )
+
+  // GraphQL endpoint
+  const __filename = fileURLToPath(import.meta.url)
+  const __dirname = dirname(__filename)
+  const baseSchema = readFileSync(join(__dirname, 'graphql/schema.graphql'), 'utf-8')
+  const modules = loadGraphQLModules()
+  const typeDefs = baseSchema + '\n\n' + mergeTypeDefs(modules)
+  const resolvers = mergeResolvers(modules)
+
+  // Debug: log the schema
+  deps.logger.info({ schemaLength: typeDefs.length }, 'GraphQL schema loaded')
+
+  // Clear validationError for GraphQL route to avoid Zod validator interference
+  app.addHook('preHandler', (request, _reply, done) => {
+    if (request.url === '/graphql' || request.url?.startsWith('/graphql')) {
+      delete (request as { validationError?: unknown }).validationError
+    }
+    done()
+  })
+
+  await app.register(mercurius, {
+    schema: typeDefs,
+    resolvers,
+    graphiql: process.env.NODE_ENV !== 'production',
+    ide: false,
+    jit: 0,
+    context: async (request) => {
+      const moduleContext = await mergeContext(modules, {
+        db: deps.db,
+        redis: deps.redis,
+        logger: deps.logger,
+        config: deps.config,
+        sessionUser: request.sessionUser,
+        tenant: request.tenant,
+      })
+
+      return {
+        ...moduleContext,
+        config: deps.config,
+        db: deps.db,
+        redis: deps.redis,
+        logger: deps.logger,
+        requestId: request.id,
+        sessionUser: request.sessionUser,
+        tenant: request.tenant,
+      }
+    },
+    errorHandler: (error, request, reply) => {
+      deps.logger.error({ err: error, requestId: request.id }, 'GraphQL execution error')
+      reply.send(error)
+    },
+  })
 
   app.get('/openapi.json', async () => app.swagger())
 
