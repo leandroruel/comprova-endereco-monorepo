@@ -457,7 +457,8 @@ export class StripeProvider implements BillingProvider {
     return {
       sessionId: session.id,
       url: session.url ?? null,
-      paymentIntentId: paymentIntent?.id ?? (typeof session.payment_intent === 'string' ? session.payment_intent : null),
+      paymentIntentId:
+        paymentIntent?.id ?? (typeof session.payment_intent === 'string' ? session.payment_intent : null),
       chargeId: latestCharge?.id ?? null,
       status: session.status ?? 'open',
       paymentStatus: session.payment_status,

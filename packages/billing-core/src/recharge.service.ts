@@ -100,7 +100,11 @@ const present = (row: t.WalletRecharge): RechargeView => ({
 export const makeRechargeService = (deps: RechargeServiceDeps) => {
   const { db, providerRegistry } = deps
 
-  const observe = (outcome: string, fields: Record<string, unknown> = {}, level: 'info' | 'warn' | 'error' = 'info') => {
+  const observe = (
+    outcome: string,
+    fields: Record<string, unknown> = {},
+    level: 'info' | 'warn' | 'error' = 'info',
+  ) => {
     deps.metrics?.billingRecharges.labels(outcome).inc()
     deps.logger?.[level]({ event: 'billing.recharge', outcome, ...fields }, `billing recharge: ${outcome}`)
   }
@@ -109,7 +113,11 @@ export const makeRechargeService = (deps: RechargeServiceDeps) => {
     await c.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${tenantId.toLowerCase()}::text, 0))`)
   }
 
-  const findById = async (c: DbTx, tenantId: string, rechargeId: string): Promise<t.WalletRecharge | undefined> => {
+  const findById = async (
+    c: DbTx,
+    tenantId: string,
+    rechargeId: string,
+  ): Promise<t.WalletRecharge | undefined> => {
     const [row] = await c
       .select()
       .from(t.walletRecharge)
@@ -120,7 +128,9 @@ export const makeRechargeService = (deps: RechargeServiceDeps) => {
   }
 
   const isStale = (row: t.WalletRecharge, eventAt: Date | undefined): boolean =>
-    eventAt !== undefined && row.providerUpdatedAt !== null && eventAt.getTime() < row.providerUpdatedAt.getTime()
+    eventAt !== undefined &&
+    row.providerUpdatedAt !== null &&
+    eventAt.getTime() < row.providerUpdatedAt.getTime()
 
   // ---------------------------------------------------------------------------
   // Criação
@@ -154,7 +164,10 @@ export const makeRechargeService = (deps: RechargeServiceDeps) => {
         .select()
         .from(t.walletRecharge)
         .where(
-          and(eq(t.walletRecharge.tenantId, input.tenantId), eq(t.walletRecharge.idempotencyKey, input.idempotencyKey)),
+          and(
+            eq(t.walletRecharge.tenantId, input.tenantId),
+            eq(t.walletRecharge.idempotencyKey, input.idempotencyKey),
+          ),
         )
         .limit(1)
         .for('update')
@@ -171,7 +184,11 @@ export const makeRechargeService = (deps: RechargeServiceDeps) => {
 
       const wallet = await getWalletBalance(tx)
       if (wallet && wallet.currency !== input.currency) {
-        throw new RechargeError('WALLET_CURRENCY_MISMATCH', 'A moeda da recarga difere da moeda da wallet', 409)
+        throw new RechargeError(
+          'WALLET_CURRENCY_MISMATCH',
+          'A moeda da recarga difere da moeda da wallet',
+          409,
+        )
       }
 
       const [inserted] = await tx
@@ -209,10 +226,22 @@ export const makeRechargeService = (deps: RechargeServiceDeps) => {
         idempotencyKey: `recharge:${row.rechargeId}`,
       })
     } catch (error) {
+      deps.logger?.error(
+        {
+          event: 'billing.recharge.provider_error',
+          rechargeId: row.rechargeId,
+          error: error instanceof Error ? error.message : String(error),
+        },
+        'failed to create recharge checkout session',
+      )
       await withTenant(db, input.tenantId, async (tx) => {
         await tx
           .update(t.walletRecharge)
-          .set({ status: 'failed', failureReason: 'falha ao criar a sessão de pagamento no provedor', updatedAt: new Date() })
+          .set({
+            status: 'failed',
+            failureReason: 'falha ao criar a sessão de pagamento no provedor',
+            updatedAt: new Date(),
+          })
           .where(eq(t.walletRecharge.rechargeId, row.rechargeId))
       })
       observe('provider_error', { tenantId: input.tenantId, rechargeId: row.rechargeId }, 'error')
@@ -265,7 +294,12 @@ export const makeRechargeService = (deps: RechargeServiceDeps) => {
       return replayed ?? row
     }
 
-    if (row.status === 'canceled' || row.status === 'failed' || row.status === 'disputed' || row.refundedMicros > 0n) {
+    if (
+      row.status === 'canceled' ||
+      row.status === 'failed' ||
+      row.status === 'disputed' ||
+      row.refundedMicros > 0n
+    ) {
       // Sucesso tardio depois de cancelamento/reembolso/disputa: não credita.
       observe('credit_skipped_terminal', { rechargeId: row.rechargeId, status: row.status }, 'warn')
       return row
@@ -299,7 +333,11 @@ export const makeRechargeService = (deps: RechargeServiceDeps) => {
       })
       .where(eq(t.walletRecharge.rechargeId, row.rechargeId))
       .returning()
-    observe('credited', { tenantId: row.tenantId, rechargeId: row.rechargeId, entryId: credited.entryId.toString() })
+    observe('credited', {
+      tenantId: row.tenantId,
+      rechargeId: row.rechargeId,
+      entryId: credited.entryId.toString(),
+    })
     return updated ?? row
   }
 
@@ -372,7 +410,9 @@ export const makeRechargeService = (deps: RechargeServiceDeps) => {
         refundedMicros: params.refundedTotalMicros,
         compensatedMicros: row.compensatedMicros + compensation.applied,
         compensationStatus:
-          row.compensatedMicros + compensation.applied >= params.refundedTotalMicros ? 'applied' : compensation.status,
+          row.compensatedMicros + compensation.applied >= params.refundedTotalMicros
+            ? 'applied'
+            : compensation.status,
         failureReason: null,
         providerUpdatedAt: params.eventAt ?? new Date(),
         updatedAt: new Date(),
@@ -450,7 +490,11 @@ export const makeRechargeService = (deps: RechargeServiceDeps) => {
           } else {
             await tx
               .update(t.walletRecharge)
-              .set({ status: 'action_required', providerUpdatedAt: eventAt ?? new Date(), updatedAt: new Date() })
+              .set({
+                status: 'action_required',
+                providerUpdatedAt: eventAt ?? new Date(),
+                updatedAt: new Date(),
+              })
               .where(eq(t.walletRecharge.rechargeId, row.rechargeId))
             observe('action_required', { rechargeId: row.rechargeId })
           }
@@ -481,7 +525,12 @@ export const makeRechargeService = (deps: RechargeServiceDeps) => {
           if (row.creditLedgerEntryId === null) {
             await tx
               .update(t.walletRecharge)
-              .set({ status: 'canceled', canceledAt: new Date(), providerUpdatedAt: eventAt ?? new Date(), updatedAt: new Date() })
+              .set({
+                status: 'canceled',
+                canceledAt: new Date(),
+                providerUpdatedAt: eventAt ?? new Date(),
+                updatedAt: new Date(),
+              })
               .where(eq(t.walletRecharge.rechargeId, row.rechargeId))
             observe('canceled', { rechargeId: row.rechargeId })
           }
@@ -500,7 +549,12 @@ export const makeRechargeService = (deps: RechargeServiceDeps) => {
         case 'charge.dispute.created': {
           await tx
             .update(t.walletRecharge)
-            .set({ status: 'disputed', disputeStatus: 'open', providerUpdatedAt: eventAt ?? new Date(), updatedAt: new Date() })
+            .set({
+              status: 'disputed',
+              disputeStatus: 'open',
+              providerUpdatedAt: eventAt ?? new Date(),
+              updatedAt: new Date(),
+            })
             .where(eq(t.walletRecharge.rechargeId, row.rechargeId))
           observe('dispute_opened', { rechargeId: row.rechargeId }, 'warn')
           return true
@@ -621,7 +675,10 @@ export const makeRechargeService = (deps: RechargeServiceDeps) => {
       }
       // Compensação pendente por saldo insuficiente: nova tentativa agora que
       // pode existir saldo disponível.
-      if (current.compensationStatus === 'insufficient_balance' && current.refundedMicros > current.compensatedMicros) {
+      if (
+        current.compensationStatus === 'insufficient_balance' &&
+        current.refundedMicros > current.compensatedMicros
+      ) {
         await withTenant(db, tenantId, async (tx) => {
           await lockTenant(tx, tenantId)
           const row = await findById(tx, tenantId, rechargeId)
