@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { fetchQuery } from 'react-relay'
 import { authClient } from '@/api/auth'
-import { getMe, getTermsVersion, listOrganizations } from '@/api/client'
 import { Layout } from '@/components/layout'
 import { Button, Card, CardContent } from '@/components/ui'
 import { LoginPage } from '@/pages/login'
@@ -18,6 +18,9 @@ import { InvitationAcceptancePage } from '@/pages/invitation'
 import { consumeHolderTokenFromLocation, isHolderAccessPath } from '@/lib/holder-access-url'
 import { consumeInvitationTokenFromLocation } from '@/lib/invitation-url'
 import { DirectionProvider } from '@/components/foundations/direction/direction'
+import { AppBootstrapQuery } from '@/relay/queries/AppBootstrapQuery'
+import type { AppBootstrapQuery as AppBootstrapQueryOperation } from '@/relay/__generated__/AppBootstrapQuery.graphql'
+import { RelayRequestError, relayEnvironment, resetRelayStore } from '@/relay/environment'
 
 type Route =
   | 'login'
@@ -125,24 +128,27 @@ function AuthedApp() {
   const resolveRoute = useCallback(async () => {
     setLoading(true)
     try {
-      const me = await getMe()
-      if (me) {
-        setUser(me)
-        const orgs = await listOrganizations()
-        const list: Array<{
-          tenantId: string
-          name: string
-          onboardingStatus: string
-          termsVersion: string | null
-          role: string | null
-        }> = Array.isArray(orgs) ? orgs : []
+      const data = await fetchQuery<AppBootstrapQueryOperation>(
+        relayEnvironment,
+        AppBootstrapQuery,
+        {},
+      ).toPromise()
+
+      if (data?.me) {
+        setUser(data.me)
+        const list = data.organizations.map((org) => ({
+          tenantId: org.id,
+          name: org.name,
+          onboardingStatus: org.onboardingStatus,
+          termsVersion: org.termsVersion ?? null,
+          role: org.role ?? null,
+        }))
         setOrganizations(list)
         setOrganizationsError(null)
 
-        // A versão vigente dos termos vem do servidor. Se o endpoint falhar,
-        // o aceite desatualizado não altera o roteamento.
-        const terms = await getTermsVersion().catch(() => null)
-        const version = terms?.version ?? null
+        // A versão vigente dos termos vem do servidor. Sem ela, o aceite
+        // desatualizado não altera o roteamento.
+        const version = data.termsVersion.version ?? null
         currentTermsVersionRef.current = version
         setCurrentTermsVersion(version)
 
@@ -172,6 +178,13 @@ function AuthedApp() {
         setRoute('login')
       }
     } catch (err) {
+      if (err instanceof RelayRequestError && err.code === 'UNAUTHENTICATED') {
+        setUser(null)
+        setOrganizations([])
+        setOrganizationsError(null)
+        setRoute('login')
+        return
+      }
       setOrganizationsError(err instanceof Error ? err : new Error(String(err)))
       setRoute(route) // preserve current route on failure
     } finally {
@@ -221,6 +234,7 @@ function AuthedApp() {
     // Limpa o cache de consultas compartilhado para que uma sessão subsequente
     // não renderize dados em cache do usuário anterior.
     queryClient.clear()
+    resetRelayStore()
     setUser(null)
     setOrganizations([])
     setActiveOrgId(null)
@@ -359,6 +373,7 @@ function AuthedApp() {
             <DashboardPage
               user={user}
               activeOrgId={activeOrgId}
+              activeOrganization={activeOrganization}
               setRoute={(r: string) => setRoute(r as Route)}
             />
           )}
