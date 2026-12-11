@@ -291,6 +291,9 @@ export const getValidationDetails = async (db: Db, tenantId: string, validationI
     }
   })
 
+/** Resultado detalhado de uma validação (usado pelos DTOs públicos). */
+export type ValidationDetailResult = NonNullable<Awaited<ReturnType<typeof getValidationDetails>>>
+
 export interface ListValidationsQuery {
   readonly limit: number
   readonly offset: number

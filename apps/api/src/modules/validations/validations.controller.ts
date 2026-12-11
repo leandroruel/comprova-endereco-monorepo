@@ -1,15 +1,9 @@
 import { createHash } from 'node:crypto'
 import {
-  EvidenceVerificationDtoSchema,
-  FiscalReassessmentStateSchema,
-  FiscalReferenceStatusSchema,
-  FiscalVerificationDtoSchema,
   PROBLEM_CONTENT_TYPE,
   problem,
   problems,
   type CreateValidationRequest,
-  type HolderInformationRequestState,
-  type HolderSubmissionProcessingState,
   type ValidationsListDto,
   type ValidationDto,
 } from '@comprova/contracts'
@@ -27,6 +21,7 @@ import {
   issueCredential,
   type CredentialIssuerDeps,
 } from '../../services/credential-issuer.js'
+import { validationDtoFromDetail, validationListItemDtoFromItem } from './validations.dto.js'
 import {
   contestValidation,
   getValidationDetails,
@@ -39,28 +34,6 @@ export interface ValidationControllerDeps {
   readonly fastPath: FastPathDeps
   /** Assinatura/identidade do issuer resolvidas no boot (`app.ts`). */
   readonly credentialIssuer: CredentialIssuerDeps
-}
-
-const summaryOf = (explanation: { summary?: string } | null): string | null => {
-  const summary = explanation?.summary
-  return typeof summary === 'string' ? summary : null
-}
-
-const explanationDetailFromStored = (
-  explanation: {
-    summary?: string
-    code?: string
-    supporting_evidence?: string[]
-    contradicting_evidence?: string[]
-  } | null,
-): ValidationDto['explanation_detail'] => {
-  if (explanation === null || typeof explanation.code !== 'string') return null
-  return {
-    code: explanation.code,
-    message: explanation.summary ?? '',
-    supporting_evidence: explanation.supporting_evidence ?? [],
-    contradicting_evidence: explanation.contradicting_evidence ?? [],
-  }
 }
 
 const dtoFromResult = (result: FastPathResult): ValidationDto => ({
@@ -154,31 +127,7 @@ export const makeValidationController = (deps: ValidationControllerDeps) => ({
     // Item deliberadamente enxuto (ValidationListItemDtoSchema): sem endereço,
     // signals, detail de evidências, hashes ou ids internos.
     const body: ValidationsListDto = {
-      validations: result.items.map((item) => ({
-        validation_id: item.validationId,
-        status: item.status,
-        verdict: item.verdict,
-        score: item.score,
-        confidence: item.confidence,
-        has_customer_document: item.hasCustomerDocument,
-        document_processing: item.documentProcessing,
-        holder_external_reference: item.holderExternalReference,
-        consent_granted: item.consentGranted,
-        holder_request_id: item.holderRequestId,
-        holder_request_state: item.holderRequestState as HolderInformationRequestState | null,
-        holder_request_created_at: item.holderRequestCreatedAt,
-        holder_request_expires_at: item.holderRequestExpiresAt,
-        holder_consent_accepted_at: item.holderConsentAcceptedAt,
-        holder_documents_received: item.holderDocumentsReceived,
-        holder_document_processing_state:
-          item.holderDocumentProcessingState as HolderSubmissionProcessingState | null,
-        holder_document_issued_at: item.holderDocumentIssuedAt,
-        holder_document_received_at: item.holderDocumentReceivedAt,
-        holder_document_verified_at: item.holderDocumentVerifiedAt,
-        holder_document_expires_at: item.holderDocumentExpiresAt,
-        created_at: item.createdAt.toISOString(),
-        expires_at: item.expiresAt.toISOString(),
-      })),
+      validations: result.items.map(validationListItemDtoFromItem),
       total: result.total,
       limit: query.limit,
       offset: query.offset,
@@ -197,80 +146,7 @@ export const makeValidationController = (deps: ValidationControllerDeps) => ({
     if (result === null) {
       return reply.code(404).type(PROBLEM_CONTENT_TYPE).send(problems.notFound('validation'))
     }
-    const {
-      validation,
-      signals,
-      claim,
-      evidenceSummary,
-      hasCustomerDocument,
-      evidenceVerification,
-      fiscalVerification,
-      fiscalReferenceStatus,
-      progress,
-      address,
-    } = result
-    const parsedVerification =
-      evidenceVerification === null ? null : EvidenceVerificationDtoSchema.safeParse(evidenceVerification)
-    // O `detail` fiscal persiste campos de auditoria (hash da referência, IP
-    // resolvido, digest da resposta) que não podem vazar para o cliente: o Zod
-    // strips unknown keys, expondo apenas o subconjunto do contrato.
-    const parsedFiscal =
-      fiscalVerification === null ? null : FiscalVerificationDtoSchema.safeParse(fiscalVerification)
-    // Whitelist do status da referência fiscal: o valor vem do JSONB da análise.
-    const parsedReference = FiscalReferenceStatusSchema.safeParse(fiscalReferenceStatus)
-    // Estado durável da reavaliação fiscal (coluna da validation).
-    const parsedReassessment = FiscalReassessmentStateSchema.safeParse(validation.fiscalReassessment)
-
-    const body: ValidationDto = {
-      validation_id: validation.validationId,
-      status: validation.status,
-      verdict: validation.verdict,
-      confidence: validation.confidence,
-      score: validation.score,
-      policy_version: validation.policyVersion,
-      // BAIXO-7: GET devolve o MESMO endereço do POST (estado persistido).
-      address:
-        address === null
-          ? null
-          : {
-              building_key: address.buildingKey,
-              country: address.country,
-              uf: address.uf,
-              geo_precision: address.geoPrecision,
-            },
-      signals: signals.map((signal): ValidationDto['signals'][number] => ({
-        checker: signal.checkerId,
-        checker_version: signal.checkerVersion,
-        stance: signal.stance,
-        strength: signal.strength,
-        confidence: signal.confidence,
-        source: signal.source,
-        observed_at: signal.observedAt.toISOString(),
-        ttl_seconds: signal.ttlSeconds,
-        detail: signal.detail,
-        evidence_id: signal.evidenceId,
-      })),
-      claim:
-        claim === null
-          ? null
-          : {
-              id: claim.claimId,
-              type: claim.type,
-              subject: { type: claim.subjectType, id: claim.subjectId },
-              target: { type: 'address', id: claim.addressId },
-            },
-      evidence_summary: evidenceSummary,
-      has_customer_document: hasCustomerDocument,
-      evidence_verification: parsedVerification?.success === true ? parsedVerification.data : null,
-      fiscal_verification: parsedFiscal?.success === true ? parsedFiscal.data : null,
-      fiscal_reference: parsedReference?.success === true ? parsedReference.data : null,
-      fiscal_reassessment: parsedReassessment?.success === true ? parsedReassessment.data : null,
-      progress,
-      explanation: summaryOf(validation.explanation),
-      explanation_detail: explanationDetailFromStored(validation.explanation),
-      created_at: validation.createdAt.toISOString(),
-      expires_at: validation.expiresAt.toISOString(),
-    }
+    const body = validationDtoFromDetail(result)
 
     const etag = `W/"${createHash('sha256').update(JSON.stringify(body)).digest('base64url').slice(0, 27)}"`
     reply.header('etag', etag)
