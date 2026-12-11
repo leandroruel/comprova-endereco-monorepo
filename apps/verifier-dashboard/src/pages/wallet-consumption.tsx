@@ -23,7 +23,13 @@ function Card({ label, value }: { readonly label: string; readonly value: string
   )
 }
 
-function SettingsForm({ tenantId, settings }: { readonly tenantId: string; readonly settings: OverageSettings }) {
+function SettingsForm({
+  tenantId,
+  settings,
+}: {
+  readonly tenantId: string
+  readonly settings: OverageSettings
+}) {
   const queryClient = useQueryClient()
   const [enabled, setEnabled] = useState(settings.overageEnabled)
   const [limitType, setLimitType] = useState<'limited' | 'unlimited'>(settings.overageLimitType)

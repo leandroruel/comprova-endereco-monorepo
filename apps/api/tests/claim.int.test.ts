@@ -684,7 +684,12 @@ describe('concorrencia: mesma Idempotency-Key em paralelo', () => {
     const idemRows = await adminPool.db
       .select()
       .from(t.validationIdempotency)
-      .where(and(eq(t.validationIdempotency.tenantId, tenantId), eq(t.validationIdempotency.idempotencyKey, idempotencyKey)))
+      .where(
+        and(
+          eq(t.validationIdempotency.tenantId, tenantId),
+          eq(t.validationIdempotency.idempotencyKey, idempotencyKey),
+        ),
+      )
     expect(idemRows).toHaveLength(1)
     const debits = await adminPool.db.execute(
       sql`SELECT entry_id FROM wallet_ledger WHERE tenant_id = ${tenantId} AND entry_type = 'debit'`,

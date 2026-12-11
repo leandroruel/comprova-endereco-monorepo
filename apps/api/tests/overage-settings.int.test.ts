@@ -1053,7 +1053,9 @@ describe('AUD-01 — redução do limite adicional considera reservas', () => {
     const [assignment] = await adminPool.db
       .select()
       .from(t.tenantPlanAssignment)
-      .where(and(eq(t.tenantPlanAssignment.tenantId, tenantId), sql`${t.tenantPlanAssignment.endedAt} IS NULL`))
+      .where(
+        and(eq(t.tenantPlanAssignment.tenantId, tenantId), sql`${t.tenantPlanAssignment.endedAt} IS NULL`),
+      )
     await adminPool.db
       .update(t.tenantPlanAssignment)
       .set({
@@ -1114,7 +1116,12 @@ describe('AUD-01 — redução do limite adicional considera reservas', () => {
     const reserved = await reserve(tenantId)
     await withTenant(appPool.db, tenantId, (tx) =>
       makeConsumptionService({ db: appPool.db }).releaseConsumption(
-        { tenantId, reservationId: reserved.reservationId, attemptId: reserved.attemptId ?? undefined, reason: 'teste' },
+        {
+          tenantId,
+          reservationId: reserved.reservationId,
+          attemptId: reserved.attemptId ?? undefined,
+          reason: 'teste',
+        },
         tx,
       ),
     )

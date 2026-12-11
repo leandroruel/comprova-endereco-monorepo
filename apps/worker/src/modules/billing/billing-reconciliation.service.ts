@@ -50,7 +50,8 @@ export const billingReconciliationTick = async (deps: {
     webhookErrors: 0,
     skipped: false,
   }
-  const observe = (kind: string, outcome: string) => deps.metrics?.billingReconciliation.labels(kind, outcome).inc()
+  const observe = (kind: string, outcome: string) =>
+    deps.metrics?.billingReconciliation.labels(kind, outcome).inc()
 
   const [lock] = await adminDb.execute<{ acquired: boolean }>(
     sql`SELECT pg_try_advisory_lock(hashtext('billing-reconciliation')) AS acquired`,

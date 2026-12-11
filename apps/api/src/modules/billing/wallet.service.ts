@@ -160,7 +160,9 @@ export const makeWalletService = (deps: {
             overageLimitType: limitType,
             overageLimitAdditional: limitAdditional,
             availableOverageUnits:
-              limitType === 'unlimited' ? null : Math.max(0, limitAdditional - confirmedOverage - reservedOverage),
+              limitType === 'unlimited'
+                ? null
+                : Math.max(0, limitAdditional - confirmedOverage - reservedOverage),
             periodStart: period.periodStart.toISOString(),
             periodEnd: period.periodEnd.toISOString(),
           }

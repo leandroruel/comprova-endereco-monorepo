@@ -1,7 +1,12 @@
 import { useState } from 'react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { RiRefreshLine } from '@remixicon/react'
-import { createWalletRecharge, listWalletRecharges, syncWalletRecharge, type WalletRechargeStatus } from '@/api/client'
+import {
+  createWalletRecharge,
+  listWalletRecharges,
+  syncWalletRecharge,
+  type WalletRechargeStatus,
+} from '@/api/client'
 import { Button } from '@/components/base/buttons/button'
 import { Input } from '@/components/base/input/input'
 import { Spinner } from '@/components/base/spinner/spinner'
@@ -71,7 +76,13 @@ function QueryError({ onRetry }: { readonly onRetry: () => void }) {
   )
 }
 
-export function WalletRechargeSection({ tenantId, currency }: { readonly tenantId: string; readonly currency: string }) {
+export function WalletRechargeSection({
+  tenantId,
+  currency,
+}: {
+  readonly tenantId: string
+  readonly currency: string
+}) {
   const queryClient = useQueryClient()
   const [amount, setAmount] = useState('')
   const [idempotencyKey, setIdempotencyKey] = useState<string | null>(null)
@@ -91,7 +102,8 @@ export function WalletRechargeSection({ tenantId, currency }: { readonly tenantI
   }
 
   const mutation = useMutation({
-    mutationFn: (input: { amountMicros: string; idempotencyKey: string }) => createWalletRecharge(tenantId, input),
+    mutationFn: (input: { amountMicros: string; idempotencyKey: string }) =>
+      createWalletRecharge(tenantId, input),
     onSuccess: () => {
       setAmount('')
       setIdempotencyKey(null)

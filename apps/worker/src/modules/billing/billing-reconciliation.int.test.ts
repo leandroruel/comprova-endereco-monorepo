@@ -1,7 +1,16 @@
 import { randomUUID } from 'node:crypto'
 import { afterAll, describe, expect, it } from 'vitest'
 import { createLogger } from '@comprova/observability'
-import { and, createDbPool, eq, getWalletBalance, listWalletLedger, runMigrations, sql, withTenant } from '@comprova/db'
+import {
+  and,
+  createDbPool,
+  eq,
+  getWalletBalance,
+  listWalletLedger,
+  runMigrations,
+  sql,
+  withTenant,
+} from '@comprova/db'
 import * as t from '@comprova/db'
 import { createTenant, startTestDb, TEST_APP_DB_PASSWORD } from '@comprova/testing'
 import {
@@ -106,7 +115,8 @@ const tick = () =>
     logger,
   })
 
-const rechargeService = () => makeRechargeService({ db: appPool.db, adminDb: adminPool.db, providerRegistry: registry })
+const rechargeService = () =>
+  makeRechargeService({ db: appPool.db, adminDb: adminPool.db, providerRegistry: registry })
 
 const createRecharge = async (tenantId: string) =>
   rechargeService().createRecharge({
@@ -184,12 +194,16 @@ describe('reconciliação agendada com o provedor', () => {
     const first = await tick()
     expect(first.recharges).toBe(1)
     expect((await rechargeService().getRecharge(tenantId, recharge.rechargeId)).status).toBe('confirmed')
-    const entries = await withTenant(appPool.db, tenantId, (tx) => listWalletLedger(tx, { limit: 10, offset: 0 }))
+    const entries = await withTenant(appPool.db, tenantId, (tx) =>
+      listWalletLedger(tx, { limit: 10, offset: 0 }),
+    )
     expect(entries.filter((entry) => entry.entryType === 'credit')).toHaveLength(1)
 
     const second = await tick()
     expect(second.recharges).toBe(0)
-    expect((await withTenant(appPool.db, tenantId, (tx) => listWalletLedger(tx, { limit: 10, offset: 0 }))).length).toBe(1)
+    expect(
+      (await withTenant(appPool.db, tenantId, (tx) => listWalletLedger(tx, { limit: 10, offset: 0 }))).length,
+    ).toBe(1)
   })
 
   it('corrige assinatura divergente do provedor e preserva atualização local recente', async () => {
@@ -229,7 +243,9 @@ describe('reconciliação agendada com o provedor', () => {
 
     const results = await Promise.all([tick(), tick()])
     expect(results.filter((result) => result.skipped).length).toBeLessThanOrEqual(1)
-    const entries = await withTenant(appPool.db, tenantId, (tx) => listWalletLedger(tx, { limit: 10, offset: 0 }))
+    const entries = await withTenant(appPool.db, tenantId, (tx) =>
+      listWalletLedger(tx, { limit: 10, offset: 0 }),
+    )
     expect(entries.filter((entry) => entry.entryType === 'credit')).toHaveLength(1)
     expect(await withTenant(appPool.db, tenantId, (tx) => getWalletBalance(tx))).toMatchObject({
       availableBalanceMicros: 100_000_000n,

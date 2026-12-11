@@ -221,7 +221,11 @@ export const registerWalletRoutes = (
 
   const requireRecharge = () => {
     if (!rechargeService) {
-      throw new RechargeError('PROVIDER_ERROR', 'Recarga indisponível: provedor de pagamento não configurado', 503)
+      throw new RechargeError(
+        'PROVIDER_ERROR',
+        'Recarga indisponível: provedor de pagamento não configurado',
+        503,
+      )
     }
     return rechargeService
   }

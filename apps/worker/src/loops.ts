@@ -200,7 +200,8 @@ export const startBillingReconciliationLoop = (
   providerRegistry: ProviderRegistry,
   logger: Logger,
   intervalMs = 15 * 60_000,
-): StopLoop => startLoop(() => billingReconciliationTick({ adminDb, providerRegistry, logger }), intervalMs, logger)
+): StopLoop =>
+  startLoop(() => billingReconciliationTick({ adminDb, providerRegistry, logger }), intervalMs, logger)
 
 export const startConsumptionReconciliationLoop = (
   adminDb: Db,

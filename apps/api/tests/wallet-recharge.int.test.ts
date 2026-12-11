@@ -132,7 +132,8 @@ const app = await buildApp({
   metrics: createMetrics(),
 })
 
-const service = () => makeRechargeService({ db: appPool.db, adminDb: adminPool.db, providerRegistry: registry })
+const service = () =>
+  makeRechargeService({ db: appPool.db, adminDb: adminPool.db, providerRegistry: registry })
 
 afterAll(async () => {
   await app.close()
@@ -198,7 +199,9 @@ const inject = async (
     method,
     url,
     ...(body === undefined ? {} : { body }),
-    headers: session ? { cookie: session.cookie, origin: session.origin, 'content-type': 'application/json' } : {},
+    headers: session
+      ? { cookie: session.cookie, origin: session.origin, 'content-type': 'application/json' }
+      : {},
   })
 
 const balance = async (tenantId: string) => withTenant(appPool.db, tenantId, (tx) => getWalletBalance(tx))
@@ -279,7 +282,9 @@ describe('recarga da wallet', () => {
   it('checkout concluído sem pagamento fica pendente de ação e não credita', async () => {
     const tenantId = await createTenant(adminPool.db)
     const recharge = await createRecharge(tenantId)
-    const response = await deliver(eventFor(recharge, 'checkout.session.completed', { payment_status: 'unpaid' }))
+    const response = await deliver(
+      eventFor(recharge, 'checkout.session.completed', { payment_status: 'unpaid' }),
+    )
     expect(response.statusCode).toBe(200)
     expect((await service().getRecharge(tenantId, recharge.rechargeId)).status).toBe('action_required')
     expect(await balance(tenantId)).toBeNull()
@@ -295,7 +300,13 @@ describe('recarga da wallet', () => {
     // Mesmo evento entregue de novo (deduplicado pelo claim) e outro evento
     // para o MESMO pagamento (deduplicado pela chave de crédito).
     expect((await deliver(event)).statusCode).toBe(200)
-    expect((await deliver(eventFor(recharge, 'checkout.session.async_payment_succeeded', { payment_status: 'paid' }))).statusCode).toBe(200)
+    expect(
+      (
+        await deliver(
+          eventFor(recharge, 'checkout.session.async_payment_succeeded', { payment_status: 'paid' }),
+        )
+      ).statusCode,
+    ).toBe(200)
     expect((await deliver(eventFor(recharge, 'payment_intent.succeeded', {}))).statusCode).toBe(200)
 
     const entries = await ledger(tenantId)
@@ -327,10 +338,17 @@ describe('recarga da wallet', () => {
     await deliver(eventFor(recharge, 'checkout.session.async_payment_succeeded', { payment_status: 'paid' }))
 
     const other = await createRecharge(tenantId)
-    expect(await service().handleProviderEvent(eventFor(other, 'charge.refunded', { amount_refunded: 0 }))).toBe(true)
+    expect(
+      await service().handleProviderEvent(eventFor(other, 'charge.refunded', { amount_refunded: 0 })),
+    ).toBe(true)
     expect((await service().getRecharge(tenantId, recharge.rechargeId)).status).toBe('confirmed')
 
-    const stale = eventFor(recharge, 'checkout.session.expired', {}, { createdAt: new Date(Date.now() - 86_400_000) })
+    const stale = eventFor(
+      recharge,
+      'checkout.session.expired',
+      {},
+      { createdAt: new Date(Date.now() - 86_400_000) },
+    )
     await deliver(stale)
     expect((await service().getRecharge(tenantId, recharge.rechargeId)).status).toBe('confirmed')
   })
@@ -381,14 +399,14 @@ describe('recarga da wallet', () => {
     markPaid(recharge.rechargeId)
     await deliver(eventFor(recharge, 'checkout.session.async_payment_succeeded', { payment_status: 'paid' }))
     await deliver(eventFor(recharge, 'charge.dispute.created', { status: 'needs_response' }))
-    expect((await service().getRecharge(tenantId, recharge.rechargeId))).toMatchObject({
+    expect(await service().getRecharge(tenantId, recharge.rechargeId)).toMatchObject({
       status: 'disputed',
       disputeStatus: 'open',
     })
     expect(await balance(tenantId)).toMatchObject({ availableBalanceMicros: 100_000_000n })
 
     await deliver(eventFor(recharge, 'charge.dispute.closed', { status: 'lost' }))
-    expect((await service().getRecharge(tenantId, recharge.rechargeId))).toMatchObject({
+    expect(await service().getRecharge(tenantId, recharge.rechargeId)).toMatchObject({
       status: 'disputed',
       disputeStatus: 'lost',
       compensatedMicros: '100000000',
@@ -399,7 +417,7 @@ describe('recarga da wallet', () => {
     await deliver(eventFor(second, 'checkout.session.async_payment_succeeded', { payment_status: 'paid' }))
     await deliver(eventFor(second, 'charge.dispute.created', { status: 'needs_response' }))
     await deliver(eventFor(second, 'charge.dispute.closed', { status: 'won' }))
-    expect((await service().getRecharge(tenantId, second.rechargeId))).toMatchObject({
+    expect(await service().getRecharge(tenantId, second.rechargeId)).toMatchObject({
       status: 'confirmed',
       disputeStatus: 'won',
     })
@@ -427,7 +445,15 @@ describe('recarga da wallet', () => {
     expect(await balance(tenantId)).toMatchObject({ availableBalanceMicros: 0n })
 
     await withTenant(appPool.db, tenantId, (tx) =>
-      creditWallet(tx, 100_000_000n, 'payment', randomUUID(), 'test', 'nova recarga', `credit:${randomUUID()}`),
+      creditWallet(
+        tx,
+        100_000_000n,
+        'payment',
+        randomUUID(),
+        'test',
+        'nova recarga',
+        `credit:${randomUUID()}`,
+      ),
     )
     current = await service().syncRecharge(tenantId, recharge.rechargeId)
     expect(current.compensationStatus).toBe('applied')
@@ -479,7 +505,9 @@ describe('API de recarga e permissões', () => {
       idempotencyKey: randomUUID(),
     })
     expect(forbidden.statusCode).toBe(403)
-    expect((await inject('GET', `/v1/organizations/${tenantId}/wallet/recharges`, member)).statusCode).toBe(403)
+    expect((await inject('GET', `/v1/organizations/${tenantId}/wallet/recharges`, member)).statusCode).toBe(
+      403,
+    )
     expect((await inject('GET', `/v1/organizations/${tenantId}/wallet`, member)).statusCode).toBe(403)
     expect((await inject('GET', `/v1/organizations/${tenantId}/wallet/entries`, member)).statusCode).toBe(403)
 

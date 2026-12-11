@@ -439,8 +439,7 @@ export const makeOverageSettingsService = (deps: OverageSettingsServiceDeps) => 
         // ativas também comprometem o limite: reduzir abaixo delas permitiria
         // capturas acima do teto recém-configurado.
         const reservedOverage = await getReservedOverageUnits(client, tenantId, period.id)
-        const committedOverage =
-          Math.max(0, confirmed - safeConditions.includedValidations) + reservedOverage
+        const committedOverage = Math.max(0, confirmed - safeConditions.includedValidations) + reservedOverage
         if (
           effective.overageLimitAdditional !== null &&
           effective.overageLimitAdditional < committedOverage

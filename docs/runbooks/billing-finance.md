@@ -4,15 +4,16 @@ Guia operacional para investigar e recuperar divergências financeiras **sem edi
 
 ## 1. Onde olhar
 
-| Pergunta | Fonte |
-|---|---|
-| Estado da recarga | `wallet_recharge` (status, credit_ledger_entry_id, refunded/compensated_micros, compensation_status, dispute_status) |
-| Dinheiro que entrou/saiu | `wallet_ledger` (entry_type, reference_type, reference_id, idempotency_key, metadata) |
-| Reserva de excedente | `tenant_consumption_reservation` + `tenant_consumption_financial_op` |
-| Webhook com erro | `provider_webhook_event` (processing_error, retry_count, claimed_at, processed_at) |
-| Assinatura no provedor | `tenant_subscription` (status, metadata.lastSyncedAt) |
+| Pergunta                 | Fonte                                                                                                                |
+| ------------------------ | -------------------------------------------------------------------------------------------------------------------- |
+| Estado da recarga        | `wallet_recharge` (status, credit_ledger_entry_id, refunded/compensated_micros, compensation_status, dispute_status) |
+| Dinheiro que entrou/saiu | `wallet_ledger` (entry_type, reference_type, reference_id, idempotency_key, metadata)                                |
+| Reserva de excedente     | `tenant_consumption_reservation` + `tenant_consumption_financial_op`                                                 |
+| Webhook com erro         | `provider_webhook_event` (processing_error, retry_count, claimed_at, processed_at)                                   |
+| Assinatura no provedor   | `tenant_subscription` (status, metadata.lastSyncedAt)                                                                |
 
 Métricas disponíveis (quando há registry Prometheus):
+
 - `billing_recharges_total{outcome}` — created, credited, payment_failed, refund_compensated, dispute_opened/won/lost, compensation_insufficient_balance, provider_error, stale_event_ignored.
 - `billing_reconciliation_total{kind,outcome}` — ticks de reconciliação e falhas por item.
 - `consumption_financial_operations_total{operation,outcome}` — reserva/captura/liberação/reconciliação de consumo.

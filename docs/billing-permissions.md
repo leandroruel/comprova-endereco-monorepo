@@ -4,26 +4,26 @@ Documenta quem pode ler e operar dados financeiros no Comprova. A regra é expl�
 
 ## Papéis
 
-| Papel | Escopo | Permissões |
-|---|---|---|
-| **Owner da organização** | A própria organização | Ler saldo, ledger, operações e recargas; criar recargas; sincronizar recargas; consultar e alterar configuração de excedente. |
-| **Demais membros** (`admin` de org, `member`) | A própria organização | **Sem acesso a dados financeiros** (saldo, ledger, operações, recargas). Recebem `403`. Configuração de excedente exige `owner` para escrita. |
-| **Administrador da plataforma** | Qualquer organização | Rotas `/admin/organizations/:tenantId/wallet*` com `requireAdmin`: visão administrativa, crédito/ajuste manual com justificativa e auditoria, reconciliação. |
-| **Sem membership / outro tenant** | — | `403` em qualquer rota financeira. O tenant sempre vem da membership/sessão validada, nunca de um parâmetro livre. |
+| Papel                                         | Escopo                | Permissões                                                                                                                                                   |
+| --------------------------------------------- | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Owner da organização**                      | A própria organização | Ler saldo, ledger, operações e recargas; criar recargas; sincronizar recargas; consultar e alterar configuração de excedente.                                |
+| **Demais membros** (`admin` de org, `member`) | A própria organização | **Sem acesso a dados financeiros** (saldo, ledger, operações, recargas). Recebem `403`. Configuração de excedente exige `owner` para escrita.                |
+| **Administrador da plataforma**               | Qualquer organização  | Rotas `/admin/organizations/:tenantId/wallet*` com `requireAdmin`: visão administrativa, crédito/ajuste manual com justificativa e auditoria, reconciliação. |
+| **Sem membership / outro tenant**             | —                     | `403` em qualquer rota financeira. O tenant sempre vem da membership/sessão validada, nunca de um parâmetro livre.                                           |
 
 ## Rotas cobertas
 
-| Rota | Guard |
-|---|---|
-| `GET /v1/organizations/:tenantId/wallet` | membership + `requireOwner` |
-| `GET /v1/organizations/:tenantId/wallet/entries` | membership + `requireOwner` |
-| `GET /v1/organizations/:tenantId/wallet/operations` | membership + `requireOwner` |
-| `POST /v1/organizations/:tenantId/wallet/recharges` | membership + `requireOwner` |
-| `GET /v1/organizations/:tenantId/wallet/recharges` | membership + `requireOwner` |
-| `GET /v1/organizations/:tenantId/wallet/recharges/:rechargeId` | membership + `requireOwner` |
-| `POST /v1/organizations/:tenantId/wallet/recharges/:rechargeId/sync` | membership + `requireOwner` |
-| `GET/PATCH /v1/billing/overage-settings` | membership; escrita exige `requireOwner` |
-| `/v1/admin/organizations/:tenantId/wallet*` | `requireAdmin` |
+| Rota                                                                 | Guard                                    |
+| -------------------------------------------------------------------- | ---------------------------------------- |
+| `GET /v1/organizations/:tenantId/wallet`                             | membership + `requireOwner`              |
+| `GET /v1/organizations/:tenantId/wallet/entries`                     | membership + `requireOwner`              |
+| `GET /v1/organizations/:tenantId/wallet/operations`                  | membership + `requireOwner`              |
+| `POST /v1/organizations/:tenantId/wallet/recharges`                  | membership + `requireOwner`              |
+| `GET /v1/organizations/:tenantId/wallet/recharges`                   | membership + `requireOwner`              |
+| `GET /v1/organizations/:tenantId/wallet/recharges/:rechargeId`       | membership + `requireOwner`              |
+| `POST /v1/organizations/:tenantId/wallet/recharges/:rechargeId/sync` | membership + `requireOwner`              |
+| `GET/PATCH /v1/billing/overage-settings`                             | membership; escrita exige `requireOwner` |
+| `/v1/admin/organizations/:tenantId/wallet*`                          | `requireAdmin`                           |
 
 ## Decisões
 
