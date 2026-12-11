@@ -19,8 +19,10 @@ export interface ModuleContextDeps {
   readonly tenant?: unknown
 }
 
+import { m2mModule } from './m2m/m2m.module.js'
 import { metaModule } from './meta/meta.module.js'
 import { organizationsModule } from './organizations/organizations.module.js'
+import { statsModule } from './stats/stats.module.js'
 import { validationsModule } from './validations/validations.module.js'
 
 /**
@@ -37,6 +39,12 @@ export const loadGraphQLModules = (): GraphQLModule[] => {
 
   // Dashboard de organizações (sessão)
   modules.push(organizationsModule)
+
+  // Credenciais M2M (leitura do dashboard)
+  modules.push(m2mModule)
+
+  // Estatísticas agregadas (sessão admin)
+  modules.push(statsModule)
 
   // Módulos serão importados dinamicamente aqui
   // Exemplo:
