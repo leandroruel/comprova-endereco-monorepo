@@ -680,7 +680,12 @@ describe('concorrencia: mesma Idempotency-Key em paralelo', () => {
     const validations = await adminPool.db
       .select({ validationId: t.validation.validationId })
       .from(t.validation)
-      .where(and(eq(t.validation.tenantId, tenantId), sql`${t.validation.createdAt} >= ${startedAt.toISOString()}`))
+      .where(
+        and(
+          eq(t.validation.tenantId, tenantId),
+          sql`${t.validation.createdAt} >= ${startedAt.toISOString()}`,
+        ),
+      )
     expect(validations).toHaveLength(1)
     const idemRows = await adminPool.db
       .select()
