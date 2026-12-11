@@ -131,6 +131,8 @@ function Pagination({
   )
 }
 
+const WALLET_DRAFTS_STORAGE_KEY = 'comprova:wallet-drafts:v1'
+
 interface WalletDraft {
   readonly operation: 'credit' | 'adjust'
   readonly amount: string
@@ -173,9 +175,29 @@ export function WalletSection({ tenantId }: { readonly tenantId: string }) {
   // O rascunho é vinculado ao tenant que o originou: trocar de organização sem
   // perder a chave da operação pendente impede creditar B com a chave de A e,
   // ao voltar para A, permite repetir a MESMA operação em vez de duplicá-la.
-  const [drafts, setDrafts] = useState<Record<string, WalletDraft>>({})
+  // Persistência em sessionStorage: reload da página NÃO pode gerar uma nova
+  // chave para uma operação cujo resultado ainda é desconhecido.
+  const [drafts, setDraftsState] = useState<Record<string, WalletDraft>>(() => {
+    try {
+      const raw = window.sessionStorage.getItem(WALLET_DRAFTS_STORAGE_KEY)
+      return raw ? (JSON.parse(raw) as Record<string, WalletDraft>) : {}
+    } catch {
+      return {}
+    }
+  })
   const draft = drafts[tenantId] ?? emptyDraft()
   const { operation, amount, reason, idempotencyKey, error, unresolved } = draft
+  const setDrafts = (updater: (current: Record<string, WalletDraft>) => Record<string, WalletDraft>) =>
+    setDraftsState((current) => {
+      const next = updater(current)
+      try {
+        window.sessionStorage.setItem(WALLET_DRAFTS_STORAGE_KEY, JSON.stringify(next))
+      } catch {
+        // Sem storage disponível, a operação continua em memória.
+      }
+      return next
+    })
+
   const updateDraft = (patch: Partial<WalletDraft>) =>
     setDrafts((current) => ({
       ...current,

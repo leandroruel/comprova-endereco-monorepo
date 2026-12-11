@@ -546,9 +546,24 @@ export async function getBillingState(tenantId: string): Promise<VerifierBilling
 // Wallet pré-paga e cobrança de excedentes
 // ---------------------------------------------------------------------------
 
+export interface WalletConsumption {
+  includedValidations: number
+  confirmedUnits: number
+  remainingIncludedUnits: number
+  overageConfirmedUnits: number
+  overageReservedUnits: number
+  overageEnabled: boolean
+  overageLimitType: 'limited' | 'unlimited'
+  overageLimitAdditional: number
+  availableOverageUnits: number | null
+  periodStart: string
+  periodEnd: string
+}
+
 export interface WalletOverview {
   tenantId: string
   currency: string
+  consumption: WalletConsumption | null
   balance: {
     availableBalanceMicros: string
     reservedBalanceMicros: string
@@ -684,5 +699,85 @@ export async function advanceOnboardingStep(
   return apiRequest<OnboardingOrganization>(`/organizations/${tenantId}/onboarding/step`, {
     method: 'POST',
     body: JSON.stringify({ step }),
+  })
+}
+
+export type WalletRechargeStatus =
+  | 'pending'
+  | 'action_required'
+  | 'confirmed'
+  | 'failed'
+  | 'canceled'
+  | 'refunded_partial'
+  | 'refunded_full'
+  | 'disputed'
+
+export interface WalletRecharge {
+  rechargeId: string
+  status: WalletRechargeStatus
+  amountMicros: string
+  currency: string
+  checkoutUrl: string | null
+  refundedMicros: string
+  compensatedMicros: string
+  compensationStatus: 'not_required' | 'pending' | 'applied' | 'insufficient_balance'
+  disputeStatus: 'open' | 'won' | 'lost' | null
+  failureReason: string | null
+  createdAt: string
+  confirmedAt: string | null
+  canceledAt: string | null
+}
+
+export async function createWalletRecharge(
+  tenantId: string,
+  input: { amountMicros: string; currency?: string; idempotencyKey: string },
+): Promise<WalletRecharge> {
+  return apiRequest<WalletRecharge>(`/organizations/${tenantId}/wallet/recharges`, {
+    method: 'POST',
+    body: JSON.stringify(input),
+  })
+}
+
+export async function listWalletRecharges(
+  tenantId: string,
+  page: { limit: number; offset: number },
+): Promise<{ recharges: WalletRecharge[]; limit: number; offset: number }> {
+  return apiRequest<{ recharges: WalletRecharge[]; limit: number; offset: number }>(
+    `/organizations/${tenantId}/wallet/recharges?limit=${page.limit}&offset=${page.offset}`,
+  )
+}
+
+export async function syncWalletRecharge(tenantId: string, rechargeId: string): Promise<WalletRecharge> {
+  return apiRequest<WalletRecharge>(`/organizations/${tenantId}/wallet/recharges/${rechargeId}/sync`, {
+    method: 'POST',
+  })
+}
+
+export interface OverageSettings {
+  tenantId: string
+  overageEnabled: boolean
+  overageLimitType: 'limited' | 'unlimited'
+  overageLimitAdditional: number | null
+  commercialEligibility: { allowed: boolean; maxOverageUnits: number | null }
+  includedValidations: number
+  billingPeriod: { start: string; end: string } | null
+  updatedAt: string | null
+}
+
+export async function getOverageSettings(tenantId: string): Promise<OverageSettings> {
+  return apiRequest<OverageSettings>(`/billing/overage-settings?tenantId=${tenantId}`)
+}
+
+export async function updateOverageSettings(
+  tenantId: string,
+  input: {
+    overageEnabled?: boolean
+    overageLimitType?: 'limited' | 'unlimited'
+    overageLimitAdditional?: number | null
+  },
+): Promise<OverageSettings> {
+  return apiRequest<OverageSettings>(`/billing/overage-settings?tenantId=${tenantId}`, {
+    method: 'PATCH',
+    body: JSON.stringify(input),
   })
 }
