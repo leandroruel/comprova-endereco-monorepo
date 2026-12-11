@@ -650,6 +650,7 @@ export const buildApp = async (deps: AppDeps): Promise<FastifyInstance> => {
         config: deps.config,
         sessionUser: request.sessionUser,
         tenant: request.tenant,
+        notifications: deps.notificationRuntime?.dispatcher,
       })
 
       return {
@@ -661,6 +662,7 @@ export const buildApp = async (deps: AppDeps): Promise<FastifyInstance> => {
         requestId: request.id,
         sessionUser: request.sessionUser,
         tenant: request.tenant,
+        notifications: deps.notificationRuntime?.dispatcher,
       }
     },
     errorHandler: (error, request, reply) => {

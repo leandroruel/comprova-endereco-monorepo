@@ -23,6 +23,7 @@ export interface GraphQLContext {
   readonly requestId: string
   readonly sessionUser?: SessionUser
   readonly tenant?: TenantContext
+  readonly notifications?: import('@comprova/notifications').NotificationDispatcher
 }
 
 export interface SessionTenant {

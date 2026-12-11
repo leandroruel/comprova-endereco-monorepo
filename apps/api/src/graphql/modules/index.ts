@@ -17,8 +17,11 @@ export interface ModuleContextDeps {
   readonly config: unknown
   readonly sessionUser?: unknown
   readonly tenant?: unknown
+  readonly notifications?: unknown
 }
 
+import { adminOrganizationsModule } from './admin/admin-organizations.module.js'
+import { adminUsageModule } from './admin/admin-usage.module.js'
 import { m2mModule } from './m2m/m2m.module.js'
 import { metaModule } from './meta/meta.module.js'
 import { organizationsModule } from './organizations/organizations.module.js'
@@ -45,6 +48,10 @@ export const loadGraphQLModules = (): GraphQLModule[] => {
 
   // Estatísticas agregadas (sessão admin)
   modules.push(statsModule)
+
+  // Admin modules (sessão admin)
+  modules.push(adminOrganizationsModule)
+  modules.push(adminUsageModule)
 
   // Módulos serão importados dinamicamente aqui
   // Exemplo:
