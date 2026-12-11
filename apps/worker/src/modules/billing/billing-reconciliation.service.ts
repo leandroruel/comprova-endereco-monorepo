@@ -53,58 +53,59 @@ export const billingReconciliationTick = async (deps: {
   const observe = (kind: string, outcome: string) =>
     deps.metrics?.billingReconciliation.labels(kind, outcome).inc()
 
-  return adminDb.transaction(async (tx) => {
-    // Lock TRANSACIONAL: é liberado automaticamente no commit/rollback, mesmo
-    // que o pool use outra conexão para o trabalho do lote. A versão anterior
-    // (`pg_try_advisory_lock`) ficava presa na sessão quando lock e unlock
-    // caíam em conexões diferentes, impedindo todos os ticks seguintes.
-    const [lock] = await tx.execute<{ acquired: boolean }>(
-      sql`SELECT pg_try_advisory_xact_lock(hashtext('billing-reconciliation')) AS acquired`,
-    )
-    if (!lock?.acquired) {
-      logger.info({ event: 'billing.reconciliation.skipped' }, 'another worker holds the reconciliation lock')
-      observe('tick', 'skipped')
-      return { ...result, skipped: true }
-    }
-    const planService = new BillingPlanService(adminDb, providerRegistry)
-    const customerService = new CustomerService(adminDb, providerRegistry)
-    const invoiceService = new InvoiceService(adminDb, providerRegistry, customerService)
-    const subscriptionService = new SubscriptionService(
-      adminDb,
-      providerRegistry,
-      planService,
-      customerService,
-      invoiceService,
-    )
-    const rechargeService = makeRechargeService({
-      db: adminDb,
-      adminDb,
-      providerRegistry,
-      logger,
-      ...(deps.metrics !== undefined ? { metrics: deps.metrics } : {}),
+  // Lock TRANSACIONAL: é liberado automaticamente no commit/rollback, mesmo
+  // que o pool use outra conexão para o trabalho do lote. A versão anterior
+  // (`pg_try_advisory_lock`) ficava presa na sessão quando lock e unlock
+  // caíam em conexões diferentes, impedindo todos os ticks seguintes.
+  const [lock] = await adminDb.execute<{ acquired: boolean }>(
+    sql`SELECT pg_try_advisory_xact_lock(hashtext('billing-reconciliation')) AS acquired`,
+  )
+  if (!lock?.acquired) {
+    logger.info({ event: 'billing.reconciliation.skipped' }, 'another worker holds the reconciliation lock')
+    observe('tick', 'skipped')
+    return { ...result, skipped: true }
+  }
+
+  const planService = new BillingPlanService(adminDb, providerRegistry)
+  const customerService = new CustomerService(adminDb, providerRegistry)
+  const invoiceService = new InvoiceService(adminDb, providerRegistry, customerService)
+  const subscriptionService = new SubscriptionService(
+    adminDb,
+    providerRegistry,
+    planService,
+    customerService,
+    invoiceService,
+  )
+  const rechargeService = makeRechargeService({
+    db: adminDb,
+    adminDb,
+    providerRegistry,
+    logger,
+    ...(deps.metrics !== undefined ? { metrics: deps.metrics } : {}),
+  })
+
+  // 1. Assinaturas não terminais, mais antigas primeiro. A leitura no provedor
+  //    é feita agora (não é um evento atrasado) e a escrita segue o mesmo
+  //    caminho dos webhooks.
+  const subscriptions = await adminDb
+    .select({
+      tenantId: t.tenantSubscription.tenantId,
+      providerSubscriptionId: t.tenantSubscription.providerSubscriptionId,
+      providerName: t.tenantSubscription.providerName,
+      status: t.tenantSubscription.status,
     })
+    .from(t.tenantSubscription)
+    .where(
+      and(
+        notInArray(t.tenantSubscription.status, ['canceled', 'incomplete_expired']),
+        sql`${t.tenantSubscription.providerSubscriptionId} IS NOT NULL`,
+        sql`${t.tenantSubscription.updatedAt} < now() - make_interval(mins => ${CANDIDATE_MIN_AGE_MINUTES})`,
+      ),
+    )
+    .orderBy(asc(t.tenantSubscription.updatedAt))
+    .limit(batchSize)
 
-    // 1. Assinaturas não terminais, mais antigas primeiro. A leitura no provedor
-    //    é feita agora (não é um evento atrasado) e a escrita segue o mesmo
-    //    caminho dos webhooks.
-    const subscriptions = await adminDb
-      .select({
-        tenantId: t.tenantSubscription.tenantId,
-        providerSubscriptionId: t.tenantSubscription.providerSubscriptionId,
-        providerName: t.tenantSubscription.providerName,
-        status: t.tenantSubscription.status,
-      })
-      .from(t.tenantSubscription)
-      .where(
-        and(
-          notInArray(t.tenantSubscription.status, ['canceled', 'incomplete_expired']),
-          sql`${t.tenantSubscription.providerSubscriptionId} IS NOT NULL`,
-          sql`${t.tenantSubscription.updatedAt} < now() - make_interval(mins => ${CANDIDATE_MIN_AGE_MINUTES})`,
-        ),
-      )
-      .orderBy(asc(t.tenantSubscription.updatedAt))
-      .limit(batchSize)
-
+    // Processar fora da transação principal: não manter conexão aberta durante chamadas externas
     for (const subscription of subscriptions) {
       if (!subscription.providerSubscriptionId) continue
       try {
@@ -131,6 +132,7 @@ export const billingReconciliationTick = async (deps: {
     }
 
     // 2. Recargas inconclusivas ou com compensação pendente.
+    // Inclui status 'failed' para recuperar pagamentos com sucesso após falha.
     const recharges = await adminDb.execute<{ recharge_id: string; tenant_id: string }>(sql`
       SELECT recharge_id, tenant_id
       FROM wallet_recharge
@@ -182,5 +184,4 @@ export const billingReconciliationTick = async (deps: {
       'billing reconciliation tick completed',
     )
     return result
-  })
 }

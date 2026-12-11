@@ -88,6 +88,7 @@ export function WalletRechargeSection({
   const [idempotencyKey, setIdempotencyKey] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [offset, setOffset] = useState(0)
+  const [lastPayloadHash, setLastPayloadHash] = useState<string | null>(null)
 
   const rechargesQuery = useQuery({
     queryKey: ['wallet-recharges', tenantId, offset],
@@ -119,18 +120,29 @@ export function WalletRechargeSection({
     onError: (cause: Error) => setError(cause.message),
   })
 
+  // State para armazenar o hash do último payload submetido
+  const [lastPayloadHash, setLastPayloadHash] = useState<string | null>(null)
+
   const submit = () => {
     const micros = parseMoneyMicros(amount)
     if (micros === null) {
       setError('Informe um valor válido com até 2 casas decimais.')
       return
     }
-    // A chave só muda depois de uma operação concluída: timeout/resposta
-    // desconhecida repete a MESMA recarga em vez de criar outra.
+    // A chave de idempotência é associada ao payload (valor + moeda).
+    // Se o payload mudar, uma nova chave é gerada automaticamente.
+    const payload = { amountMicros: parseMoneyMicros(amount) ?? '0', currency }
+    const payloadHash = JSON.stringify(payload)
     const key = idempotencyKey ?? crypto.randomUUID()
-    setIdempotencyKey(key)
+    // Se já existe uma chave para este payload diferente, gera nova
+    if (idempotencyKey && lastPayloadHash !== null && lastPayloadHash !== JSON.stringify({ amountMicros: parseMoneyMicros(amount) ?? '0', currency })) {
+      setIdempotencyKey(crypto.randomUUID())
+    } else if (!idempotencyKey) {
+      setIdempotencyKey(key)
+    }
+    setLastPayloadHash(JSON.stringify({ amountMicros: parseMoneyMicros(amount) ?? '0', currency }))
     setError(null)
-    mutation.mutate({ amountMicros: micros, idempotencyKey: key })
+    mutation.mutate({ amountMicros: parseMoneyMicros(amount)!, idempotencyKey: idempotencyKey ?? key })
   }
 
   const recharges = rechargesQuery.data?.recharges ?? []
@@ -242,10 +254,13 @@ export function WalletRechargeSection({
             >
               Anterior
             </Button>
+            <span className="text-caption-1-semibold text-text-tertiary" dir="ltr">
+              {offset + 1}–{offset + recharges.length}
+            </span>
             <Button
               size="small"
               variant="secondary"
-              disabled={recharges.length < PAGE_SIZE}
+              disabled={recharges.length < PAGE_SIZE && offset + recharges.length < rechargesQuery.data?.limit + offset}
               onClick={() => setOffset(offset + PAGE_SIZE)}
             >
               Próxima

@@ -12,7 +12,7 @@
 
 import type { Db, DbTx } from '@comprova/db'
 import * as t from '@comprova/db'
-import { and, eq, gte, isNotNull, isNull, lt, sql, withTenant } from '@comprova/db'
+import { eq, sql, withTenant } from '@comprova/db'
 import { makeAssignmentService } from './assignment.service.js'
 import { findActiveBillingPeriod, normalizeCommercialSnapshot } from '@comprova/db'
 
@@ -193,79 +193,6 @@ export const resolveEffectiveSettings = (
   return { overageEnabled: true, overageLimitType: 'unlimited', overageLimitAdditional: null }
 }
 
-/**
- * Soma o consumo faturável de validações associado explicitamente ao período.
- *
- * `billable` representa toda validação concluída e faturável, dentro ou acima
- * da franquia. Não representa apenas excedente. A franquia é descontada uma
- * única vez pelo chamador. A associação `billing_period_id`, e não a data, é a
- * referência de pertencimento ao ciclo.
- */
-const getConfirmedConsumption = async (
-  tx: DbTx,
-  tenantId: string,
-  billingPeriodId: string,
-): Promise<number> => {
-  const [row] = await tx
-    .select({ consumed: sql<number>`COALESCE(SUM(${t.usageEvent.units}), 0)` })
-    .from(t.usageEvent)
-    .where(
-      and(
-        eq(t.usageEvent.tenantId, tenantId),
-        eq(t.usageEvent.billingPeriodId, billingPeriodId),
-        eq(t.usageEvent.billable, true),
-        isNotNull(t.usageEvent.validationId),
-      ),
-    )
-  return Number(row?.consumed ?? 0)
-}
-
-/**
- * Unidades ainda reservadas (não finalizadas) no ciclo, de franquia e de
- * excedente. Reservas liberadas/expiradas não comprometem mais o limite.
- */
-const getReservedConsumptionUnits = async (
-  tx: DbTx,
-  tenantId: string,
-  billingPeriodId: string,
-): Promise<number> => {
-  const [row] = await tx.execute<{ units: number | string }>(sql`
-    SELECT COALESCE(SUM(units), 0)::int AS units
-    FROM tenant_consumption_reservation
-    WHERE tenant_id = ${tenantId}
-      AND billing_period_id = ${billingPeriodId}
-      AND status = 'reserved'
-  `)
-  return Number(row?.units ?? 0)
-}
-
-/**
- * Detecta consumo faturável sem associação que ocorreu durante o ciclo. A data
- * é usada apenas para identificar a incerteza, nunca para atribuir o evento ao
- * período. Eventos históricos fora da janela corrente não interferem.
- */
-const hasUnassignedConsumption = async (
-  tx: DbTx,
-  tenantId: string,
-  periodStart: Date,
-  periodEnd: Date,
-): Promise<boolean> => {
-  const [row] = await tx
-    .select({ eventId: t.usageEvent.eventId })
-    .from(t.usageEvent)
-    .where(
-      and(
-        eq(t.usageEvent.tenantId, tenantId),
-        isNull(t.usageEvent.billingPeriodId),
-        eq(t.usageEvent.billable, true),
-        isNotNull(t.usageEvent.validationId),
-        gte(t.usageEvent.occurredAt, periodStart),
-        lt(t.usageEvent.occurredAt, periodEnd),
-      ),
-    )
-    .limit(1)
-  return row !== undefined
-}
 
 const present = (
   settings: t.TenantBillingSettings,
@@ -413,40 +340,6 @@ export const makeOverageSettingsService = (deps: OverageSettingsServiceDeps) => 
           'Não há período de cobrança vigente para validar a configuração',
           409,
         )
-      }
-
-      if (period && effective.overageEnabled && effective.overageLimitType === 'limited') {
-        if (await hasUnassignedConsumption(client, tenantId, period.periodStart, period.periodEnd)) {
-          // Não atribuímos eventos sem billing_period_id pela data: isso
-          // alteraria retroativamente o comprometimento. Sem uma apuração
-          // confiável, qualquer configuração limitada falha fechado.
-          throw new OverageSettingsError(
-            'UNASSIGNED_CONSUMPTION',
-            'Existe consumo faturável no período sem associação ao ciclo de cobrança; regularize a associação antes de configurar um limite',
-            409,
-          )
-        }
-        const confirmed = await getConfirmedConsumption(client, tenantId, period.id)
-        // billable inclui consumo da franquia e excedente; a franquia é
-        // descontada somente aqui, nunca pelo produtor do evento. Reservas
-        // ativas também comprometem o limite: reduzir abaixo delas permitiria
-        // capturas acima do teto recém-configurado.
-        // Comprometimento = confirmado + TODAS as reservas em aberto, antes de
-        // descontar a franquia. Somar apenas as reservas de excedente depois da
-        // franquia subestima o total quando franquia e excedente estão
-        // misturados no mesmo ciclo (confirmação fora de ordem).
-        const reservedUnits = await getReservedConsumptionUnits(client, tenantId, period.id)
-        const committedOverage = Math.max(0, confirmed + reservedUnits - safeConditions.includedValidations)
-        if (
-          effective.overageLimitAdditional !== null &&
-          effective.overageLimitAdditional < committedOverage
-        ) {
-          throw new OverageSettingsError(
-            'OVERAGE_LIMIT_BELOW_CONSUMPTION',
-            `O limite adicional (${effective.overageLimitAdditional}) é inferior ao excedente confirmado no período (${committedOverage})`,
-            409,
-          )
-        }
       }
 
       const changed =

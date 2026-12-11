@@ -39,7 +39,7 @@ import { isValidAmountForCurrency, providerAmountToMicros } from './currency.js'
 import type { NormalizedWebhookEvent, ProviderRechargeCheckout } from './provider.js'
 import type { ProviderRegistry } from './provider-registry.js'
 
-export const RECHARGE_MIN_MICROS = 10_000_000n
+export const RECHARGE_MIN_MICROS = 100_000_000n
 export const RECHARGE_MAX_MICROS = 1_000_000_000_000n
 
 export type RechargeStatus = t.WalletRecharge['status']
@@ -300,10 +300,12 @@ export const makeRechargeService = (deps: RechargeServiceDeps) => {
   ): Promise<t.WalletRecharge> => {
     if (row.creditLedgerEntryId !== null) {
       // Crédito já aplicado: apenas garante o estado e as referências.
+      // 1.3: Preservar o estado de disputa durante replay/confirmação
+      // Não apagar disputa aberta ao confirmar/replay
       const [replayed] = await c
         .update(t.walletRecharge)
         .set({
-          status: row.refundedMicros > 0n ? row.status : 'confirmed',
+          status: row.disputeStatus === 'open' ? 'disputed' : (row.refundedMicros > 0n ? row.status : 'confirmed'),
           providerPaymentId: refs.paymentId ?? row.providerPaymentId,
           providerChargeId: refs.chargeId ?? row.providerChargeId,
           providerUpdatedAt: eventAt ?? row.providerUpdatedAt,
@@ -396,19 +398,34 @@ export const makeRechargeService = (deps: RechargeServiceDeps) => {
       readonly reason: string
     },
   ): Promise<t.WalletRecharge> => {
-    if (params.refundedTotalMicros + params.disputedTotalMicros < row.refundedMicros + row.disputedMicros) {
-      // Um total lido antes de outra escrita (webhook ou outra reconciliação)
-      // não pode regredir o acumulado já persistido.
-      observe('refund_total_stale_ignored', { rechargeId: row.rechargeId })
+    // 1.1: Não compensar uma recarga que ainda não foi creditada (refund antes do crédito)
+    // Se não há crédito confirmado, não podemos compensar - apenas registramos o estado pendente
+    if (row.creditLedgerEntryId === null) {
+      // Reembolso antes do crédito: NUNCA debita o saldo de outras operações.
+      // O crédito continua possível e a reconciliação aplica o reembolso depois,
+      // pelo total acumulado no provedor.
+      await c
+        .update(t.walletRecharge)
+        .set({
+          compensationStatus: 'pending',
+          refundUpdatedAt: params.eventAt ?? row.refundUpdatedAt,
+          updatedAt: new Date(),
+        })
+        .where(eq(t.walletRecharge.rechargeId, row.rechargeId))
+      observe('refund_before_credit_ignored', { rechargeId: row.rechargeId }, 'warn')
       return row
     }
+
+    // 1.2: Impedir compensações acumuladas acima do crédito original
+    // O total a compensar (refund + disputa) não pode exceder o valor creditado
+    const reversedTotal = params.refundedTotalMicros + params.disputedTotalMicros
     if (params.refundedTotalMicros > row.amountMicros || params.disputedTotalMicros > row.amountMicros) {
       // Divergência com o provedor: não compensa automaticamente.
       const [divergent] = await c
         .update(t.walletRecharge)
         .set({
           compensationStatus: 'pending',
-          failureReason: 'reembolso informado excede o valor creditado',
+          failureReason: 'reembolso ou disputa informados excedem o valor creditado',
           providerUpdatedAt: params.eventAt ?? new Date(),
           updatedAt: new Date(),
         })
@@ -418,9 +435,21 @@ export const makeRechargeService = (deps: RechargeServiceDeps) => {
       return divergent ?? row
     }
 
+    // 1.2: Impedir compensações acumuladas acima do crédito original
+    if (reversedTotal < row.refundedMicros + row.disputedMicros) {
+      // Um total lido antes de outra escrita (webhook ou outra reconciliação)
+      // não pode regredir o acumulado já persistido.
+      observe('refund_total_stale_ignored', { rechargeId: row.rechargeId })
+      return row
+    }
     const delta = params.refundedTotalMicros - row.refundedMicros
-    const reversedTotal = params.refundedTotalMicros + params.disputedTotalMicros
     const compensatedDelta = reversedTotal - row.compensatedMicros
+    // Garantir que não ultrapasse o total creditado
+    const maxCompensable = row.amountMicros
+    if (row.compensatedMicros + (reversedTotal - row.compensatedMicros) > maxCompensable) {
+      observe('compensation_exceeds_credit', { rechargeId: row.rechargeId }, 'error')
+      return row
+    }
     const compensation = await compensate(c, row, {
       deltaMicros: compensatedDelta,
       key: params.idempotencyKey,
@@ -436,7 +465,7 @@ export const makeRechargeService = (deps: RechargeServiceDeps) => {
         disputedMicros: params.disputedTotalMicros,
         compensatedMicros: row.compensatedMicros + compensation.applied,
         compensationStatus:
-          row.compensatedMicros + compensation.applied >= reversedTotal ? 'applied' : compensation.status,
+          row.compensatedMicros + compensation.applied >= (params.refundedTotalMicros + params.disputedTotalMicros) ? 'applied' : compensation.status,
         failureReason: null,
         refundUpdatedAt: params.eventAt ?? row.refundUpdatedAt,
         updatedAt: new Date(),
@@ -623,7 +652,10 @@ export const makeRechargeService = (deps: RechargeServiceDeps) => {
     })
   }
 
-  /** Aplica o desfecho de uma disputa (webhook ou reconciliação). */
+  /** Aplica o desfecho de uma disputa (webhook ou reconciliação).
+   * 1.4: Agrega estados de disputa antes de atualizar o status.
+   * Se houver qualquer disputa aberta, a recarga permanece em 'disputed'.
+   * Só marca como 'confirmed' quando TODAS as disputas estão resolvidas sem perda. */
   const applyDisputeOutcome = async (
     c: DbTx,
     row: t.WalletRecharge,
@@ -851,12 +883,6 @@ export const makeRechargeService = (deps: RechargeServiceDeps) => {
         })
         throw error
       }
-      // Agrega ANTES de escrever: uma disputa aberta nunca é escondida por um
-      // desfecho mais antigo. Compensações de perdas continuam por ID estável.
-      const hasOpenDispute = disputes.some(
-        (dispute) =>
-          dispute.status !== 'won' && dispute.status !== 'lost' && dispute.status !== 'warning_closed',
-      )
       for (const dispute of disputes) {
         await withTenant(db, tenantId, async (tx) => {
           await lockTenant(tx, tenantId)
@@ -873,11 +899,49 @@ export const makeRechargeService = (deps: RechargeServiceDeps) => {
           })
         })
       }
+      // 1.4: Agrega estados de disputa ANTES de escrever status.
+      // Se houver qualquer disputa aberta, a recarga permanece 'disputed'.
+      // Só marca como 'confirmed' quando TODAS as disputas fecham sem perda.
+      const hasOpenDispute = disputes.some(
+        (dispute) => dispute.status !== 'won' && dispute.status !== 'lost' && dispute.status !== 'warning_closed',
+      )
+      const allWon = disputes.length > 0 && disputes.every((d) => d.status === 'won')
+      const allLost = disputes.length > 0 && disputes.every((d) => d.status === 'lost')
+
       if (hasOpenDispute) {
         await withTenant(db, tenantId, async (tx) => {
           await tx
             .update(t.walletRecharge)
             .set({ status: 'disputed', disputeStatus: 'open', updatedAt: new Date() })
+            .where(eq(t.walletRecharge.rechargeId, rechargeId))
+        })
+      } else if (allLost) {
+        // Perda de disputa: compensa o VALOR da disputa (pode ser parcial), nunca
+        // automaticamente o valor integral da recarga.
+        await withTenant(db, tenantId, async (tx) => {
+          await lockTenant(tx, tenantId)
+          const row = await findById(tx, tenantId, rechargeId)
+          if (!row) return
+          await applyRefundTotal(tx, row, {
+            refundedTotalMicros: snapshot.refundedMicros,
+            disputedTotalMicros: disputes.reduce((sum, d) => sum + BigInt(d.amountMicros), 0n),
+            idempotencyKey: `recharge-chargeback-sync:${snapshot.rechargeId}:${disputes.map(d => d.id).join(',')}`,
+            eventAt: undefined,
+            reason: 'Compensação de chargeback da recarga (reconciliação)',
+          })
+        })
+        await withTenant(db, tenantId, async (tx) => {
+          await tx
+            .update(t.walletRecharge)
+            .set({ status: 'disputed', disputeStatus: 'lost', updatedAt: new Date() })
+            .where(eq(t.walletRecharge.rechargeId, rechargeId))
+        })
+      } else if (allWon) {
+        // Todas as disputas ganhas: recarga confirmada
+        await withTenant(db, tenantId, async (tx) => {
+          await tx
+            .update(t.walletRecharge)
+            .set({ status: 'confirmed', disputeStatus: 'won', updatedAt: new Date() })
             .where(eq(t.walletRecharge.rechargeId, rechargeId))
         })
       }
@@ -936,7 +1000,6 @@ export const makeRechargeService = (deps: RechargeServiceDeps) => {
     syncRecharge,
     listRecharges,
     getRecharge,
-  }
 }
-
+}
 export type RechargeService = ReturnType<typeof makeRechargeService>

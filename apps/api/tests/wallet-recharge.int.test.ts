@@ -286,6 +286,7 @@ describe('recarga da wallet', () => {
   it('valida valor mínimo, máximo e múltiplo de centavos', async () => {
     const tenantId = await createTenant(adminPool.db)
     await expect(createRecharge(tenantId, 1n)).rejects.toMatchObject({ code: 'INVALID_AMOUNT' })
+    await expect(createRecharge(tenantId, 99_999_999n)).rejects.toMatchObject({ code: 'INVALID_AMOUNT' })
     await expect(createRecharge(tenantId, 100_000_001n)).rejects.toMatchObject({ code: 'INVALID_AMOUNT' })
   })
 
