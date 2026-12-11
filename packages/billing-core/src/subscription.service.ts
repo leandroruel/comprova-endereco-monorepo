@@ -1279,14 +1279,17 @@ export class SubscriptionService {
     const provider = this.providerRegistry.get(providerName)
     const [previous] = await withTenant(this.db, tenantId, (db) =>
       db
-        .select({ status: t.tenantSubscription.status })
+        .select({ status: t.tenantSubscription.status, updatedAt: t.tenantSubscription.updatedAt })
         .from(t.tenantSubscription)
         .where(eq(t.tenantSubscription.providerSubscriptionId, providerSubscriptionId))
         .limit(1),
     )
     const providerSub = await provider.getSubscription(providerSubscriptionId)
     const [updated] = await withTenant(this.db, tenantId, async (db) => {
-      await this.persistProviderSubscription(providerSubscriptionId, providerSub, db)
+      // Se outro processo (ex.: webhook de cancelamento) escreveu enquanto o
+      // provedor era consultado, a escrita é abortada em vez de regredir o
+      // estado local para um snapshot mais antigo.
+      await this.persistProviderSubscription(providerSubscriptionId, providerSub, db, previous?.updatedAt)
       return db
         .select({ id: t.tenantSubscription.id, status: t.tenantSubscription.status })
         .from(t.tenantSubscription)
@@ -1352,6 +1355,9 @@ export class SubscriptionService {
       currentPeriodStart: providerSub.currentPeriodStart,
       currentPeriodEnd: providerSub.currentPeriodEnd,
       cancelAtPeriodEnd: providerSub.cancelAtPeriodEnd,
+      // Avança o cursor da reconciliação agendada: sem isso, o lote mais antigo
+      // seria sempre o mesmo e assinaturas depois do limite nunca seriam lidas.
+      updatedAt: new Date(),
       metadata: {
         ...providerSub.metadata,
         lastSyncedAt: new Date().toISOString(),

@@ -103,7 +103,7 @@ export function WalletRechargeSection({
 
   const mutation = useMutation({
     mutationFn: (input: { amountMicros: string; idempotencyKey: string }) =>
-      createWalletRecharge(tenantId, input),
+      createWalletRecharge(tenantId, { ...input, currency }),
     onSuccess: () => {
       setAmount('')
       setIdempotencyKey(null)

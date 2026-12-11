@@ -180,7 +180,17 @@ export function WalletSection({ tenantId }: { readonly tenantId: string }) {
   const [drafts, setDraftsState] = useState<Record<string, WalletDraft>>(() => {
     try {
       const raw = window.sessionStorage.getItem(WALLET_DRAFTS_STORAGE_KEY)
-      return raw ? (JSON.parse(raw) as Record<string, WalletDraft>) : {}
+      if (!raw) return {}
+      const restored = JSON.parse(raw) as Record<string, WalletDraft>
+      // Uma submissão restaurada precisa ser resolvida ANTES de qualquer nova
+      // operação: Confirm permanece desabilitado até repetir exatamente o
+      // corpo/chave originais. Rascunhos sem submissão continuam editáveis.
+      return Object.fromEntries(
+        Object.entries(restored).map(([tenant, draft]) => [
+          tenant,
+          draft.submission ? { ...draft, unresolved: true } : draft,
+        ]),
+      )
     } catch {
       return {}
     }

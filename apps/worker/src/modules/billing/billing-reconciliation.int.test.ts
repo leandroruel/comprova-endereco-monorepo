@@ -101,6 +101,10 @@ class FakeStripe {
   async getSubscription(): Promise<ProviderSubscription | null> {
     return this.subscription
   }
+
+  async getDisputeForCharge(): Promise<null> {
+    return null
+  }
 }
 
 const stripe = new FakeStripe()

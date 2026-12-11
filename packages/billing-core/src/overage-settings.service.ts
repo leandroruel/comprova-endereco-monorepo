@@ -221,27 +221,20 @@ const getConfirmedConsumption = async (
 }
 
 /**
- * Unidades de excedente ainda reservadas (não finalizadas) no ciclo. A
- * operação financeira guarda exatamente a parcela excedente da reserva, então
- * unidades de franquia não entram na conta. Reservas liberadas/expiradas não
- * comprometem mais o limite.
+ * Unidades ainda reservadas (não finalizadas) no ciclo, de franquia e de
+ * excedente. Reservas liberadas/expiradas não comprometem mais o limite.
  */
-const getReservedOverageUnits = async (
+const getReservedConsumptionUnits = async (
   tx: DbTx,
   tenantId: string,
   billingPeriodId: string,
 ): Promise<number> => {
   const [row] = await tx.execute<{ units: number | string }>(sql`
-    SELECT COALESCE(SUM(op.units), 0)::int AS units
-    FROM tenant_consumption_financial_op op
-    JOIN tenant_consumption_reservation r
-      ON r.tenant_id = op.tenant_id
-     AND r.reservation_id = op.reservation_id
-     AND r.authorization_id = op.authorization_id
-    WHERE op.tenant_id = ${tenantId}
-      AND r.billing_period_id = ${billingPeriodId}
-      AND r.status = 'reserved'
-      AND op.status IN ('reserved', 'not_required')
+    SELECT COALESCE(SUM(units), 0)::int AS units
+    FROM tenant_consumption_reservation
+    WHERE tenant_id = ${tenantId}
+      AND billing_period_id = ${billingPeriodId}
+      AND status = 'reserved'
   `)
   return Number(row?.units ?? 0)
 }
@@ -438,8 +431,12 @@ export const makeOverageSettingsService = (deps: OverageSettingsServiceDeps) => 
         // descontada somente aqui, nunca pelo produtor do evento. Reservas
         // ativas também comprometem o limite: reduzir abaixo delas permitiria
         // capturas acima do teto recém-configurado.
-        const reservedOverage = await getReservedOverageUnits(client, tenantId, period.id)
-        const committedOverage = Math.max(0, confirmed - safeConditions.includedValidations) + reservedOverage
+        // Comprometimento = confirmado + TODAS as reservas em aberto, antes de
+        // descontar a franquia. Somar apenas as reservas de excedente depois da
+        // franquia subestima o total quando franquia e excedente estão
+        // misturados no mesmo ciclo (confirmação fora de ordem).
+        const reservedUnits = await getReservedConsumptionUnits(client, tenantId, period.id)
+        const committedOverage = Math.max(0, confirmed + reservedUnits - safeConditions.includedValidations)
         if (
           effective.overageLimitAdditional !== null &&
           effective.overageLimitAdditional < committedOverage

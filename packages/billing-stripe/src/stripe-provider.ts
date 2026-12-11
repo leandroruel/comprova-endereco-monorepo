@@ -433,16 +433,51 @@ export class StripeProvider implements BillingProvider {
   }
 
   async listRefunds(paymentIntentId: string) {
-    const refunds = await this.stripe.refunds.list({ payment_intent: paymentIntentId, limit: 100 })
-    return refunds.data.map((refund) => ({
-      refundId: refund.id,
-      paymentIntentId: (refund.payment_intent as string) ?? null,
-      chargeId: (refund.charge as string) ?? null,
-      amountMicros: this.centavosToMicros(refund.amount),
-      currency: refund.currency.toUpperCase(),
-      status: refund.status ?? 'unknown',
-      createdAt: new Date(refund.created * 1000),
-    }))
+    // Paginação completa: um total parcial nunca é aplicado como se fosse o
+    // acumulado final (falha em qualquer página aborta a reconciliação).
+    const refunds: {
+      refundId: string
+      paymentIntentId: string | null
+      chargeId: string | null
+      amountMicros: number
+      currency: string
+      status: string
+      createdAt: Date
+    }[] = []
+    let startingAfter: string | undefined
+    do {
+      const page = await this.stripe.refunds.list({
+        payment_intent: paymentIntentId,
+        limit: 100,
+        ...(startingAfter ? { starting_after: startingAfter } : {}),
+      })
+      for (const refund of page.data) {
+        refunds.push({
+          refundId: refund.id,
+          paymentIntentId: (refund.payment_intent as string) ?? null,
+          chargeId: (refund.charge as string) ?? null,
+          amountMicros: this.centavosToMicros(refund.amount),
+          currency: refund.currency.toUpperCase(),
+          status: refund.status ?? 'unknown',
+          createdAt: new Date(refund.created * 1000),
+        })
+      }
+      startingAfter = page.has_more && page.data.length > 0 ? page.data[page.data.length - 1]!.id : undefined
+    } while (startingAfter)
+    return refunds
+  }
+
+  async getDisputeForCharge(chargeId: string) {
+    const disputes = await this.stripe.disputes.list({ charge: chargeId, limit: 1 })
+    const dispute = disputes.data[0]
+    if (!dispute) return null
+    return {
+      id: dispute.id,
+      chargeId: (dispute.charge as string) ?? null,
+      status: dispute.status,
+      amountMicros: this.centavosToMicros(dispute.amount),
+      currency: dispute.currency.toUpperCase(),
+    }
   }
 
   private mapRechargeCheckout(session: Stripe.Checkout.Session): ProviderRechargeCheckout {

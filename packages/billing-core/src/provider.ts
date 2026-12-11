@@ -312,6 +312,14 @@ export interface ProviderRechargeCheckout {
   readonly currency: string
 }
 
+export interface ProviderDispute {
+  readonly id: string
+  readonly chargeId: string | null
+  readonly status: string
+  readonly amountMicros: number
+  readonly currency: string
+}
+
 export interface ProviderRefund {
   readonly refundId: string
   readonly paymentIntentId: string | null
@@ -525,6 +533,8 @@ export interface BillingProvider {
   createRechargeCheckout(input: CreateRechargeCheckoutInput): Promise<ProviderRechargeCheckout>
   getRechargeCheckout(sessionId: string): Promise<ProviderRechargeCheckout | null>
   listRefunds(paymentIntentId: string): Promise<ReadonlyArray<ProviderRefund>>
+  /** Disputa mais recente de uma charge (para reconciliar sem webhook). */
+  getDisputeForCharge(chargeId: string): Promise<ProviderDispute | null>
 
   // ---------------------------------------------------------------------------
   // Webhooks

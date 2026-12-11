@@ -53,16 +53,19 @@ export const billingReconciliationTick = async (deps: {
   const observe = (kind: string, outcome: string) =>
     deps.metrics?.billingReconciliation.labels(kind, outcome).inc()
 
-  const [lock] = await adminDb.execute<{ acquired: boolean }>(
-    sql`SELECT pg_try_advisory_lock(hashtext('billing-reconciliation')) AS acquired`,
-  )
-  if (!lock?.acquired) {
-    logger.info({ event: 'billing.reconciliation.skipped' }, 'another worker holds the reconciliation lock')
-    observe('tick', 'skipped')
-    return { ...result, skipped: true }
-  }
-
-  try {
+  return adminDb.transaction(async (tx) => {
+    // Lock TRANSACIONAL: é liberado automaticamente no commit/rollback, mesmo
+    // que o pool use outra conexão para o trabalho do lote. A versão anterior
+    // (`pg_try_advisory_lock`) ficava presa na sessão quando lock e unlock
+    // caíam em conexões diferentes, impedindo todos os ticks seguintes.
+    const [lock] = await tx.execute<{ acquired: boolean }>(
+      sql`SELECT pg_try_advisory_xact_lock(hashtext('billing-reconciliation')) AS acquired`,
+    )
+    if (!lock?.acquired) {
+      logger.info({ event: 'billing.reconciliation.skipped' }, 'another worker holds the reconciliation lock')
+      observe('tick', 'skipped')
+      return { ...result, skipped: true }
+    }
     const planService = new BillingPlanService(adminDb, providerRegistry)
     const customerService = new CustomerService(adminDb, providerRegistry)
     const invoiceService = new InvoiceService(adminDb, providerRegistry, customerService)
@@ -179,7 +182,5 @@ export const billingReconciliationTick = async (deps: {
       'billing reconciliation tick completed',
     )
     return result
-  } finally {
-    await adminDb.execute(sql`SELECT pg_advisory_unlock(hashtext('billing-reconciliation'))`)
-  }
+  })
 }

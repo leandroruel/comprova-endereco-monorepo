@@ -23,7 +23,17 @@
 import { randomUUID } from 'node:crypto'
 import type { Db, DbTx } from '@comprova/db'
 import * as t from '@comprova/db'
-import { adjustWallet, and, creditWallet, desc, eq, getWalletBalance, sql, withTenant } from '@comprova/db'
+import {
+  adjustWallet,
+  and,
+  creditWallet,
+  desc,
+  eq,
+  getWalletBalance,
+  isNull,
+  sql,
+  withTenant,
+} from '@comprova/db'
 import type { Logger, Metrics } from '@comprova/observability'
 import type { NormalizedWebhookEvent, ProviderRechargeCheckout } from './provider.js'
 import type { ProviderRegistry } from './provider-registry.js'
@@ -286,7 +296,7 @@ export const makeRechargeService = (deps: RechargeServiceDeps) => {
           status: row.refundedMicros > 0n ? row.status : 'confirmed',
           providerPaymentId: refs.paymentId ?? row.providerPaymentId,
           providerChargeId: refs.chargeId ?? row.providerChargeId,
-          providerUpdatedAt: eventAt ?? new Date(),
+          providerUpdatedAt: eventAt ?? row.providerUpdatedAt,
           updatedAt: new Date(),
         })
         .where(eq(t.walletRecharge.rechargeId, row.rechargeId))
@@ -294,13 +304,10 @@ export const makeRechargeService = (deps: RechargeServiceDeps) => {
       return replayed ?? row
     }
 
-    if (
-      row.status === 'canceled' ||
-      row.status === 'failed' ||
-      row.status === 'disputed' ||
-      row.refundedMicros > 0n
-    ) {
-      // Sucesso tardio depois de cancelamento/reembolso/disputa: não credita.
+    if (row.status === 'canceled' || row.status === 'disputed' || row.refundedMicros > 0n) {
+      // Cancelamento, disputa ou reembolso impedem novo crédito. Uma tentativa
+      // FALHA anterior NÃO é terminal: o cliente pode tentar pagar de novo e um
+      // sucesso verificado pelo provedor precisa ser aceito.
       observe('credit_skipped_terminal', { rechargeId: row.rechargeId, status: row.status }, 'warn')
       return row
     }
@@ -328,7 +335,7 @@ export const makeRechargeService = (deps: RechargeServiceDeps) => {
         providerPaymentId: refs.paymentId ?? row.providerPaymentId,
         providerChargeId: refs.chargeId ?? row.providerChargeId,
         failureReason: null,
-        providerUpdatedAt: eventAt ?? new Date(),
+        providerUpdatedAt: eventAt ?? row.providerUpdatedAt,
         updatedAt: new Date(),
       })
       .where(eq(t.walletRecharge.rechargeId, row.rechargeId))
@@ -378,6 +385,12 @@ export const makeRechargeService = (deps: RechargeServiceDeps) => {
       readonly reason: string
     },
   ): Promise<t.WalletRecharge> => {
+    if (params.refundedTotalMicros < row.refundedMicros) {
+      // Um total lido antes de outra escrita (webhook ou outra reconciliação)
+      // não pode regredir o acumulado já persistido.
+      observe('refund_total_stale_ignored', { rechargeId: row.rechargeId })
+      return row
+    }
     if (params.refundedTotalMicros > row.amountMicros) {
       // Divergência com o provedor: não compensa automaticamente.
       const [divergent] = await c
@@ -451,9 +464,15 @@ export const makeRechargeService = (deps: RechargeServiceDeps) => {
     sessionId: string | undefined,
     paymentId: string | undefined,
   ): Promise<boolean> => {
+    if (!deps.adminDb) {
+      // Sem pool admin a tabela (RLS) não pode ser lida cross-tenant. Falhar o
+      // processamento faz o provedor reentregar, em vez de reconhecer um
+      // pagamento que não conseguimos registrar.
+      throw new Error('recharge webhook handling requires adminDb')
+    }
     // O tenant é descoberto pela recarga (referência do provedor), nunca por
     // dados do evento controlados pelo cliente.
-    const lookup = await (deps.adminDb ?? db)
+    const lookup = await deps.adminDb
       .select({
         rechargeId: t.walletRecharge.rechargeId,
         tenantId: t.walletRecharge.tenantId,
@@ -492,7 +511,7 @@ export const makeRechargeService = (deps: RechargeServiceDeps) => {
               .update(t.walletRecharge)
               .set({
                 status: 'action_required',
-                providerUpdatedAt: eventAt ?? new Date(),
+                providerUpdatedAt: eventAt ?? row.providerUpdatedAt,
                 updatedAt: new Date(),
               })
               .where(eq(t.walletRecharge.rechargeId, row.rechargeId))
@@ -513,7 +532,7 @@ export const makeRechargeService = (deps: RechargeServiceDeps) => {
               .set({
                 status: 'failed',
                 failureReason: 'pagamento não confirmado pelo provedor',
-                providerUpdatedAt: eventAt ?? new Date(),
+                providerUpdatedAt: eventAt ?? row.providerUpdatedAt,
                 updatedAt: new Date(),
               })
               .where(eq(t.walletRecharge.rechargeId, row.rechargeId))
@@ -528,7 +547,7 @@ export const makeRechargeService = (deps: RechargeServiceDeps) => {
               .set({
                 status: 'canceled',
                 canceledAt: new Date(),
-                providerUpdatedAt: eventAt ?? new Date(),
+                providerUpdatedAt: eventAt ?? row.providerUpdatedAt,
                 updatedAt: new Date(),
               })
               .where(eq(t.walletRecharge.rechargeId, row.rechargeId))
@@ -537,6 +556,21 @@ export const makeRechargeService = (deps: RechargeServiceDeps) => {
           return true
         }
         case 'charge.refunded': {
+          if (row.creditLedgerEntryId === null) {
+            // Reembolso antes do crédito: NUNCA debita o saldo de outras
+            // operações. O crédito continua possível e a reconciliação aplica
+            // o reembolso depois, pelo total acumulado no provedor.
+            await tx
+              .update(t.walletRecharge)
+              .set({
+                compensationStatus: 'pending',
+                providerUpdatedAt: eventAt ?? row.providerUpdatedAt,
+                updatedAt: new Date(),
+              })
+              .where(eq(t.walletRecharge.rechargeId, row.rechargeId))
+            observe('refund_before_credit_ignored', { rechargeId: row.rechargeId }, 'warn')
+            return true
+          }
           const refundedTotal = centsToMicros(Number(payload.amount_refunded ?? 0))
           await applyRefundTotal(tx, row, {
             refundedTotalMicros: refundedTotal,
@@ -552,7 +586,7 @@ export const makeRechargeService = (deps: RechargeServiceDeps) => {
             .set({
               status: 'disputed',
               disputeStatus: 'open',
-              providerUpdatedAt: eventAt ?? new Date(),
+              providerUpdatedAt: eventAt ?? row.providerUpdatedAt,
               updatedAt: new Date(),
             })
             .where(eq(t.walletRecharge.rechargeId, row.rechargeId))
@@ -561,31 +595,12 @@ export const makeRechargeService = (deps: RechargeServiceDeps) => {
         }
         case 'charge.dispute.closed': {
           const outcome = typeof payload.status === 'string' ? payload.status : ''
-          if (outcome === 'won') {
-            await tx
-              .update(t.walletRecharge)
-              .set({
-                status: row.refundedMicros > 0n ? row.status : 'confirmed',
-                disputeStatus: 'won',
-                providerUpdatedAt: eventAt ?? new Date(),
-                updatedAt: new Date(),
-              })
-              .where(eq(t.walletRecharge.rechargeId, row.rechargeId))
-            observe('dispute_won', { rechargeId: row.rechargeId })
-            return true
-          }
-          // Perda da disputa = chargeback integral do valor creditado.
-          await applyRefundTotal(tx, row, {
-            refundedTotalMicros: row.amountMicros,
+          await applyDisputeOutcome(tx, row, {
+            outcome,
+            disputedMicros: centsToMicros(Number(payload.amount ?? 0)),
             idempotencyKey: `recharge-chargeback:${row.rechargeId}:${event.providerEventId}`,
             eventAt,
-            reason: 'Compensação de chargeback da recarga',
           })
-          await tx
-            .update(t.walletRecharge)
-            .set({ status: 'disputed', disputeStatus: 'lost', updatedAt: new Date() })
-            .where(eq(t.walletRecharge.rechargeId, row.rechargeId))
-          observe('dispute_lost', { rechargeId: row.rechargeId }, 'warn')
           return true
         }
         default:
@@ -594,12 +609,74 @@ export const makeRechargeService = (deps: RechargeServiceDeps) => {
     })
   }
 
+  /** Aplica o desfecho de uma disputa (webhook ou reconciliação). */
+  const applyDisputeOutcome = async (
+    c: DbTx,
+    row: t.WalletRecharge,
+    params: {
+      readonly outcome: string
+      readonly disputedMicros: bigint
+      readonly idempotencyKey: string
+      readonly eventAt: Date | undefined
+    },
+  ): Promise<void> => {
+    const { outcome } = params
+    if (outcome === 'won') {
+      await c
+        .update(t.walletRecharge)
+        .set({
+          status: row.refundedMicros > 0n ? row.status : 'confirmed',
+          disputeStatus: 'won',
+          providerUpdatedAt: params.eventAt ?? row.providerUpdatedAt,
+          updatedAt: new Date(),
+        })
+        .where(eq(t.walletRecharge.rechargeId, row.rechargeId))
+      observe('dispute_won', { rechargeId: row.rechargeId })
+      return
+    }
+
+    if (outcome !== 'lost') {
+      // `warning_closed` (inquiry) não tem impacto financeiro: preserva o
+      // crédito e encerra a disputa sem compensação.
+      await c
+        .update(t.walletRecharge)
+        .set({
+          status: row.refundedMicros > 0n ? row.status : 'confirmed',
+          disputeStatus: null,
+          providerUpdatedAt: params.eventAt ?? row.providerUpdatedAt,
+          updatedAt: new Date(),
+        })
+        .where(eq(t.walletRecharge.rechargeId, row.rechargeId))
+      observe('dispute_closed_without_loss', { rechargeId: row.rechargeId, outcome })
+      return
+    }
+
+    // Perda da disputa: compensa o VALOR da disputa (pode ser parcial), nunca
+    // automaticamente o valor integral da recarga.
+    const chargebackMicros = params.disputedMicros > 0n ? params.disputedMicros : row.amountMicros
+    if (chargebackMicros > row.amountMicros) {
+      observe('dispute_amount_exceeds_credit', { rechargeId: row.rechargeId }, 'error')
+      return
+    }
+    await applyRefundTotal(c, row, {
+      refundedTotalMicros: chargebackMicros,
+      idempotencyKey: params.idempotencyKey,
+      eventAt: params.eventAt,
+      reason: 'Compensação de chargeback da recarga',
+    })
+    await c
+      .update(t.walletRecharge)
+      .set({ status: 'disputed', disputeStatus: 'lost', updatedAt: new Date() })
+      .where(eq(t.walletRecharge.rechargeId, row.rechargeId))
+    observe('dispute_lost', { rechargeId: row.rechargeId, amount: chargebackMicros.toString() }, 'warn')
+  }
+
   // ---------------------------------------------------------------------------
   // Reconciliação (agendada ou manual)
   // ---------------------------------------------------------------------------
 
   const syncRecharge = async (tenantId: string, rechargeId: string): Promise<RechargeView> => {
-    const [snapshot] = await withTenant(db, tenantId, async (tx) =>
+    let [snapshot] = await withTenant(db, tenantId, async (tx) =>
       tx
         .select()
         .from(t.walletRecharge)
@@ -609,6 +686,48 @@ export const makeRechargeService = (deps: RechargeServiceDeps) => {
     if (!snapshot) throw new RechargeError('RECHARGE_NOT_FOUND', 'Recarga não encontrada', 404)
 
     const provider = providerRegistry.get('stripe')
+    if (!snapshot.providerCheckoutSessionId && !snapshot.providerPaymentId) {
+      // O processo parou entre persistir a intenção e criar a sessão: recupera
+      // criando a sessão agora (idempotente no provedor pela mesma chave), em
+      // vez de deixar a linha mais antiga travar a fila de reconciliação.
+      const checkout = await provider.createRechargeCheckout({
+        rechargeId: snapshot.rechargeId,
+        tenantId,
+        amountMicros: snapshot.amountMicros,
+        currency: snapshot.currency,
+        successUrl: 'https://comprova.local/wallet?recarga=sucesso',
+        cancelUrl: 'https://comprova.local/wallet?recarga=cancelada',
+        idempotencyKey: `recharge:${snapshot.rechargeId}`,
+      })
+      await withTenant(db, tenantId, async (tx) => {
+        await tx
+          .update(t.walletRecharge)
+          .set({
+            providerCheckoutSessionId: checkout.sessionId,
+            providerPaymentId: checkout.paymentIntentId,
+            providerChargeId: checkout.chargeId,
+            checkoutUrl: checkout.url,
+            status: 'pending',
+            updatedAt: new Date(),
+          })
+          .where(
+            and(
+              eq(t.walletRecharge.rechargeId, rechargeId),
+              isNull(t.walletRecharge.providerCheckoutSessionId),
+            ),
+          )
+      })
+      const refreshed = await withTenant(db, tenantId, async (tx) => {
+        const [row] = await tx
+          .select()
+          .from(t.walletRecharge)
+          .where(and(eq(t.walletRecharge.tenantId, tenantId), eq(t.walletRecharge.rechargeId, rechargeId)))
+          .limit(1)
+        return row
+      })
+      if (refreshed) snapshot = refreshed
+    }
+
     if (snapshot.providerCheckoutSessionId) {
       const checkout = await provider.getRechargeCheckout(snapshot.providerCheckoutSessionId)
       if (checkout) {
@@ -659,7 +778,11 @@ export const makeRechargeService = (deps: RechargeServiceDeps) => {
     )
     if (current?.providerPaymentId) {
       const refunds = await provider.listRefunds(current.providerPaymentId)
-      const total = refunds.reduce((sum, refund) => sum + BigInt(refund.amountMicros), 0n)
+      // Reembolsos falhos/cancelados não devolveram dinheiro ao cliente: não
+      // entram no acumulado (a compensação no ledger segue a mesma regra).
+      const total = refunds
+        .filter((refund) => refund.status === 'succeeded')
+        .reduce((sum, refund) => sum + BigInt(refund.amountMicros), 0n)
       if (total > current.refundedMicros) {
         await withTenant(db, tenantId, async (tx) => {
           await lockTenant(tx, tenantId)
@@ -692,6 +815,41 @@ export const makeRechargeService = (deps: RechargeServiceDeps) => {
         })
       }
     }
+
+    // Disputas: o desfecho também é recuperado pelo provedor (não depende de
+    // o webhook ter chegado).
+    if (current?.providerChargeId) {
+      const dispute = await provider.getDisputeForCharge(current.providerChargeId)
+      if (dispute) {
+        await withTenant(db, tenantId, async (tx) => {
+          await lockTenant(tx, tenantId)
+          const row = await findById(tx, tenantId, rechargeId)
+          if (!row) return
+          if (dispute.status === 'open' || dispute.status === 'needs_response') {
+            await tx
+              .update(t.walletRecharge)
+              .set({ status: 'disputed', disputeStatus: 'open', updatedAt: new Date() })
+              .where(eq(t.walletRecharge.rechargeId, rechargeId))
+            return
+          }
+          await applyDisputeOutcome(tx, row, {
+            outcome: dispute.status,
+            disputedMicros: BigInt(dispute.amountMicros),
+            idempotencyKey: `recharge-chargeback-sync:${row.rechargeId}:${dispute.id}`,
+            eventAt: undefined,
+          })
+        })
+      }
+    }
+
+    // Rotaciona o cursor de reconciliação inclusive em tentativas sem mudança
+    // de estado, para que uma linha não monopolize os próximos lotes.
+    await withTenant(db, tenantId, async (tx) => {
+      await tx
+        .update(t.walletRecharge)
+        .set({ updatedAt: new Date() })
+        .where(eq(t.walletRecharge.rechargeId, rechargeId))
+    })
 
     const [final] = await withTenant(db, tenantId, async (tx) =>
       tx

@@ -84,6 +84,15 @@ class FakeStripe {
     return this.payments.get(id) ?? null
   }
 
+  readonly disputes = new Map<
+    string,
+    { id: string; chargeId: string | null; status: string; amountMicros: number; currency: string }
+  >()
+
+  async getDisputeForCharge(chargeId: string) {
+    return this.disputes.get(chargeId) ?? null
+  }
+
   constructEvent(): { id: string; type: string; createdAt: Date; data: unknown; livemode: boolean } {
     const next = this.webhookQueue[0]
     if (!next) throw new Error('webhook queue is empty')
@@ -524,5 +533,141 @@ describe('API de recarga e permissões', () => {
       idempotencyKey: randomUUID(),
     })
     expect(response.statusCode).toBe(403)
+  })
+})
+
+describe('recarga — desfechos de disputa e bordas', () => {
+  it('warning_closed (inquiry) não gera compensação', async () => {
+    const tenantId = await createTenant(adminPool.db)
+    const recharge = await createRecharge(tenantId)
+    markPaid(recharge.rechargeId)
+    await deliver(eventFor(recharge, 'checkout.session.async_payment_succeeded', { payment_status: 'paid' }))
+    await deliver(eventFor(recharge, 'charge.dispute.created', { status: 'needs_response' }))
+    await deliver(eventFor(recharge, 'charge.dispute.closed', { status: 'warning_closed', amount: 10000 }))
+    const current = await service().getRecharge(tenantId, recharge.rechargeId)
+    expect(current.status).toBe('confirmed')
+    expect(current.compensatedMicros).toBe('0')
+    expect(await balance(tenantId)).toMatchObject({ availableBalanceMicros: 100_000_000n })
+  })
+
+  it('disputa perdida parcial compensa apenas o valor disputado', async () => {
+    const tenantId = await createTenant(adminPool.db)
+    const recharge = await createRecharge(tenantId)
+    markPaid(recharge.rechargeId)
+    await deliver(eventFor(recharge, 'checkout.session.async_payment_succeeded', { payment_status: 'paid' }))
+    await deliver(eventFor(recharge, 'charge.dispute.closed', { status: 'lost', amount: 4000 }))
+    const current = await service().getRecharge(tenantId, recharge.rechargeId)
+    expect(current.disputeStatus).toBe('lost')
+    expect(current.refundedMicros).toBe('40000000')
+    expect(current.compensatedMicros).toBe('40000000')
+    expect(await balance(tenantId)).toMatchObject({ availableBalanceMicros: 60_000_000n })
+  })
+
+  it('reembolso antes do crédito não debita saldo de outra operação', async () => {
+    const tenantId = await createTenant(adminPool.db)
+    await withTenant(appPool.db, tenantId, (tx) =>
+      creditWallet(
+        tx,
+        100_000_000n,
+        'payment',
+        randomUUID(),
+        'test',
+        'outro crédito',
+        `credit:${randomUUID()}`,
+      ),
+    )
+    const recharge = await createRecharge(tenantId)
+    await deliver(eventFor(recharge, 'charge.refunded', { amount_refunded: 4000 }))
+    expect(await balance(tenantId)).toMatchObject({ availableBalanceMicros: 100_000_000n })
+    expect((await service().getRecharge(tenantId, recharge.rechargeId)).refundedMicros).toBe('0')
+
+    markPaid(recharge.rechargeId)
+    await deliver(eventFor(recharge, 'checkout.session.async_payment_succeeded', { payment_status: 'paid' }))
+    expect(await balance(tenantId)).toMatchObject({ availableBalanceMicros: 200_000_000n })
+  })
+
+  it('sucesso verificado após tentativa falha credita normalmente', async () => {
+    const tenantId = await createTenant(adminPool.db)
+    const recharge = await createRecharge(tenantId)
+    await deliver(eventFor(recharge, 'payment_intent.payment_failed', {}))
+    expect((await service().getRecharge(tenantId, recharge.rechargeId)).status).toBe('failed')
+
+    markPaid(recharge.rechargeId)
+    await deliver(eventFor(recharge, 'checkout.session.async_payment_succeeded', { payment_status: 'paid' }))
+    expect((await service().getRecharge(tenantId, recharge.rechargeId)).status).toBe('confirmed')
+    expect((await ledger(tenantId)).filter((entry) => entry.entryType === 'credit')).toHaveLength(1)
+  })
+
+  it('recupera recarga sem referência do provedor em vez de deixar na fila', async () => {
+    const tenantId = await createTenant(adminPool.db)
+    const recharge = await createRecharge(tenantId)
+    // Simula o processo morrendo entre o insert e a criação da sessão.
+    await adminPool.db
+      .update(t.walletRecharge)
+      .set({
+        providerCheckoutSessionId: null,
+        providerPaymentId: null,
+        providerChargeId: null,
+        checkoutUrl: null,
+      })
+      .where(eq(t.walletRecharge.rechargeId, recharge.rechargeId))
+    markPaid(recharge.rechargeId)
+
+    const synced = await service().syncRecharge(tenantId, recharge.rechargeId)
+    expect(synced.status).toBe('confirmed')
+    expect((await ledger(tenantId)).filter((entry) => entry.entryType === 'credit')).toHaveLength(1)
+  })
+
+  it('total de reembolso lido antes de outra escrita não regride o acumulado', async () => {
+    const tenantId = await createTenant(adminPool.db)
+    const recharge = await createRecharge(tenantId)
+    markPaid(recharge.rechargeId)
+    await deliver(eventFor(recharge, 'checkout.session.async_payment_succeeded', { payment_status: 'paid' }))
+    await deliver(eventFor(recharge, 'charge.refunded', { amount_refunded: 4000 }))
+    expect((await service().getRecharge(tenantId, recharge.rechargeId)).refundedMicros).toBe('40000000')
+
+    stripe.refunds.set(`refund_${recharge.rechargeId}`, {
+      refundId: `re_${recharge.rechargeId}`,
+      paymentIntentId: `pi_${recharge.rechargeId}`,
+      chargeId: `ch_${recharge.rechargeId}`,
+      amountMicros: 20_000_000,
+      currency: 'BRL',
+      status: 'succeeded',
+      createdAt: new Date(),
+    })
+    const synced = await service().syncRecharge(tenantId, recharge.rechargeId)
+    expect(synced.refundedMicros).toBe('40000000')
+    expect(synced.compensatedMicros).toBe('40000000')
+  })
+
+  it('lookup cross-tenant sem pool admin falha o processamento em vez de reconhecer', async () => {
+    const tenantId = await createTenant(adminPool.db)
+    const recharge = await createRecharge(tenantId)
+    const serviceWithoutAdmin = makeRechargeService({ db: appPool.db, providerRegistry: registry })
+    await expect(
+      serviceWithoutAdmin.handleProviderEvent(eventFor(recharge, 'checkout.session.expired', {})),
+    ).rejects.toThrow('adminDb')
+  })
+})
+
+describe('recarga — reconciliação de disputa sem webhook', () => {
+  it('recupera desfecho de disputa perdida pelo provedor', async () => {
+    const tenantId = await createTenant(adminPool.db)
+    const recharge = await createRecharge(tenantId)
+    markPaid(recharge.rechargeId)
+    await deliver(eventFor(recharge, 'checkout.session.async_payment_succeeded', { payment_status: 'paid' }))
+    // Webhook de disputa NUNCA chega: a reconciliação lê a disputa no provedor.
+    stripe.disputes.set(`ch_${recharge.rechargeId}`, {
+      id: `dp_${recharge.rechargeId}`,
+      chargeId: `ch_${recharge.rechargeId}`,
+      status: 'lost',
+      amountMicros: 100_000_000,
+      currency: 'BRL',
+    })
+    const synced = await service().syncRecharge(tenantId, recharge.rechargeId)
+    expect(synced.status).toBe('disputed')
+    expect(synced.disputeStatus).toBe('lost')
+    expect(synced.compensatedMicros).toBe('100000000')
+    expect(await balance(tenantId)).toMatchObject({ availableBalanceMicros: 0n })
   })
 })
