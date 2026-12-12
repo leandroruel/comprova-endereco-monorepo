@@ -290,7 +290,7 @@ export const buildApp = async (deps: AppDeps): Promise<FastifyInstance> => {
             "style-src 'self' 'unsafe-inline' https://unpkg.com https:",
             "img-src 'self' data: https:",
             "font-src 'self' data: https:",
-            "connect-src 'self' ws: wss: http: https:",
+            "connect-src 'self' ws: wss: http: https: webpack: https://raw.githubusercontent.com",
           ].join(';'),
         )
         if (request.url === '/graphiql/main.js') {
