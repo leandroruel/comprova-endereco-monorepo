@@ -22,6 +22,7 @@ export interface ModuleContextDeps {
 
 import { adminOrganizationsModule } from './admin/admin-organizations.module.js'
 import { adminUsageModule } from './admin/admin-usage.module.js'
+import { catalogModule } from './catalog/catalog.module.js'
 import { m2mModule } from './m2m/m2m.module.js'
 import { metaModule } from './meta/meta.module.js'
 import { organizationsModule } from './organizations/organizations.module.js'
@@ -52,6 +53,9 @@ export const loadGraphQLModules = (): GraphQLModule[] => {
   // Admin modules (sessão admin)
   modules.push(adminOrganizationsModule)
   modules.push(adminUsageModule)
+
+  // Catálogo comercial: planos e serviços (sessão admin)
+  modules.push(catalogModule)
 
   // Módulos serão importados dinamicamente aqui
   // Exemplo:

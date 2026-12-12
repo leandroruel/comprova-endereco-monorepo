@@ -53,6 +53,18 @@ export const requireSessionUser = (context: GraphQLContext): SessionUser => {
 }
 
 /**
+ * Exige sessão administrativa (`admin` ou `superadmin`), espelhando o guard
+ * REST `requireAdmin` de `modules/billing/admin-guard.ts`.
+ */
+export const requireAdminSession = (context: GraphQLContext): SessionUser => {
+  const user = requireSessionUser(context)
+  if (user.role !== 'admin' && user.role !== 'superadmin') {
+    throw forbidden('acesso restrito a administradores')
+  }
+  return user
+}
+
+/**
  * Resolve o tenant de um módulo exclusivo do dashboard (sessão), validando
  * membership como `requireOrganizationAccess` no REST.
  */
