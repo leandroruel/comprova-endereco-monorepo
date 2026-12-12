@@ -250,6 +250,28 @@ export const buildApp = async (deps: AppDeps): Promise<FastifyInstance> => {
   const documentIntelligenceMaxBytes = documentIntelligenceMaxFileSizeMb * 1024 * 1024
 
   await app.register(helmet)
+
+  // O GraphiQL do Mercurius carrega React/ReactDOM/GraphiQL via `unpkg.com`.
+  // O CSP padrão do Helmet (`script-src 'self'`) bloqueia esses scripts e deixa
+  // a página em branco. Liberamos o CSP somente nas rotas do GraphiQL, fora de
+  // produção, sem enfraquecer o restante da API.
+  if (process.env.NODE_ENV !== 'production') {
+    app.addHook('onSend', async (request, reply) => {
+      if (request.url === '/graphiql' || request.url.startsWith('/graphiql/')) {
+        reply.header(
+          'content-security-policy',
+          [
+            "default-src 'self'",
+            "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://unpkg.com",
+            "style-src 'self' 'unsafe-inline' https://unpkg.com https:",
+            "img-src 'self' data: https:",
+            "font-src 'self' data: https:",
+            "connect-src 'self' ws: wss: http: https:",
+          ].join(';'),
+        )
+      }
+    })
+  }
   const adminOrigins = parseOriginList(deps.config.DASHBOARD_ADMIN_ORIGINS) ?? DEFAULT_ADMIN_ORIGINS
   const verifierOrigins = parseOriginList(deps.config.DASHBOARD_VERIFIER_ORIGINS) ?? DEFAULT_VERIFIER_ORIGINS
   const allowedOrigins = [...new Set([...adminOrigins, ...verifierOrigins, 'http://localhost:3000'])]
