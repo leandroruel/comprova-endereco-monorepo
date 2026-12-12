@@ -402,6 +402,22 @@ export const buildApp = async (deps: AppDeps): Promise<FastifyInstance> => {
         .send(problem(err.status, err.code, err.message))
       return
     }
+    // Erros do Mercurius/GraphQL (ex.: `MER_ERR_GQL_*`) já trazem `statusCode`
+    // e `code`. Respeitá-los evita mascarar erros do cliente como 500.
+    const statusCode = (err as FastifyError).statusCode
+    if (typeof statusCode === 'number' && statusCode >= 400 && statusCode < 500) {
+      reply
+        .code(statusCode)
+        .type(PROBLEM_CONTENT_TYPE)
+        .send(
+          problem(
+            statusCode,
+            (err as FastifyError).code ?? 'BAD_REQUEST',
+            err instanceof Error ? err.message : String(err),
+          ),
+        )
+      return
+    }
     deps.logger.error(
       {
         err: err instanceof Error ? err.message : String(err),
