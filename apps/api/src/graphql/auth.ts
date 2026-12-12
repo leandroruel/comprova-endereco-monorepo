@@ -23,7 +23,15 @@ export interface GraphQLContext {
   readonly requestId: string
   readonly sessionUser?: SessionUser
   readonly tenant?: TenantContext
+  readonly organization?: {
+    readonly tenantId: string
+    readonly userId: string
+    readonly role: string
+    readonly source: 'verifier' | 'admin'
+  }
   readonly notifications?: import('@comprova/notifications').NotificationDispatcher
+  readonly providerRegistry?: import('@comprova/billing-core').ProviderRegistry
+  readonly headers?: Record<string, string | string[] | undefined>
 }
 
 export interface SessionTenant {
@@ -132,3 +140,26 @@ export const assertOperationalAccess = async (context: GraphQLContext, tenantId:
     },
   })
 }
+
+/**
+ * PreHandler combinado que aceita verifier (membership) OU admin.
+ * Usado por rotas de leitura que devem funcionar para ambos os contextos.
+ */
+export const requireOrganizationOrAdminAccess =
+  () =>
+  async (context: GraphQLContext, _reply: unknown): Promise<void> => {
+    const sessionUser = context.sessionUser
+    if (sessionUser === undefined) {
+      throw new GraphQLError('autenticação necessária', { extensions: { code: 'UNAUTHENTICATED' } })
+    }
+
+    // Se é admin, permite sem verificar membership
+    if (sessionUser.role === 'admin') {
+      return
+    }
+
+    // Senão, valida membership do verifier na organização via context.organization
+    if (context.organization === undefined || context.organization.source !== 'verifier') {
+      throw new GraphQLError('membership na organização necessária', { extensions: { code: 'FORBIDDEN' } })
+    }
+  }

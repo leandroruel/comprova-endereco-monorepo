@@ -670,6 +670,8 @@ export const buildApp = async (deps: AppDeps): Promise<FastifyInstance> => {
         sessionUser: request.sessionUser,
         tenant: request.tenant,
         notifications: deps.notificationRuntime?.dispatcher,
+        providerRegistry: deps.providerRegistry,
+        headers: request.headers,
       }
     },
     errorHandler: (error, request, reply) => {
