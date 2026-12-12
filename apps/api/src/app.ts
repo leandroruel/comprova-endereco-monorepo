@@ -249,13 +249,17 @@ export const buildApp = async (deps: AppDeps): Promise<FastifyInstance> => {
   })
   const documentIntelligenceMaxBytes = documentIntelligenceMaxFileSizeMb * 1024 * 1024
 
+  // Playground GraphiQL: habilitado APENAS em desenvolvimento. Em produção,
+  // testes ou qualquer outro ambiente, as rotas /graphiql não são registradas.
+  const enableGraphiQL = process.env.NODE_ENV === 'development'
+
   await app.register(helmet)
 
   // O GraphiQL do Mercurius carrega React/ReactDOM/GraphiQL via `unpkg.com`.
   // O CSP padrão do Helmet (`script-src 'self'`) bloqueia esses scripts e deixa
-  // a página em branco. Liberamos o CSP somente nas rotas do GraphiQL, fora de
-  // produção, sem enfraquecer o restante da API.
-  if (process.env.NODE_ENV !== 'production') {
+  // a página em branco. Liberamos o CSP somente nas rotas do GraphiQL, apenas
+  // em desenvolvimento, sem enfraquecer o restante da API.
+  if (enableGraphiQL) {
     app.addHook('onSend', async (request, reply) => {
       if (request.url === '/graphiql' || request.url.startsWith('/graphiql/')) {
         reply.header(
@@ -684,7 +688,7 @@ export const buildApp = async (deps: AppDeps): Promise<FastifyInstance> => {
   await app.register(mercurius, {
     schema: typeDefs,
     resolvers,
-    graphiql: process.env.NODE_ENV !== 'production',
+    graphiql: enableGraphiQL,
     ide: false,
     jit: 0,
     context: async (request) => {
