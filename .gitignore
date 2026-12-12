@@ -13,6 +13,10 @@ logs/
 
 # Artefatos do Vitest (relatórios, anexos e screenshots de falha do browser).
 .vitest/
+
+# Artefatos gerados pelo Relay Compiler (regenerados por `pnpm relay`).
+apps/verifier-dashboard/src/relay/__generated__/*
+!apps/verifier-dashboard/src/relay/__generated__/.gitkeep
 supabase/.temp/
 .superdesign
 .claude/

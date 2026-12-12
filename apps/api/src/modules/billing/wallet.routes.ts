@@ -3,6 +3,7 @@ import { PROBLEM_CONTENT_TYPE, ProblemSchema, problem } from '@comprova/contract
 import type { FastifyInstance, FastifyReply } from 'fastify'
 import type { Db } from '@comprova/db'
 import type { Logger, Metrics } from '@comprova/observability'
+import { requireOrganizationOrAdminAccess } from '../../plugins/wallet-access.js'
 import { requireOrganizationAccess, requireOwner } from '../../plugins/organization.js'
 import { requireAdmin } from './admin-guard.js'
 import { makeWalletService, WalletServiceError } from './wallet.service.js'
@@ -42,7 +43,12 @@ const handleWalletError = (reply: FastifyReply, error: unknown): FastifyReply =>
   throw error
 }
 
-/** API financeira da wallet. O tenant do caminho sempre exige membership/admin. */
+/** API financeira da wallet.
+ *
+ * Rotas de leitura (`GET`) aceitam tanto verifier (membership) quanto admin.
+ * Rotas de escrita administrativa exigem role admin.
+ * Rotas de recarga e reconciliação do owner exigem role owner na organização.
+ */
 export const registerWalletRoutes = (
   instance: FastifyInstance,
   deps: {
@@ -56,8 +62,11 @@ export const registerWalletRoutes = (
   const app = instance.withTypeProvider<ZodTypeProvider>()
   const service = makeWalletService(deps)
 
+  // ---------------------------------------------------------------------------
+  // Leitura: aceita verifier (membership) OU admin
+  // ---------------------------------------------------------------------------
   app.get('/organizations/:tenantId/wallet', {
-    preHandler: [requireOrganizationAccess(deps.db), requireOwner],
+    preHandler: requireOrganizationOrAdminAccess(deps.db),
     schema: {
       params: WalletTenantParams,
       response: { 200: WalletOverviewResponse, 401: ProblemSchema, 403: ProblemSchema },
@@ -66,7 +75,7 @@ export const registerWalletRoutes = (
   })
 
   app.get('/organizations/:tenantId/wallet/entries', {
-    preHandler: [requireOrganizationAccess(deps.db), requireOwner],
+    preHandler: requireOrganizationOrAdminAccess(deps.db),
     schema: {
       params: WalletTenantParams,
       querystring: WalletEntriesQuery,
@@ -77,7 +86,7 @@ export const registerWalletRoutes = (
   })
 
   app.get('/organizations/:tenantId/wallet/operations', {
-    preHandler: [requireOrganizationAccess(deps.db), requireOwner],
+    preHandler: requireOrganizationOrAdminAccess(deps.db),
     schema: {
       params: WalletTenantParams,
       querystring: WalletOperationsQuery,
@@ -87,37 +96,9 @@ export const registerWalletRoutes = (
       reply.send(await service.listOperations(request.params.tenantId, request.query)),
   })
 
-  app.get('/admin/organizations/:tenantId/wallet', {
-    preHandler: requireAdmin,
-    schema: {
-      params: WalletTenantParams,
-      response: { 200: WalletOverviewResponse, 401: ProblemSchema, 403: ProblemSchema },
-    },
-    handler: async (request, reply) => reply.send(await service.getOverview(request.params.tenantId)),
-  })
-
-  app.get('/admin/organizations/:tenantId/wallet/entries', {
-    preHandler: requireAdmin,
-    schema: {
-      params: WalletTenantParams,
-      querystring: WalletEntriesQuery,
-      response: { 200: WalletEntriesResponse, 400: ProblemSchema, 401: ProblemSchema, 403: ProblemSchema },
-    },
-    handler: async (request, reply) =>
-      reply.send(await service.listEntries(request.params.tenantId, request.query)),
-  })
-
-  app.get('/admin/organizations/:tenantId/wallet/operations', {
-    preHandler: requireAdmin,
-    schema: {
-      params: WalletTenantParams,
-      querystring: WalletOperationsQuery,
-      response: { 200: WalletOperationsResponse, 400: ProblemSchema, 401: ProblemSchema, 403: ProblemSchema },
-    },
-    handler: async (request, reply) =>
-      reply.send(await service.listOperations(request.params.tenantId, request.query)),
-  })
-
+  // ---------------------------------------------------------------------------
+  // Escrita administrativa: exige role admin global
+  // ---------------------------------------------------------------------------
   app.post('/admin/organizations/:tenantId/wallet/credit', {
     preHandler: requireAdmin,
     schema: {
@@ -189,8 +170,9 @@ export const registerWalletRoutes = (
     handler: async (request, reply) => reply.send(await service.reconcile(request.params.tenantId)),
   })
 
-  // O owner pode reconciliar a própria organização sem informar valores ou
-  // referências financeiras; todas as correções são calculadas pelo backend.
+  // ---------------------------------------------------------------------------
+  // Reconciliação do owner (verifier): exige role owner na organização
+  // ---------------------------------------------------------------------------
   app.post('/organizations/:tenantId/wallet/reconcile', {
     preHandler: [requireOrganizationAccess(deps.db), requireOwner],
     schema: {

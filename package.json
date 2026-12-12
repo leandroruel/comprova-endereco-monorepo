@@ -14,6 +14,7 @@
     "lint": "oxlint .",
     "format": "prettier --check .",
     "format:fix": "prettier --write .",
+    "graphql:schema": "tsx apps/api/src/scripts/print-graphql-schema.ts > apps/verifier-dashboard/schema.graphql",
     "typecheck": "turbo typecheck",
     "compose:up": "docker compose up -d",
     "compose:up:essentials": "docker compose up -d postgres redis objectstorage objectstorage-init",

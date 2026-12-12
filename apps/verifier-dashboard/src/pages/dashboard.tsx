@@ -1,6 +1,5 @@
-import { useCallback } from 'react'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { getOrganization, listMembers, listApiKeys, listOrganizations } from '@/api/client'
+import { useCallback, useState } from 'react'
+import { useLazyLoadQuery } from 'react-relay'
 import {
   Card,
   CardContent,
@@ -19,84 +18,39 @@ import {
 } from '@/components/ui'
 import { RiGroupLine as Users, RiKey2Line as FileKey, RiRefreshLine as RefreshCw } from '@remixicon/react'
 import { Avatar } from '@/components/base/avatar/avatar'
+import { DashboardQuery } from '@/relay/queries/DashboardQuery'
+import type { DashboardQuery as DashboardQueryOperation } from '@/relay/__generated__/DashboardQuery.graphql'
+import { RelayQueryBoundary } from '@/relay/relay-query-boundary'
+
+interface ActiveOrganization {
+  readonly tenantId: string
+  readonly name: string
+  readonly onboardingStatus: string
+}
 
 interface DashboardPageProps {
   user: { id: string; email: string; name: string; role: string }
   setRoute: (route: string) => void
   activeOrgId?: string | null
+  activeOrganization?: ActiveOrganization
 }
 
-export function DashboardPage({ user, setRoute, activeOrgId }: DashboardPageProps) {
-  const queryClient = useQueryClient()
+const LoadingState = () => (
+  <div className="flex min-h-screen items-center justify-center bg-background">
+    <Spinner className="mr-2" />
+    <span>Carregando…</span>
+  </div>
+)
 
-  const {
-    data: orgs,
-    isLoading: orgsLoading,
-    isError: orgsError,
-  } = useQuery({
-    queryKey: ['organizations'],
-    queryFn: listOrganizations,
-    enabled: !!user,
-  })
-
-  // Organização ativa selecionada explicitamente. Sem fallback para a primeira
-  // da lista: se nenhuma organização estiver selecionada, não há contexto
-  // para operar.
-  const activeOrg = orgs?.find((o: { tenantId: string }) => o.tenantId === activeOrgId)
-  const tenantId = activeOrg?.tenantId ?? null
-
-  const { data: organization, isLoading: orgLoading } = useQuery({
-    queryKey: ['organization', tenantId],
-    queryFn: () => getOrganization(tenantId!),
-    enabled: !!tenantId,
-  })
-
-  const { data: membersData, isLoading: membersLoading } = useQuery({
-    queryKey: ['members', tenantId],
-    queryFn: () => listMembers(tenantId!),
-    enabled: !!tenantId,
-  })
-
-  const {
-    data: apiKeysData,
-    isLoading: keysLoading,
-    refetch: refetchKeys,
-  } = useQuery({
-    queryKey: ['api-keys', tenantId],
-    queryFn: () => listApiKeys(tenantId!),
-    enabled: !!tenantId,
-  })
-
-  const handleRefresh = useCallback(() => {
-    queryClient.invalidateQueries({ queryKey: ['api-keys'] })
-    refetchKeys()
-  }, [queryClient, refetchKeys])
-
-  if (orgsLoading || orgLoading || membersLoading || keysLoading) {
-    return (
-      <div className="flex min-h-screen items-center justify-center bg-background">
-        <Spinner className="mr-2" />
-        <span>Carregando…</span>
-      </div>
-    )
-  }
-
-  if (orgsError) {
-    return (
-      <div className="max-w-md mx-auto">
-        <Card>
-          <CardContent className="text-center p-10">
-            <p className="text-sm text-destructive">
-              {(orgsError as unknown as Error | undefined)?.message ?? 'Erro ao carregar organizações'}
-            </p>
-            <Button onClick={() => window.location.reload()}>Tentar novamente</Button>
-          </CardContent>
-        </Card>
-      </div>
-    )
-  }
-
-  if (!activeOrg) {
+/**
+ * Visão geral da organização ativa.
+ *
+ * A lista de organizações e a sessão vêm do bootstrap Relay em `App`; os dados
+ * da organização, membros e credenciais são carregados por uma única query
+ * GraphQL, evitando três requisições REST independentes.
+ */
+export function DashboardPage({ user, setRoute, activeOrgId, activeOrganization }: DashboardPageProps) {
+  if (!activeOrgId || !activeOrganization) {
     return (
       <div className="max-w-md mx-auto">
         <Card>
@@ -110,7 +64,36 @@ export function DashboardPage({ user, setRoute, activeOrgId }: DashboardPageProp
     )
   }
 
-  const m2mKeys = (apiKeysData?.apiKeys ?? []).filter((key) => key.keyType === 'm2m')
+  return (
+    <RelayQueryBoundary fallback={<LoadingState />}>
+      <DashboardContent user={user} setRoute={setRoute} activeOrganization={activeOrganization} />
+    </RelayQueryBoundary>
+  )
+}
+
+function DashboardContent({
+  user,
+  setRoute,
+  activeOrganization,
+}: {
+  user: { id: string; email: string; name: string; role: string }
+  setRoute: (route: string) => void
+  activeOrganization: ActiveOrganization
+}) {
+  const [fetchKey, setFetchKey] = useState(0)
+  const data = useLazyLoadQuery<DashboardQueryOperation>(
+    DashboardQuery,
+    { tenantId: activeOrganization.tenantId },
+    { fetchKey, fetchPolicy: 'store-and-network' },
+  )
+
+  const organization = data.organization
+  const members = data.organizationMembers
+  const m2mKeys = data.apiKeys.filter((key) => key.keyType === 'm2m')
+
+  const handleRefresh = useCallback(() => {
+    setFetchKey((key) => key + 1)
+  }, [])
 
   return (
     <div className="space-y-6">
@@ -118,7 +101,7 @@ export function DashboardPage({ user, setRoute, activeOrgId }: DashboardPageProp
         <div>
           <h1 className="text-xl font-semibold">Visão geral da organização</h1>
           <p className="text-sm text-muted-foreground">
-            Gerencie a organização {organization?.name ?? activeOrg.name}
+            Gerencie a organização {organization?.name ?? activeOrganization.name}
           </p>
         </div>
         <div className="flex gap-2">
@@ -139,16 +122,16 @@ export function DashboardPage({ user, setRoute, activeOrgId }: DashboardPageProp
               <span className="text-sm text-muted-foreground">Status</span>
               <Badge
                 variant={
-                  activeOrg.onboardingStatus === 'completed'
+                  activeOrganization.onboardingStatus === 'completed'
                     ? 'success'
-                    : activeOrg.onboardingStatus === 'pending'
+                    : activeOrganization.onboardingStatus === 'pending'
                       ? 'warning'
                       : 'destructive'
                 }
               >
-                {activeOrg.onboardingStatus === 'completed'
+                {activeOrganization.onboardingStatus === 'completed'
                   ? 'Concluído'
-                  : activeOrg.onboardingStatus === 'pending'
+                  : activeOrganization.onboardingStatus === 'pending'
                     ? 'Pendente'
                     : 'Suspenso'}
               </Badge>
@@ -178,11 +161,11 @@ export function DashboardPage({ user, setRoute, activeOrgId }: DashboardPageProp
           <CardContent className="space-y-3">
             <div className="flex items-center justify-between">
               <span className="text-sm text-muted-foreground">Total</span>
-              <span className="text-lg font-medium">{membersData?.length ?? 0}</span>
+              <span className="text-lg font-medium">{members.length}</span>
             </div>
             <div className="flex items-center justify-between">
               <span className="text-sm text-muted-foreground">Seu papel</span>
-              <Badge variant="secondary">{membersData?.find((m) => m.userId === user.id)?.role ?? '—'}</Badge>
+              <Badge variant="secondary">{members.find((m) => m.userId === user.id)?.role ?? '—'}</Badge>
             </div>
           </CardContent>
         </Card>
@@ -210,7 +193,7 @@ export function DashboardPage({ user, setRoute, activeOrgId }: DashboardPageProp
             <CardDescription>Gerencie quem tem acesso à sua organização</CardDescription>
           </CardHeader>
           <CardContent>
-            {membersData?.length === 0 ? (
+            {members.length === 0 ? (
               <p className="text-sm text-muted-foreground text-center py-4">Nenhum membro cadastrado</p>
             ) : (
               <Table aria-label="Membros da organização">
@@ -220,7 +203,7 @@ export function DashboardPage({ user, setRoute, activeOrgId }: DashboardPageProp
                   <TableHead>Desde</TableHead>
                 </TableHeader>
                 <TableBody>
-                  {(membersData ?? []).map((m) => (
+                  {members.map((m) => (
                     <TableRow key={m.organizationMemberId}>
                       <TableCell>
                         <div className="flex items-center gap-2">

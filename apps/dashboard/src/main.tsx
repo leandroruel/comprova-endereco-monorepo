@@ -1,9 +1,11 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
+import { RelayEnvironmentProvider } from 'react-relay'
 import './index.css'
 import App from './App'
 import { BoardUIThemeProvider } from '@/components/ui/boardui-theme-provider'
 import { THEME_STORAGE_KEY } from '@/components/application/theme/theme-toggle'
+import { relayEnvironment } from './relay/environment'
 
 // The dashboard ships dark by default; an explicit stored preference wins so
 // the first paint matches what the user picked in the theme control.
@@ -17,8 +19,10 @@ try {
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <BoardUIThemeProvider defaultDark={defaultDark}>
-      <App />
-    </BoardUIThemeProvider>
+    <RelayEnvironmentProvider environment={relayEnvironment}>
+      <BoardUIThemeProvider defaultDark={defaultDark}>
+        <App />
+      </BoardUIThemeProvider>
+    </RelayEnvironmentProvider>
   </StrictMode>,
 )

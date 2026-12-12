@@ -37,8 +37,14 @@ import {
   validatorCompiler,
   type ZodTypeProvider,
 } from '@fastify/type-provider-zod'
+import mercurius from 'mercurius'
 import type Redis from 'ioredis'
 import Fastify, { type FastifyError, type FastifyInstance } from 'fastify'
+import { loadGraphQLModules, mergeTypeDefs, mergeResolvers, mergeContext } from './graphql/modules/index.js'
+import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { fileURLToPath } from 'node:url'
+import { dirname, join } from 'node:path'
 import {
   DEFAULT_ADMIN_ORIGINS,
   DEFAULT_EVIDENCE_MAX_CONCURRENCY,
@@ -216,7 +222,17 @@ export const buildApp = async (deps: AppDeps): Promise<FastifyInstance> => {
   }).withTypeProvider<ZodTypeProvider>()
 
   app.setValidatorCompiler(validatorCompiler)
-  app.setSerializerCompiler(serializerCompiler)
+  
+  // Custom serializer compiler that handles both Zod schemas (REST API) and GraphQL (Mercurius)
+  // Mercurius doesn't provide a Zod schema, so we use a pass-through serializer for it
+  app.setSerializerCompiler(({ schema, method, url, httpPart }) => {
+    // If the route has a Zod schema (added by withTypeProvider), use the Zod serializer
+    if (schema && (schema as { zod?: unknown }).zod) {
+      return serializerCompiler({ schema: schema as never, method, url, httpPart })
+    }
+    // Otherwise, use a pass-through serializer (for GraphQL/Mercurius)
+    return (data: any) => JSON.stringify(data)
+  })
 
   const evidenceMaxBytes = deps.config.EVIDENCE_MAX_BYTES ?? EVIDENCE_ARTIFACT_MAX_BYTES
   const evidenceMaxConcurrency = deps.config.EVIDENCE_MAX_CONCURRENCY ?? DEFAULT_EVIDENCE_MAX_CONCURRENCY
@@ -234,7 +250,57 @@ export const buildApp = async (deps: AppDeps): Promise<FastifyInstance> => {
   })
   const documentIntelligenceMaxBytes = documentIntelligenceMaxFileSizeMb * 1024 * 1024
 
+  // Playground GraphiQL: habilitado APENAS em desenvolvimento. Em produção,
+  // testes ou qualquer outro ambiente, as rotas /graphiql não são registradas.
+  const enableGraphiQL = process.env.NODE_ENV === 'development'
+
   await app.register(helmet)
+
+  // O GraphiQL do Mercurius carrega React/ReactDOM/GraphiQL via `unpkg.com`.
+  // O CSP padrão do Helmet (`script-src 'self'`) bloqueia esses scripts e deixa
+  // a página em branco. Liberamos o CSP somente nas rotas do GraphiQL, apenas
+  // em desenvolvimento, sem enfraquecer o restante da API.
+  if (enableGraphiQL) {
+    // O fetcher do GraphiQL precisa enviar os cookies de sessão e operar em
+    // modo CORS para que o browser inclua o header `Origin` (não é possível
+    // definir `Cookie`/`Origin` manualmente via fetch no browser).
+    const require = createRequire(import.meta.url)
+    const graphiqlMainJs = readFileSync(
+      require.resolve('mercurius/static/main.js'),
+      'utf-8',
+    ).replace(
+      `GraphiQL.createFetcher({
+    url,
+    subscriptionUrl
+  })`,
+      `GraphiQL.createFetcher({
+    url,
+    subscriptionUrl,
+    fetch: (input, init) => fetch(input, { ...init, credentials: 'include', mode: 'cors' })
+  })`,
+    )
+
+    app.addHook('onSend', async (request, reply, payload) => {
+      if (request.url === '/graphiql' || request.url.startsWith('/graphiql/')) {
+        reply.header(
+          'content-security-policy',
+          [
+            "default-src 'self'",
+            "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://unpkg.com",
+            "style-src 'self' 'unsafe-inline' https://unpkg.com https:",
+            "img-src 'self' data: https:",
+            "font-src 'self' data: https:",
+            "connect-src 'self' ws: wss: http: https: webpack: https://raw.githubusercontent.com",
+          ].join(';'),
+        )
+        if (request.url === '/graphiql/main.js') {
+          reply.type('application/javascript')
+          return graphiqlMainJs
+        }
+      }
+      return payload
+    })
+  }
   const adminOrigins = parseOriginList(deps.config.DASHBOARD_ADMIN_ORIGINS) ?? DEFAULT_ADMIN_ORIGINS
   const verifierOrigins = parseOriginList(deps.config.DASHBOARD_VERIFIER_ORIGINS) ?? DEFAULT_VERIFIER_ORIGINS
   const allowedOrigins = [...new Set([...adminOrigins, ...verifierOrigins, 'http://localhost:3000'])]
@@ -387,6 +453,22 @@ export const buildApp = async (deps: AppDeps): Promise<FastifyInstance> => {
         .send(problem(err.status, err.code, err.message))
       return
     }
+    // Erros do Mercurius/GraphQL (ex.: `MER_ERR_GQL_*`) já trazem `statusCode`
+    // e `code`. Respeitá-los evita mascarar erros do cliente como 500.
+    const statusCode = (err as FastifyError).statusCode
+    if (typeof statusCode === 'number' && statusCode >= 400 && statusCode < 500) {
+      reply
+        .code(statusCode)
+        .type(PROBLEM_CONTENT_TYPE)
+        .send(
+          problem(
+            statusCode,
+            (err as FastifyError).code ?? 'BAD_REQUEST',
+            err instanceof Error ? err.message : String(err),
+          ),
+        )
+      return
+    }
     deps.logger.error(
       {
         err: err instanceof Error ? err.message : String(err),
@@ -446,6 +528,7 @@ export const buildApp = async (deps: AppDeps): Promise<FastifyInstance> => {
       verifier: authVerifier as unknown as AuthInstance,
       adminOrigins,
       verifierOrigins,
+      ...(enableGraphiQL ? { apiOrigins: ['http://localhost:3000'] } : {}),
     }),
   )
   app.addHook('preHandler', authenticate)
@@ -608,6 +691,62 @@ export const buildApp = async (deps: AppDeps): Promise<FastifyInstance> => {
     },
     { prefix: '/v1' },
   )
+
+  // GraphQL endpoint
+  const __filename = fileURLToPath(import.meta.url)
+  const __dirname = dirname(__filename)
+  const baseSchema = readFileSync(join(__dirname, 'graphql/schema.graphql'), 'utf-8')
+  const modules = loadGraphQLModules()
+  const typeDefs = baseSchema + '\n\n' + mergeTypeDefs(modules)
+  const resolvers = mergeResolvers(modules)
+
+  // Debug: log the schema
+  deps.logger.info({ schemaLength: typeDefs.length }, 'GraphQL schema loaded')
+
+  // Clear validationError for GraphQL route to avoid Zod validator interference
+  app.addHook('preHandler', (request, _reply, done) => {
+    if (request.url === '/graphql' || request.url?.startsWith('/graphql')) {
+      delete (request as { validationError?: unknown }).validationError
+    }
+    done()
+  })
+
+  await app.register(mercurius, {
+    schema: typeDefs,
+    resolvers,
+    graphiql: enableGraphiQL,
+    ide: false,
+    jit: 0,
+    context: async (request) => {
+      const moduleContext = await mergeContext(modules, {
+        db: deps.db,
+        redis: deps.redis,
+        logger: deps.logger,
+        config: deps.config,
+        sessionUser: request.sessionUser,
+        tenant: request.tenant,
+        notifications: deps.notificationRuntime?.dispatcher,
+      })
+
+      return {
+        ...moduleContext,
+        config: deps.config,
+        db: deps.db,
+        redis: deps.redis,
+        logger: deps.logger,
+        requestId: request.id,
+        sessionUser: request.sessionUser,
+        tenant: request.tenant,
+        notifications: deps.notificationRuntime?.dispatcher,
+        providerRegistry: deps.providerRegistry,
+        headers: request.headers,
+      }
+    },
+    errorHandler: (error, request, reply) => {
+      deps.logger.error({ err: error, requestId: request.id }, 'GraphQL execution error')
+      reply.send(error)
+    },
+  })
 
   app.get('/openapi.json', async () => app.swagger())
 
