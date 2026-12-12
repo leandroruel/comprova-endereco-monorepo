@@ -42,6 +42,7 @@ import type Redis from 'ioredis'
 import Fastify, { type FastifyError, type FastifyInstance } from 'fastify'
 import { loadGraphQLModules, mergeTypeDefs, mergeResolvers, mergeContext } from './graphql/modules/index.js'
 import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import {
@@ -260,7 +261,26 @@ export const buildApp = async (deps: AppDeps): Promise<FastifyInstance> => {
   // a página em branco. Liberamos o CSP somente nas rotas do GraphiQL, apenas
   // em desenvolvimento, sem enfraquecer o restante da API.
   if (enableGraphiQL) {
-    app.addHook('onSend', async (request, reply) => {
+    // O fetcher do GraphiQL precisa enviar os cookies de sessão e operar em
+    // modo CORS para que o browser inclua o header `Origin` (não é possível
+    // definir `Cookie`/`Origin` manualmente via fetch no browser).
+    const require = createRequire(import.meta.url)
+    const graphiqlMainJs = readFileSync(
+      require.resolve('mercurius/static/main.js'),
+      'utf-8',
+    ).replace(
+      `GraphiQL.createFetcher({
+    url,
+    subscriptionUrl
+  })`,
+      `GraphiQL.createFetcher({
+    url,
+    subscriptionUrl,
+    fetch: (input, init) => fetch(input, { ...init, credentials: 'include', mode: 'cors' })
+  })`,
+    )
+
+    app.addHook('onSend', async (request, reply, payload) => {
       if (request.url === '/graphiql' || request.url.startsWith('/graphiql/')) {
         reply.header(
           'content-security-policy',
@@ -273,7 +293,12 @@ export const buildApp = async (deps: AppDeps): Promise<FastifyInstance> => {
             "connect-src 'self' ws: wss: http: https:",
           ].join(';'),
         )
+        if (request.url === '/graphiql/main.js') {
+          reply.type('application/javascript')
+          return graphiqlMainJs
+        }
       }
+      return payload
     })
   }
   const adminOrigins = parseOriginList(deps.config.DASHBOARD_ADMIN_ORIGINS) ?? DEFAULT_ADMIN_ORIGINS
@@ -503,6 +528,7 @@ export const buildApp = async (deps: AppDeps): Promise<FastifyInstance> => {
       verifier: authVerifier as unknown as AuthInstance,
       adminOrigins,
       verifierOrigins,
+      ...(enableGraphiQL ? { apiOrigins: ['http://localhost:3000'] } : {}),
     }),
   )
   app.addHook('preHandler', authenticate)

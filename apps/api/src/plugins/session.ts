@@ -51,6 +51,13 @@ export interface SessionMiddlewareAuths {
   readonly verifier: AuthInstance
   readonly adminOrigins: readonly string[]
   readonly verifierOrigins: readonly string[]
+  /**
+   * Origens da própria API que hospedam o GraphiQL (somente dev). Como o
+   * browser envia os cookies de ambas as sessões para o mesmo host, essas
+   * origens tentam as duas instâncias (admin primeiro) e usam a primeira
+   * sessão válida — sem compartilhar tokens entre elas.
+   */
+  readonly apiOrigins?: readonly string[]
 }
 
 /**
@@ -104,6 +111,7 @@ export const verifierUserId = (request: FastifyRequest): string | null =>
 export const makeSessionMiddleware = (auths: SessionMiddlewareAuths) => {
   const verifierOrigins = new Set(auths.verifierOrigins)
   const adminOrigins = new Set(auths.adminOrigins)
+  const apiOrigins = new Set(auths.apiOrigins ?? [])
 
   return async (request: FastifyRequest, _reply: FastifyReply): Promise<void> => {
     try {
@@ -116,7 +124,12 @@ export const makeSessionMiddleware = (auths: SessionMiddlewareAuths) => {
           ? [{ auth: auths.verifier, source: 'verifier' }]
           : origin !== undefined && adminOrigins.has(origin)
             ? [{ auth: auths.admin, source: 'admin' }]
-            : []
+            : origin !== undefined && apiOrigins.has(origin)
+              ? [
+                  { auth: auths.admin, source: 'admin' as const },
+                  { auth: auths.verifier, source: 'verifier' as const },
+                ]
+              : []
 
       const headers = new Headers()
       headers.set('cookie', cookieHeader)
